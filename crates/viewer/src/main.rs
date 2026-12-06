@@ -76,6 +76,35 @@ fn main() -> anyhow::Result<()> {
             mesh.dimensions_mm,
             path
         );
+    } else if args.get(1).map(String::as_str) == Some("--webp") {
+        let output = args.get(2).ok_or_else(|| {
+            anyhow::anyhow!("Usage: visible-dave --webp OUTPUT.webp [--all] [--cutaway 50]")
+        })?;
+        let mesh = model.reconstruct(threshold)?;
+        pollster::block_on(async {
+            let mut renderer = Renderer::new(&mesh).await?;
+            let base = Camera {
+                cutaway_percent: cutaway,
+                zoom: if matches!(model, Model::All | Model::Skin | Model::Skull) {
+                    1.55
+                } else {
+                    1.05
+                },
+                ..Camera::default()
+            };
+            let mut encoder = brain_viewer::animation::AnimatedWebp::new(640, 480)?;
+            for frame in 0..120 {
+                let camera = brain_viewer::animation::tour(base, frame as f32 / 120., 0);
+                let rgba = renderer.render(camera, 640, 480).await?;
+                encoder.push(&rgba, 100)?;
+                if frame % 20 == 0 {
+                    println!("WebP frame {}/120", frame + 1);
+                }
+            }
+            std::fs::write(output, encoder.finish()?)?;
+            Ok::<_, anyhow::Error>(())
+        })?;
+        println!("Saved 120-frame, 12-second animated WebP to {output}");
     } else if args.get(1).map(String::as_str) == Some("--render") {
         let output = args.get(2).ok_or_else(|| {
             anyhow::anyhow!("Usage: visible-dave --render OUTPUT.png [--mask] [--threshold 28]")

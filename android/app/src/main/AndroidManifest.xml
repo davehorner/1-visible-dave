@@ -1,6 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   <uses-feature android:name="android.hardware.vulkan.version" android:version="0x00400000" android:required="true" />
-  <application android:label="Visible Dave" android:hasCode="false" android:allowBackup="false" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+  <application android:label="Visible Dave" android:allowBackup="false" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+    <provider android:name=".ExportProvider" android:authorities="org.visibledave.brain.exports" android:exported="false" android:grantUriPermissions="true" />
     <activity android:name="android.app.NativeActivity" android:exported="true" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density">
       <meta-data android:name="android.app.lib_name" android:value="brain_viewer" />
       <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>

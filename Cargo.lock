@@ -669,12 +669,15 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "image",
+ "jni",
  "js-sys",
  "log",
  "pollster",
  "smallvec",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
+ "web-time",
 ]
 
 [[package]]

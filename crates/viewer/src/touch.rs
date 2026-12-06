@@ -1,0 +1,240 @@
+use gpui::{App, AppContext, WindowHandle};
+#[cfg(any(target_os = "android", target_family = "wasm"))]
+use std::collections::HashMap;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Mutex,
+};
+#[derive(Clone, Copy, Debug)]
+pub struct Contact {
+    pub id: u64,
+    pub phase: u8,
+    pub position: [f32; 2],
+    pub view: Option<usize>,
+}
+static QUEUE: Mutex<VecDeque<Contact>> = Mutex::new(VecDeque::new());
+static BOUNDS: Mutex<[[f32; 4]; 3]> = Mutex::new([[0.; 4]; 3]);
+pub fn bounds(view: usize, b: gpui::Bounds<gpui::Pixels>) {
+    BOUNDS.lock().unwrap()[view] = [
+        b.origin.x.into(),
+        b.origin.y.into(),
+        b.size.width.into(),
+        b.size.height.into(),
+    ];
+}
+#[cfg(any(target_os = "android", target_family = "wasm"))]
+fn hit(p: [f32; 2]) -> Option<usize> {
+    BOUNDS.lock().unwrap().iter().position(|b| {
+        b[2] > 0. && p[0] >= b[0] && p[1] >= b[1] && p[0] < b[0] + b[2] && p[1] < b[1] + b[3]
+    })
+}
+pub fn clear_hidden(count: usize) {
+    for b in &mut BOUNDS.lock().unwrap()[count..] {
+        *b = [0.; 4];
+    }
+}
+pub fn height(view: usize) -> f32 {
+    let b = BOUNDS.lock().unwrap()[view];
+    b[3].max(1.)
+}
+#[derive(Default)]
+pub struct Tracker {
+    points: BTreeMap<u64, [f32; 2]>,
+}
+#[derive(Debug, PartialEq)]
+pub enum Motion {
+    Orbit([f32; 2]),
+    Transform { ratio: f32, pan: [f32; 2] },
+}
+impl Tracker {
+    pub fn apply(&mut self, c: Contact) -> Option<Motion> {
+        if c.phase == 0 {
+            self.points.insert(c.id, c.position);
+            return None;
+        }
+        if c.phase >= 2 {
+            self.points.remove(&c.id);
+            return None;
+        }
+        let old = *self.points.get(&c.id)?;
+        if self.points.len() == 1 {
+            self.points.insert(c.id, c.position);
+            return Some(Motion::Orbit([
+                c.position[0] - old[0],
+                c.position[1] - old[1],
+            ]));
+        }
+        let summary = |p: &BTreeMap<u64, [f32; 2]>| {
+            let a = p.values().next().unwrap();
+            let b = p.values().nth(1).unwrap();
+            (
+                [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5],
+                (a[0] - b[0]).hypot(a[1] - b[1]),
+            )
+        };
+        let (a, da) = summary(&self.points);
+        self.points.insert(c.id, c.position);
+        let (b, db) = summary(&self.points);
+        Some(Motion::Transform {
+            ratio: if da > 4. && db > 4. { da / db } else { 1. },
+            pan: [b[0] - a[0], b[1] - a[1]],
+        })
+    }
+}
+/// Bridge raw scene contacts before GPUI's single-contact recognizer consumes them.
+/// Contacts outside scene bounds retain normal GPUI control/tap behavior.
+pub fn install(handle: WindowHandle<crate::ui::Viewer>, cx: &mut App) {
+    #[cfg(target_os = "android")]
+    if let Some(window) = gpui_mobile::android::jni::platform().and_then(|p| p.primary_window()) {
+        let scale = window.scale_factor();
+        let mut next = 0u64;
+        let mut active = HashMap::new();
+        window.on_touch(move |t| {
+            let pos = [t.x / scale, t.y / scale];
+            if t.action == 0 {
+                next += 1;
+                active.insert(t.id, (next, hit(pos)));
+            }
+            if let Some(&(id, view)) = active.get(&t.id) {
+                let phase = match t.action {
+                    0 => 0,
+                    2 => 1,
+                    1 => 2,
+                    _ => 3,
+                };
+                QUEUE.lock().unwrap().push_back(Contact {
+                    id,
+                    phase,
+                    position: pos,
+                    view,
+                });
+                if phase >= 2 {
+                    active.remove(&t.id);
+                }
+            }
+        });
+    }
+    #[cfg(target_family = "wasm")]
+    install_web();
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(16))
+                .await;
+            let events: Vec<_> = QUEUE.lock().unwrap().drain(..).collect();
+            if events.is_empty() {
+                continue;
+            }
+            for event in events {
+                let result = if event.view.is_some() {
+                    handle.update(cx, |view, _, cx| view.touch(event, cx))
+                } else {
+                    cx.update_window(handle.into(), |_, window, cx| {
+                        let phase = match event.phase {
+                            0 => gpui::TouchPhase::Started,
+                            1 => gpui::TouchPhase::Moved,
+                            2 => gpui::TouchPhase::Ended,
+                            _ => gpui::TouchPhase::Cancelled,
+                        };
+                        window.dispatch_event(
+                            gpui::PlatformInput::Touch(gpui::TouchEvent {
+                                id: gpui::TouchId(event.id),
+                                phase,
+                                position: gpui::point(
+                                    gpui::px(event.position[0]),
+                                    gpui::px(event.position[1]),
+                                ),
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                    })
+                };
+                if result.is_err() {
+                    return;
+                }
+            }
+        }
+    })
+    .detach();
+}
+#[cfg(target_family = "wasm")]
+fn install_web() {
+    use std::{cell::RefCell, rc::Rc};
+    use wasm_bindgen::{JsCast, closure::Closure};
+    let Some(canvas) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.query_selector("canvas").ok().flatten())
+    else {
+        return;
+    };
+    let active = Rc::new(RefCell::new(HashMap::new()));
+    for (name, phase) in [
+        ("pointerdown", 0),
+        ("pointermove", 1),
+        ("pointerup", 2),
+        ("pointercancel", 3),
+    ] {
+        let active = active.clone();
+        let target = canvas.clone();
+        let cb =
+            Closure::<dyn FnMut(web_sys::PointerEvent)>::new(move |e: web_sys::PointerEvent| {
+                if e.pointer_type() != "touch" {
+                    return;
+                }
+                let p = [e.client_x() as f32, e.client_y() as f32];
+                let id = e.pointer_id();
+                if phase == 0 {
+                    if let Some(view) = hit(p) {
+                        active.borrow_mut().insert(id, view);
+                        let _ = target.set_pointer_capture(id);
+                    }
+                }
+                let view = active.borrow().get(&id).copied();
+                if let Some(view) = view {
+                    e.prevent_default();
+                    e.stop_immediate_propagation();
+                    QUEUE.lock().unwrap().push_back(Contact {
+                        id: id as u64,
+                        phase,
+                        position: p,
+                        view: Some(view),
+                    });
+                    if phase >= 2 {
+                        active.borrow_mut().remove(&id);
+                    }
+                }
+            });
+        let _ = canvas.add_event_listener_with_callback_and_bool(
+            name,
+            cb.as_ref().unchecked_ref(),
+            true,
+        );
+        cb.forget();
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pinch_and_pan_do_not_jump_when_fingers_enter_or_leave() {
+        let mut t = Tracker::default();
+        let event = |id, phase, x, y| Contact {
+            id,
+            phase,
+            position: [x, y],
+            view: Some(0),
+        };
+        assert!(t.apply(event(1, 0, 0., 0.)).is_none());
+        assert!(t.apply(event(2, 0, 10., 0.)).is_none());
+        assert_eq!(
+            t.apply(event(2, 1, 20., 0.)),
+            Some(Motion::Transform {
+                ratio: 0.5,
+                pan: [5., 0.]
+            })
+        );
+        assert!(t.apply(event(2, 2, 20., 0.)).is_none());
+        assert_eq!(t.apply(event(1, 1, 1., 2.)), Some(Motion::Orbit([1., 2.])));
+    }
+}

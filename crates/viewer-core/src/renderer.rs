@@ -12,6 +12,8 @@ pub struct Camera {
     pub light: f32,
     pub facets: bool,
     pub cutaway_percent: f32,
+    pub pan: [f32; 2],
+    pub auto_fit: bool,
 }
 impl Default for Camera {
     fn default() -> Self {
@@ -22,6 +24,8 @@ impl Default for Camera {
             light: 0.7854,
             facets: false,
             cutaway_percent: 50.,
+            pan: [0.; 2],
+            auto_fit: false,
         }
     }
 }
@@ -34,6 +38,7 @@ struct Uniforms {
     light: [f32; 4],
     params: [f32; 4],
     cuts: [f32; 4],
+    pan: [f32; 4],
 }
 
 pub struct Renderer {
@@ -46,6 +51,7 @@ pub struct Renderer {
     indices: wgpu::Buffer,
     count: u32,
     half_width: f32,
+    bounds: [Vec3; 2],
     pub adapter_name: String,
 }
 impl Renderer {
@@ -160,15 +166,30 @@ impl Renderer {
             indices,
             count: mesh.indices.len() as u32,
             half_width: mesh.dimensions_mm[0] / 200.,
+            bounds: mesh.vertices.iter().fold(
+                [Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)],
+                |[lo, hi], v| {
+                    let p = Vec3::from_array(v.position);
+                    [lo.min(p), hi.max(p)]
+                },
+            ),
             adapter_name,
         })
     }
 
+    pub fn fit_camera(&self, camera: Camera, aspect: f32) -> Camera {
+        fit_to_bounds(camera, aspect, self.bounds)
+    }
     /// GPU rasterization with a portable RGBA transfer into GPUI's image element.
     /// Render on demand; no CPU triangle rasterizer or platform-specific 3D code.
     pub async fn render(&mut self, camera: Camera, width: u32, height: u32) -> Result<Vec<u8>> {
         let width = width.clamp(64, 1600);
-        let height = height.clamp(64, 1200);
+        let height = height.clamp(64, 1600);
+        let camera = if camera.auto_fit {
+            self.fit_camera(camera, width as f32 / height as f32)
+        } else {
+            camera
+        };
         let dir = Vec3::new(
             camera.yaw.sin() * camera.pitch.cos(),
             camera.pitch.sin(),
@@ -179,6 +200,7 @@ impl Renderer {
         let light = (dir * 0.8 + right * camera.light.cos() + up * camera.light.sin()).normalize();
         let cuts = crate::reconstruction::cutaway_planes(camera.cutaway_percent, self.half_width);
         let uniform = Uniforms {
+            pan: [camera.pan[0], camera.pan[1], 0., 0.],
             right: right.extend(0.).to_array(),
             up: up.extend(0.).to_array(),
             direction: dir.extend(0.).to_array(),
@@ -301,5 +323,77 @@ impl Renderer {
         drop(mapped);
         buffer.unmap();
         Ok(rgba)
+    }
+}
+
+fn fit_to_bounds(mut camera: Camera, aspect: f32, bounds: [Vec3; 2]) -> Camera {
+    let dir = Vec3::new(
+        camera.yaw.sin() * camera.pitch.cos(),
+        camera.pitch.sin(),
+        camera.yaw.cos() * camera.pitch.cos(),
+    );
+    let right = Vec3::new(camera.yaw.cos(), 0., -camera.yaw.sin());
+    let up = dir.cross(right);
+    let mut lo = glam::Vec2::splat(f32::INFINITY);
+    let mut hi = glam::Vec2::splat(f32::NEG_INFINITY);
+    for x in [bounds[0].x, bounds[1].x] {
+        for y in [bounds[0].y, bounds[1].y] {
+            for z in [bounds[0].z, bounds[1].z] {
+                let p = Vec3::new(x, y, z);
+                let p = glam::Vec2::new(p.dot(right), p.dot(up));
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+        }
+    }
+    let center = (lo + hi) * 0.5;
+    let half = (hi - lo) * 0.5;
+    camera.pan = [
+        -center.x + camera.pan[0].clamp(-half.x * 0.06, half.x * 0.06),
+        -center.y + camera.pan[1].clamp(-half.y * 0.06, half.y * 0.06),
+    ];
+    let need_x = (half.x + (camera.pan[0] + center.x).abs()) / aspect.max(0.01);
+    let need_y = half.y + (camera.pan[1] + center.y).abs();
+    camera.zoom = camera.zoom.max(need_x.max(need_y) * 1.035);
+    camera
+}
+#[cfg(test)]
+mod framing_tests {
+    use super::*;
+    #[test]
+    fn automatic_framing_keeps_every_corner_inside_portrait_and_landscape() {
+        let bounds = [Vec3::new(-0.93, -1.22, -1.24), Vec3::new(0.93, 1.22, 1.24)];
+        for aspect in [0.8, 1., 4. / 3., 3.] {
+            for step in 0..72 {
+                let camera = Camera {
+                    yaw: step as f32 * 0.1,
+                    pitch: (step as f32 * 0.2).sin() * 0.8,
+                    pan: [4., -5.],
+                    zoom: 0.25,
+                    auto_fit: true,
+                    ..Camera::default()
+                };
+                let camera = fit_to_bounds(camera, aspect, bounds);
+                let dir = Vec3::new(
+                    camera.yaw.sin() * camera.pitch.cos(),
+                    camera.pitch.sin(),
+                    camera.yaw.cos() * camera.pitch.cos(),
+                );
+                let right = Vec3::new(camera.yaw.cos(), 0., -camera.yaw.sin());
+                let up = dir.cross(right);
+                for x in [bounds[0].x, bounds[1].x] {
+                    for y in [bounds[0].y, bounds[1].y] {
+                        for z in [bounds[0].z, bounds[1].z] {
+                            let p = Vec3::new(x, y, z);
+                            assert!(
+                                ((p.dot(right) + camera.pan[0]) / (aspect * camera.zoom)).abs()
+                                    < 1.
+                            );
+                            assert!(((p.dot(up) + camera.pan[1]) / camera.zoom).abs() < 1.);
+                        }
+                    }
+                }
+            }
+        }
     }
 }

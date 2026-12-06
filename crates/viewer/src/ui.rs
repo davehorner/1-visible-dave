@@ -4,9 +4,21 @@ use std::sync::Arc;
 
 pub struct Viewer {
     model: Model,
-    camera: Camera,
+    cameras: [Camera; 3],
+    active_view: usize,
+    view_count: usize,
+    vertical_views: bool,
+    panel_extent: f32,
+    render_size: [u32; 2],
+    animate: [bool; 3],
+    animation_bases: [Camera; 3],
+    animation_started: [web_time::Instant; 3],
+    rendering: bool,
+    generation: u64,
+    touches: [crate::touch::Tracker; 3],
+    pan_drag: bool,
     renderer: Option<Renderer>,
-    image: Option<Arc<RenderImage>>,
+    images: [Option<Arc<RenderImage>>; 3],
     retired_images: Vec<Arc<RenderImage>>,
     busy: bool,
     dirty: bool,
@@ -18,6 +30,13 @@ pub struct Viewer {
     export_status: Option<String>,
     export_after_load: bool,
     show_controls: bool,
+    controls_visible: bool,
+    header_bottom: f32,
+    #[cfg(target_os = "android")]
+    last_export: Option<String>,
+    webp_size: usize,
+    #[cfg(target_family = "wasm")]
+    clipboard_export: Option<(Arc<Vec<u8>>, Arc<Vec<u8>>)>,
 }
 impl Viewer {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -29,18 +48,44 @@ impl Viewer {
         );
         #[cfg(not(target_family = "wasm"))]
         let initial_model = Model::All;
+        let base = Camera {
+            zoom: if matches!(initial_model, Model::All | Model::Skin | Model::Skull) {
+                1.55
+            } else {
+                1.05
+            },
+            ..Camera::default()
+        };
+        let cameras = [
+            base,
+            Camera {
+                yaw: -0.8,
+                pitch: 0.45,
+                ..base
+            },
+            Camera {
+                yaw: 2.3,
+                pitch: -0.15,
+                ..base
+            },
+        ];
         let mut viewer = Self {
             model: initial_model,
-            camera: Camera {
-                zoom: if matches!(initial_model, Model::All | Model::Skin | Model::Skull) {
-                    1.55
-                } else {
-                    1.05
-                },
-                ..Camera::default()
-            },
+            cameras,
+            active_view: 0,
+            view_count: 1,
+            vertical_views: false,
+            panel_extent: 120.,
+            render_size: [1000, 720],
+            animate: [true; 3],
+            animation_bases: cameras,
+            animation_started: [web_time::Instant::now(); 3],
+            rendering: false,
+            generation: 0,
+            touches: std::array::from_fn(|_| crate::touch::Tracker::default()),
+            pan_drag: false,
             renderer: None,
-            image: None,
+            images: std::array::from_fn(|_| None),
             retired_images: Vec::new(),
             busy: false,
             dirty: true,
@@ -52,7 +97,43 @@ impl Viewer {
             export_status: None,
             export_after_load: false,
             show_controls: false,
+            controls_visible: false,
+            header_bottom: 200.,
+            #[cfg(target_os = "android")]
+            last_export: crate::export::latest_android_export(),
+            webp_size: 0,
+            #[cfg(target_family = "wasm")]
+            clipboard_export: None,
         };
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+                if this
+                    .update(cx, |this, cx| {
+                        if !this.busy && this.renderer.is_some() && !this.rendering {
+                            for i in 0..this.view_count {
+                                if this.animate[i] {
+                                    let phase = this.animation_started[i].elapsed().as_secs_f32()
+                                        / (crate::animation::TOUR_SECONDS * (1. + i as f32 * 0.17));
+                                    this.cameras[i] =
+                                        crate::animation::tour(this.animation_bases[i], phase, i);
+                                    this.dirty = true;
+                                }
+                            }
+                            if this.dirty {
+                                cx.notify();
+                            }
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         viewer.load(initial_model, cx);
         viewer
     }
@@ -61,18 +142,25 @@ impl Viewer {
             return;
         }
         self.busy = true;
+        self.generation += 1;
+        self.rendering = false;
         if self.model != model {
-            self.camera.zoom = if matches!(model, Model::All | Model::Skin | Model::Skull) {
-                1.55
-            } else {
-                1.05
-            };
+            for camera in &mut self.cameras {
+                camera.zoom = if matches!(model, Model::All | Model::Skin | Model::Skull) {
+                    1.55
+                } else {
+                    1.05
+                };
+                camera.pan = [0.; 2];
+            }
         }
         self.model = model;
         self.error = None;
         self.renderer = None;
-        if let Some(image) = self.image.take() {
-            self.retired_images.push(image);
+        for image in &mut self.images {
+            if let Some(image) = image.take() {
+                self.retired_images.push(image);
+            }
         }
         self.mesh = None;
         self.details = if model == Model::Skull {
@@ -111,6 +199,8 @@ impl Viewer {
                         this.mesh = Some(mesh);
                         this.details = info;
                         this.renderer = Some(renderer);
+                        this.animation_bases = this.cameras;
+                        this.animation_started = [web_time::Instant::now(); 3];
                         this.dirty = true;
                         if this.export_after_load {
                             this.export_after_load = false;
@@ -129,40 +219,105 @@ impl Viewer {
         cx.notify();
     }
     fn paint(&mut self, cx: &mut Context<Self>) {
-        if self.busy || !self.dirty {
+        if self.busy || self.rendering || !self.dirty {
             return;
         }
         let Some(mut renderer) = self.renderer.take() else {
             return;
         };
-        self.busy = true;
+        self.rendering = true;
         self.dirty = false;
-        let camera = self.camera;
+        let [width, height] = self.render_size;
+        for i in 0..self.view_count {
+            if self.cameras[i].auto_fit {
+                self.cameras[i] =
+                    renderer.fit_camera(self.cameras[i], width as f32 / height as f32);
+            }
+        }
+        let cameras = self.cameras;
+        let count = self.view_count;
+        let generation = self.generation;
         cx.spawn(async move |this, cx| {
-            let result = renderer.render(camera, 1000, 720).await;
+            let result = async {
+                let mut frames = Vec::new();
+                for camera in cameras.into_iter().take(count) {
+                    frames.push(renderer.render(camera, width, height).await?);
+                }
+                Ok::<_, anyhow::Error>(frames)
+            }
+            .await;
             let _ = this.update(cx, |this, cx| {
-                this.busy = false;
+                if this.generation != generation {
+                    return;
+                }
+                this.rendering = false;
                 this.renderer = Some(renderer);
                 match result {
-                    Ok(mut rgba) => {
-                        for pixel in rgba.chunks_exact_mut(4) {
-                            pixel.swap(0, 2);
+                    Ok(frames) => {
+                        for (i, mut rgba) in frames.into_iter().enumerate() {
+                            for p in rgba.chunks_exact_mut(4) {
+                                p.swap(0, 2);
+                            }
+                            let buffer =
+                                image::RgbaImage::from_raw(width, height, rgba).expect("RGBA size");
+                            if let Some(old) = this.images[i].take() {
+                                this.retired_images.push(old);
+                            }
+                            this.images[i] = Some(Arc::new(RenderImage::new(smallvec::smallvec![
+                                image::Frame::new(buffer)
+                            ])));
                         }
-                        let buffer =
-                            image::RgbaImage::from_raw(1000, 720, rgba).expect("RGBA size");
-                        if let Some(image) = this.image.take() {
-                            this.retired_images.push(image);
-                        }
-                        this.image = Some(Arc::new(RenderImage::new(smallvec::smallvec![
-                            image::Frame::new(buffer)
-                        ])));
                     }
-                    Err(error) => this.error = Some(format!("{error:#}")),
+                    Err(error) => {
+                        this.error = Some(format!("{error:#}"));
+                        this.animate = [false; 3];
+                    }
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+    fn manual_change(&mut self, cx: &mut Context<Self>) {
+        self.animate[self.active_view] = false;
+        self.cameras[self.active_view].auto_fit = false;
+        self.change(cx);
+    }
+    fn toggle_animation(&mut self, cx: &mut Context<Self>) {
+        let i = self.active_view;
+        self.animate[i] = !self.animate[i];
+        self.animation_bases[i] = self.cameras[i];
+        self.animation_started[i] = web_time::Instant::now();
+        cx.notify();
+    }
+    pub(crate) fn touch(&mut self, event: crate::touch::Contact, cx: &mut Context<Self>) {
+        let Some(i) = event.view else {
+            return;
+        };
+        if i >= self.view_count {
+            return;
+        }
+        self.active_view = i;
+        self.animate[i] = false;
+        self.cameras[i].auto_fit = false;
+        if let Some(motion) = self.touches[i].apply(event) {
+            match motion {
+                crate::touch::Motion::Orbit(d) => {
+                    self.cameras[i].yaw -= d[0] * 0.008;
+                    self.cameras[i].pitch =
+                        (self.cameras[i].pitch + d[1] * 0.008).clamp(-1.56, 1.56);
+                }
+                crate::touch::Motion::Transform { ratio, pan } => {
+                    self.cameras[i].zoom = (self.cameras[i].zoom * ratio).clamp(0.25, 3.);
+                    let k = 2. * self.cameras[i].zoom / crate::touch::height(i);
+                    self.cameras[i].pan[0] += pan[0] * k;
+                    self.cameras[i].pan[1] -= pan[1] * k;
+                }
+            }
+            self.change(cx);
+        } else {
+            cx.notify();
+        }
     }
     fn change(&mut self, cx: &mut Context<Self>) {
         self.dirty = true;
@@ -186,7 +341,7 @@ impl Viewer {
         if self.model == Model::All {
             self.busy = true;
             let threshold = self.threshold_percent;
-            let cut = self.camera.cutaway_percent;
+            let cut = self.cameras[self.active_view].cutaway_percent;
             let filename =
                 format!("scene-cutaway-{cut:03.0}pct-threshold-{threshold:02.0}-life-size-mm.stl");
             self.export_status =
@@ -254,7 +409,10 @@ impl Viewer {
                 Some(dir) => {
                     let path = dir.join(&filename);
                     match std::fs::write(&path, mesh.stl_bytes()) {
-                        Ok(()) => format!("Saved STL: {}", path.display()),
+                        Ok(()) => {
+                            self.last_export = Some(path.to_string_lossy().into_owned());
+                            format!("Saved STL: {}", path.display())
+                        }
                         Err(e) => format!("Export failed: {e}"),
                     }
                 }
@@ -262,6 +420,341 @@ impl Viewer {
             });
             cx.notify();
         }
+    }
+    fn scene_panel(&self, i: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id(SharedString::from(format!("view-{i}")))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .when(self.vertical_views, |view| {
+                view.flex_none().h(px(self.panel_extent)).w_full()
+            })
+            .border_1()
+            .border_color(rgb(if self.active_view == i {
+                0x3b8daf
+            } else {
+                0x202c40
+            }))
+            .when(self.controls_visible, |view| {
+                view.child(
+                    self.button(
+                        if i == 0 {
+                            "view-select-0"
+                        } else if i == 1 {
+                            "view-select-1"
+                        } else {
+                            "view-select-2"
+                        },
+                        format!(
+                            "View {} · {}",
+                            i + 1,
+                            if self.animate[i] {
+                                "Animating"
+                            } else {
+                                "Manual"
+                            }
+                        ),
+                        self.active_view == i,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.active_view = i;
+                        cx.notify();
+                    })),
+                )
+            })
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                crate::touch::bounds(i, bounds);
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            this.active_view = i;
+                            this.animate[i] = false;
+                            this.last_pointer = Some(e.position);
+                            this.pan_drag = e.modifiers.shift;
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            this.active_view = i;
+                            this.animate[i] = false;
+                            this.last_pointer = Some(e.position);
+                            this.pan_drag = true;
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.last_pointer = None),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Right,
+                        cx.listener(|this, _, _, _| this.last_pointer = None),
+                    )
+                    .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+                        if e.dragging() {
+                            if let Some(last) = this.last_pointer {
+                                this.active_view = i;
+                                let dx = f32::from(e.position.x - last.x);
+                                let dy = f32::from(e.position.y - last.y);
+                                if this.pan_drag {
+                                    let k = 2. * this.cameras[i].zoom / crate::touch::height(i);
+                                    this.cameras[i].pan[0] += dx * k;
+                                    this.cameras[i].pan[1] -= dy * k;
+                                } else {
+                                    this.cameras[i].yaw -= dx * 0.008;
+                                    this.cameras[i].pitch =
+                                        (this.cameras[i].pitch + dy * 0.008).clamp(-1.56, 1.56);
+                                }
+                                this.manual_change(cx);
+                            }
+                            this.last_pointer = Some(e.position);
+                        } else {
+                            this.last_pointer = None;
+                        }
+                    }))
+                    .on_pinch(cx.listener(move |this, e: &PinchEvent, _, cx| {
+                        this.active_view = i;
+                        this.cameras[i].zoom =
+                            (this.cameras[i].zoom / (1. + e.delta).max(0.1)).clamp(0.25, 3.);
+                        this.manual_change(cx);
+                    }))
+                    .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
+                        this.active_view = i;
+                        let d = e.delta.pixel_delta(px(16.));
+                        if e.delta.precise() {
+                            let k = 2. * this.cameras[i].zoom / crate::touch::height(i);
+                            this.cameras[i].pan[0] += f32::from(d.x) * k;
+                            this.cameras[i].pan[1] -= f32::from(d.y) * k;
+                        } else {
+                            this.cameras[i].zoom = (this.cameras[i].zoom
+                                * (-f32::from(d.y) * 0.002).exp())
+                            .clamp(0.25, 3.);
+                        }
+                        this.manual_change(cx);
+                    }))
+                    .when_some(self.images[i].clone(), |view, image| {
+                        view.child(
+                            img(image)
+                                .absolute()
+                                .size_full()
+                                .object_fit(ObjectFit::Contain),
+                        )
+                    })
+                    .when(self.images[i].is_none(), |view| {
+                        view.child("Calculating scene from embedded DICOMs…")
+                    }),
+            )
+    }
+    fn export_webp(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(mesh) = self.mesh.clone() else {
+            return;
+        };
+        self.busy = true;
+        let i = self.active_view;
+        let (width, height) = match self.webp_size {
+            0 => (1080, 1350),
+            1 => (1080, 1080),
+            _ => (640, 480),
+        };
+        let base = self.cameras[i];
+        let elapsed = self.animation_started.map(|t| t.elapsed());
+        self.export_status = Some("Rendering animated WebP: 0/120 frames...".into());
+        cx.spawn(async move |this, cx| {
+            let result = async {
+                let mut renderer = Renderer::new(&mesh).await?;
+                let mut encoder = crate::animation::AnimatedWebp::new(width, height)?;
+                let mut first_png = Vec::new();
+                for frame in 0..crate::animation::WEBP_FRAMES {
+                    let camera = crate::animation::tour(
+                        base,
+                        frame as f32 / crate::animation::WEBP_FRAMES as f32,
+                        i,
+                    );
+                    let rgba = renderer.render(camera, width, height).await?;
+                    if frame == 0 && cfg!(target_family = "wasm") {
+                        use image::ImageEncoder;
+                        image::codecs::png::PngEncoder::new(&mut first_png).write_image(
+                            &rgba,
+                            width,
+                            height,
+                            image::ExtendedColorType::Rgba8,
+                        )?;
+                    }
+                    encoder = cx
+                        .background_executor()
+                        .spawn(async move {
+                            encoder.push(&rgba, 100)?;
+                            Ok::<_, anyhow::Error>(encoder)
+                        })
+                        .await?;
+                    let _ = this.update(cx, |this, cx| {
+                        this.export_status = Some(format!(
+                            "Rendering animated WebP: {}/120 frames...",
+                            frame + 1
+                        ));
+                        cx.notify();
+                    });
+                }
+                Ok::<_, anyhow::Error>((encoder.finish()?, first_png))
+            }
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                for j in 0..3 {
+                    this.animation_started[j] = web_time::Instant::now() - elapsed[j];
+                }
+                match result {
+                    Ok((bytes, png)) => {
+                        #[cfg(target_family = "wasm")]
+                        {
+                            this.clipboard_export = Some((Arc::new(bytes.clone()), Arc::new(png)));
+                        }
+                        #[cfg(not(target_family = "wasm"))]
+                        let _ = png;
+                        this.save_data(
+                            bytes,
+                            format!("visible-dave-view-{}-12s-{width}x{height}.webp", i + 1),
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        this.export_status = Some(format!("WebP export failed: {error:#}"))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    #[cfg(target_family = "wasm")]
+    fn copy_export(&mut self, animation: bool, cx: &mut Context<Self>) {
+        let Some((webp, png)) = self.clipboard_export.as_ref() else {
+            self.export_status =
+                Some("Export animated WebP first, then copy the completed export.".into());
+            cx.notify();
+            return;
+        };
+        let promise = crate::export::copy_viewer_export(
+            &js_sys::Uint8Array::from(webp.as_slice()),
+            &js_sys::Uint8Array::from(png.as_slice()),
+            animation,
+        );
+        cx.spawn(async move |this, cx| {
+            let result = wasm_bindgen_futures::JsFuture::from(promise).await;
+            let _ = this.update(cx, |this, cx| {
+                this.export_status = Some(match result {
+                    Ok(value) => value.as_string().unwrap_or_else(|| "Copied export".into()),
+                    Err(error) => {
+                        format!("Clipboard unavailable: {error:?}. Download is still available.")
+                    }
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn save_data(&mut self, bytes: Vec<u8>, filename: String, cx: &mut Context<Self>) {
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+        {
+            let selected = cx.prompt_for_new_path(std::path::Path::new("."), Some(&filename));
+            cx.spawn(async move |this, cx| {
+                let result = async {
+                    if let Some(path) = selected.await?? {
+                        std::fs::write(&path, bytes)?;
+                        Ok(Some(format!("Saved WebP: {}", path.display())))
+                    } else {
+                        Ok::<_, anyhow::Error>(None)
+                    }
+                }
+                .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.export_status = match result {
+                        Ok(s) => s,
+                        Err(e) => Some(format!("Save failed: {e:#}")),
+                    };
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.export_status = Some(match crate::export::download(&bytes, &filename) {
+                Ok(()) => format!("Downloading {filename}"),
+                Err(e) => format!("Save failed: {e:#}"),
+            });
+            cx.notify();
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.export_status = Some(match crate::EXPORT_DIR.get() {
+                Some(dir) => {
+                    let path = dir.join(filename);
+                    match std::fs::write(&path, bytes) {
+                        Ok(()) => {
+                            self.last_export = Some(path.to_string_lossy().into_owned());
+                            format!("Saved WebP: {}", path.display())
+                        }
+                        Err(e) => format!("Save failed: {e}"),
+                    }
+                }
+                None => "App export directory is unavailable".into(),
+            });
+            cx.notify();
+        }
+    }
+    fn top_bar(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .items_center()
+            .child(div().text_sm().child("Visible Dave"))
+            .child(
+                self.button("github", "GitHub", false)
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.open_url("https://github.com/davehorner/1-visible-dave")
+                    })),
+            )
+            .child(
+                self.button(
+                    "toggle-controls",
+                    if self.controls_visible {
+                        "Hide controls"
+                    } else {
+                        "Show controls"
+                    },
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.controls_visible = !this.controls_visible;
+                    cx.notify();
+                })),
+            )
     }
     fn compact_header(&self, cx: &mut Context<Self>) -> Div {
         let details = self
@@ -281,22 +774,11 @@ impl Viewer {
             .flex()
             .flex_col()
             .p_3()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(div().text_xl().child("Visible Dave"))
-                    .child(
-                        self.button("mobile-github", "GitHub", false)
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.open_url("https://github.com/davehorner/1-visible-dave")
-                            })),
-                    ),
-            )
+            .gap_1()
+            .child(self.top_bar(cx))
             .child(div().text_xs().text_color(rgb(0xa9bbcf)).child(details))
             .child(
-                div().flex().flex_wrap().gap_2().children(
+                div().flex().flex_wrap().gap_1().children(
                     [
                         ("mobile-all", "All layers", Model::All),
                         ("mobile-skin", "Skin", Model::Skin),
@@ -314,36 +796,36 @@ impl Viewer {
                     div()
                         .flex()
                         .flex_wrap()
-                        .gap_2()
+                        .gap_1()
                         .child(self.button("mobile-cut-less", "Cut −", false).on_click(
                             cx.listener(|this, _, _, cx| {
                                 if !this.busy {
-                                    this.camera.cutaway_percent =
-                                        (this.camera.cutaway_percent - 5.).max(0.);
-                                    this.change(cx);
+                                    this.cameras[this.active_view].cutaway_percent =
+                                        (this.cameras[this.active_view].cutaway_percent - 5.)
+                                            .max(0.);
+                                    this.manual_change(cx);
                                 }
                             }),
                         ))
-                        .child(
-                            div()
-                                .py_2()
-                                .text_sm()
-                                .child(format!("{:.0}%", self.camera.cutaway_percent)),
-                        )
+                        .child(div().py_1().text_xs().child(format!(
+                            "{:.0}%",
+                            self.cameras[self.active_view].cutaway_percent
+                        )))
                         .child(self.button("mobile-cut-more", "Cut +", false).on_click(
                             cx.listener(|this, _, _, cx| {
                                 if !this.busy {
-                                    this.camera.cutaway_percent =
-                                        (this.camera.cutaway_percent + 5.).min(100.);
-                                    this.change(cx);
+                                    this.cameras[this.active_view].cutaway_percent =
+                                        (this.cameras[this.active_view].cutaway_percent + 5.)
+                                            .min(100.);
+                                    this.manual_change(cx);
                                 }
                             }),
                         ))
                         .child(self.button("mobile-cut-reset", "Reset", false).on_click(
                             cx.listener(|this, _, _, cx| {
                                 if !this.busy {
-                                    this.camera.cutaway_percent = 50.;
-                                    this.change(cx);
+                                    this.cameras[this.active_view].cutaway_percent = 50.;
+                                    this.manual_change(cx);
                                 }
                             }),
                         )),
@@ -353,7 +835,7 @@ impl Viewer {
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap_2()
+                    .gap_1()
                     .child(
                         self.button(
                             "mobile-export",
@@ -370,15 +852,17 @@ impl Viewer {
                     .child(
                         self.button("mobile-zoom-in", "Zoom +", false)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.camera.zoom = (this.camera.zoom * 0.85).max(0.25);
-                                this.change(cx);
+                                this.cameras[this.active_view].zoom =
+                                    (this.cameras[this.active_view].zoom * 0.85).max(0.25);
+                                this.manual_change(cx);
                             })),
                     )
                     .child(
                         self.button("mobile-zoom-out", "Zoom −", false)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.camera.zoom = (this.camera.zoom / 0.85).min(3.);
-                                this.change(cx);
+                                this.cameras[this.active_view].zoom =
+                                    (this.cameras[this.active_view].zoom / 0.85).min(3.);
+                                this.manual_change(cx);
                             })),
                     )
                     .child(
@@ -395,7 +879,7 @@ impl Viewer {
             )
             .when(self.show_controls, |view| {
                 view.child(
-                    div().flex().flex_wrap().gap_2().children(
+                    div().flex().flex_wrap().gap_1().children(
                         [
                             ("mobile-side", "Side", 1.5708, 0.),
                             ("mobile-front", "Front", 0., 0.),
@@ -405,9 +889,9 @@ impl Viewer {
                         .map(|(id, label, yaw, pitch)| {
                             self.button(id, label, false).on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    this.camera.yaw = yaw;
-                                    this.camera.pitch = pitch;
-                                    this.change(cx);
+                                    this.cameras[this.active_view].yaw = yaw;
+                                    this.cameras[this.active_view].pitch = pitch;
+                                    this.manual_change(cx);
                                 },
                             ))
                         }),
@@ -417,19 +901,24 @@ impl Viewer {
                     div()
                         .flex()
                         .flex_wrap()
-                        .gap_2()
+                        .gap_1()
                         .child(self.button("mobile-light", "Move light", false).on_click(
                             cx.listener(|this, _, _, cx| {
-                                this.camera.light += std::f32::consts::FRAC_PI_4;
-                                this.change(cx);
+                                this.cameras[this.active_view].light += std::f32::consts::FRAC_PI_4;
+                                this.manual_change(cx);
                             }),
                         ))
                         .child(
-                            self.button("mobile-facets", "Facets", self.camera.facets)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.camera.facets = !this.camera.facets;
-                                    this.change(cx);
-                                })),
+                            self.button(
+                                "mobile-facets",
+                                "Facets",
+                                self.cameras[self.active_view].facets,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.cameras[this.active_view].facets =
+                                    !this.cameras[this.active_view].facets;
+                                this.manual_change(cx);
+                            })),
                         )
                         .child(
                             self.button(
@@ -444,7 +933,7 @@ impl Viewer {
                 )
                 .when(self.model == Model::All, |view| {
                     view.child(
-                        div().flex().flex_wrap().gap_2().children(
+                        div().flex().flex_wrap().gap_1().children(
                             [
                                 ("mobile-cut-none", "No cutaway", 0.),
                                 ("mobile-cut-hide", "Hide outer layers", 100.),
@@ -453,8 +942,8 @@ impl Viewer {
                                 self.button(id, label, false).on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         if !this.busy {
-                                            this.camera.cutaway_percent = value;
-                                            this.change(cx);
+                                            this.cameras[this.active_view].cutaway_percent = value;
+                                            this.manual_change(cx);
                                         }
                                     },
                                 ))
@@ -464,7 +953,7 @@ impl Viewer {
                 })
                 .when(self.model != Model::Skull, |view| {
                     view.child(
-                        div().flex().flex_wrap().gap_2().children(
+                        div().flex().flex_wrap().gap_1().children(
                             [
                                 ("mobile-threshold-less", "Threshold −", -2.),
                                 ("mobile-threshold-more", "Threshold +", 2.),
@@ -505,11 +994,11 @@ impl Viewer {
     ) -> Stateful<Div> {
         div()
             .id(id)
-            .px_3()
-            .py_2()
+            .px_2()
+            .py_1()
             .rounded_md()
             .cursor_pointer()
-            .text_sm()
+            .text_xs()
             .bg(rgb(if active { 0x2d637b } else { 0x202c40 }))
             .text_color(rgb(0xe5edf7))
             .hover(|s| s.bg(rgb(0x35516b)))
@@ -521,27 +1010,71 @@ impl Render for Viewer {
         for image in self.retired_images.drain(..) {
             let _ = window.drop_image(image);
         }
+        let width = f32::from(window.viewport_size().width);
+        let height = f32::from(window.viewport_size().height);
+        let vertical = height >= 650. && height > width * 1.25;
+        let count = if vertical || width >= 1700. {
+            3
+        } else if width >= 1050. {
+            2
+        } else {
+            1
+        };
+        if vertical != self.vertical_views {
+            self.vertical_views = vertical;
+            self.dirty = true;
+        }
+        if count != self.view_count {
+            self.view_count = count;
+            self.active_view = self.active_view.min(count - 1);
+            self.dirty = true;
+            crate::touch::clear_hidden(count);
+        }
+        let compact_now = f32::from(window.viewport_size().width) < 600.;
+        let reserve_now = if self.controls_visible {
+            if compact_now { 76. } else { 32. }
+        } else if compact_now {
+            32.
+        } else {
+            0.
+        } + if self.controls_visible && self.export_status.is_some() {
+            38.
+        } else {
+            0.
+        } + if self.error.is_some() { 38. } else { 0. };
+        let content_height = (height - self.header_bottom - reserve_now).max(120.);
+        self.panel_extent = if vertical {
+            (content_height - 4. * (count - 1) as f32) / count as f32
+        } else {
+            content_height
+        };
+        let panel_width = if vertical {
+            width
+        } else {
+            (width - 4. * (count - 1) as f32) / count as f32
+        };
+        let panel_height =
+            (self.panel_extent - if self.controls_visible { 26. } else { 0. }).max(64.);
+        let max_size = if count > 1 { 800. } else { 1000. };
+        let scale = (max_size / panel_width.max(panel_height)).min(window.scale_factor());
+        let size = [
+            (panel_width * scale).round().max(64.) as u32,
+            (panel_height * scale).round().max(64.) as u32,
+        ];
+        if self.render_size != size {
+            self.render_size = size;
+            self.dirty = true;
+        }
         self.paint(cx);
         let header = div()
             .flex()
             .flex_col()
-            .gap_2()
-            .p_4()
+            .gap_1()
+            .p_2()
+            .child(self.top_bar(cx))
             .child(
                 div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_4()
-                    .child(div().text_xl().child("Visible Dave / Brain viewer"))
-                    .child(self.button("github", "GitHub repository", false).on_click(
-                        cx.listener(|_, _, _, cx| {
-                            cx.open_url("https://github.com/davehorner/1-visible-dave")
-                        }),
-                    )),
-            )
-            .child(
-                div()
-                    .text_sm()
+                    .text_xs()
                     .text_color(rgb(0xa9bbcf))
                     .child(self.details.clone()),
             )
@@ -549,7 +1082,7 @@ impl Render for Viewer {
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap_2()
+                    .gap_1()
                     .children(
                         [
                             ("all", "All layers (cutaway)", Model::All),
@@ -580,42 +1113,45 @@ impl Render for Viewer {
                     .child(
                         self.button(
                             "facets",
-                            if self.camera.facets {
+                            if self.cameras[self.active_view].facets {
                                 "Facets: on"
                             } else {
                                 "Facets: off"
                             },
-                            self.camera.facets,
+                            self.cameras[self.active_view].facets,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.camera.facets = !this.camera.facets;
-                            this.change(cx);
+                            this.cameras[this.active_view].facets =
+                                !this.cameras[this.active_view].facets;
+                            this.manual_change(cx);
                         })),
                     )
                     .child(
                         self.button("light", "Move light", false)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.camera.light += std::f32::consts::FRAC_PI_4;
-                                this.change(cx);
+                                this.cameras[this.active_view].light += std::f32::consts::FRAC_PI_4;
+                                this.manual_change(cx);
                             })),
                     )
                     .child(
                         self.button("zoom-in", "Zoom +", false)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.camera.zoom = (this.camera.zoom * 0.85).max(0.25);
-                                this.change(cx);
+                                this.cameras[this.active_view].zoom =
+                                    (this.cameras[this.active_view].zoom * 0.85).max(0.25);
+                                this.manual_change(cx);
                             })),
                     )
                     .child(
                         self.button("zoom-out", "Zoom −", false)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.camera.zoom = (this.camera.zoom / 0.85).min(3.);
-                                this.change(cx);
+                                this.cameras[this.active_view].zoom =
+                                    (this.cameras[this.active_view].zoom / 0.85).min(3.);
+                                this.manual_change(cx);
                             })),
                     ),
             )
             .child(
-                div().flex().flex_wrap().gap_2().children(
+                div().flex().flex_wrap().gap_1().children(
                     [
                         ("side", "Side", 1.5708, 0.),
                         ("front", "Front", 0., 0.),
@@ -625,9 +1161,9 @@ impl Render for Viewer {
                     .map(|(id, label, yaw, pitch)| {
                         self.button(id, label, false).on_click(cx.listener(
                             move |this, _, _, cx| {
-                                this.camera.yaw = yaw;
-                                this.camera.pitch = pitch;
-                                this.change(cx);
+                                this.cameras[this.active_view].yaw = yaw;
+                                this.cameras[this.active_view].pitch = pitch;
+                                this.manual_change(cx);
                             },
                         ))
                     }),
@@ -639,29 +1175,28 @@ impl Render for Viewer {
                     div()
                         .flex()
                         .flex_wrap()
-                        .gap_2()
+                        .gap_1()
                         .child(self.button("cutaway-less", "Cutaway −", false).on_click(
                             cx.listener(|this, _, _, cx| {
                                 if !this.busy {
-                                    this.camera.cutaway_percent =
-                                        (this.camera.cutaway_percent - 5.).max(0.);
-                                    this.change(cx);
+                                    this.cameras[this.active_view].cutaway_percent =
+                                        (this.cameras[this.active_view].cutaway_percent - 5.)
+                                            .max(0.);
+                                    this.manual_change(cx);
                                 }
                             }),
                         ))
-                        .child(
-                            div()
-                                .px_3()
-                                .py_2()
-                                .text_sm()
-                                .child(format!("Cutaway: {:.0}%", self.camera.cutaway_percent)),
-                        )
+                        .child(div().px_2().py_1().text_xs().child(format!(
+                            "Cutaway: {:.0}%",
+                            self.cameras[self.active_view].cutaway_percent
+                        )))
                         .child(self.button("cutaway-more", "Cutaway +", false).on_click(
                             cx.listener(|this, _, _, cx| {
                                 if !this.busy {
-                                    this.camera.cutaway_percent =
-                                        (this.camera.cutaway_percent + 5.).min(100.);
-                                    this.change(cx);
+                                    this.cameras[this.active_view].cutaway_percent =
+                                        (this.cameras[this.active_view].cutaway_percent + 5.)
+                                            .min(100.);
+                                    this.manual_change(cx);
                                 }
                             }),
                         ))
@@ -675,8 +1210,8 @@ impl Render for Viewer {
                                 self.button(id, label, false).on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         if !this.busy {
-                                            this.camera.cutaway_percent = amount;
-                                            this.change(cx);
+                                            this.cameras[this.active_view].cutaway_percent = amount;
+                                            this.manual_change(cx);
                                         }
                                     },
                                 ))
@@ -688,7 +1223,7 @@ impl Render for Viewer {
             div()
                 .flex()
                 .flex_wrap()
-                .gap_2()
+                .gap_1()
                 .child(
                     self.button("threshold-minus", "Threshold −", false)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -744,7 +1279,7 @@ impl Render for Viewer {
                     })),
             )
         });
-        let header = header.child(div().text_sm().text_color(rgb(0xa9bbcf)).child(
+        let header = header.child(div().text_xs().text_color(rgb(0xa9bbcf)).child(
             match self.model {
                 Model::Skull => "MRI SKULL SEGMENTATION (UNVALIDATED): intensity and morphology, calculated on this machine. Skull base, sinuses and thin bone remain uncertain. Full native-resolution surface, no decimation.",
                 Model::All => "Brown = skin, gold = skull, white = brain. Scene STL follows the cutaway with closed cut surfaces (millimeters, geometry only). MRI skull segmentation is unvalidated.",
@@ -758,59 +1293,159 @@ impl Render for Viewer {
         } else {
             header
         };
+        let header = header.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_1()
+                .child(
+                    self.button(
+                        "animate",
+                        if self.animate[self.active_view] {
+                            "Animate: on"
+                        } else {
+                            "Animate: off"
+                        },
+                        self.animate[self.active_view],
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_animation(cx))),
+                )
+                .child(
+                    self.button("export-webp", "Export animated WebP", false)
+                        .on_click(cx.listener(|this, _, _, cx| this.export_webp(cx))),
+                )
+                .child(
+                    self.button(
+                        "webp-size",
+                        match self.webp_size {
+                            0 => "WebP: 1080×1350",
+                            1 => "WebP: 1080×1080",
+                            _ => "WebP: 640×480",
+                        },
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.webp_size = (this.webp_size + 1) % 3;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    self.button("reset-camera", "Reset view", false)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let i = this.active_view;
+                            let cut = this.cameras[i].cutaway_percent;
+                            this.cameras[i] = Camera {
+                                cutaway_percent: cut,
+                                zoom: if matches!(
+                                    this.model,
+                                    Model::All | Model::Skin | Model::Skull
+                                ) {
+                                    1.55
+                                } else {
+                                    1.05
+                                },
+                                ..Camera::default()
+                            };
+                            this.manual_change(cx);
+                        })),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .py_1()
+                        .child(format!("View {} selected", self.active_view + 1)),
+                ),
+        );
+        #[cfg(target_family = "wasm")]
+        let header = header.child(
+            div()
+                .flex()
+                .gap_1()
+                .child(
+                    self.button("copy-webp", "Copy WebP", false)
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_export(true, cx))),
+                )
+                .when(self.clipboard_export.is_some(), |view| {
+                    view.child(
+                        self.button("copy-png", "Copy still PNG", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.copy_export(false, cx))),
+                    )
+                }),
+        );
+        #[cfg(target_os = "android")]
+        let header = header.when_some(self.last_export.clone(), |view, path| {
+            view.child(
+                div().flex().gap_1().children(
+                    [
+                        (false, "open-export", "Open export"),
+                        (true, "share-export", "Share export"),
+                    ]
+                    .map(|(share, id, label)| {
+                        let path = path.clone();
+                        self.button(id, label, false).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if let Err(error) = crate::export::open_android(&path, share) {
+                                    this.export_status = Some(error);
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                    }),
+                ),
+            )
+        });
+        let header = if self.controls_visible {
+            header
+        } else {
+            div().p_2().child(self.top_bar(cx))
+        };
+        let weak = cx.entity().downgrade();
+        let header = header.flex_shrink_0().relative().child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, _, cx| {
+                    let bottom = f32::from(bounds.origin.y + bounds.size.height);
+                    let _ = weak.update(cx, |this, cx| {
+                        if (this.header_bottom - bottom).abs() > 0.5 {
+                            this.header_bottom = bottom;
+                            cx.notify();
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .w_full()
+            .h(px(1.)),
+        );
+        let reserve = if self.controls_visible {
+            if compact { 76. } else { 32. }
+        } else if compact {
+            32.
+        } else {
+            0.
+        } + if self.controls_visible && self.export_status.is_some() {
+            38.
+        } else {
+            0.
+        } + if self.error.is_some() { 38. } else { 0. };
+        let view_height =
+            (f32::from(window.viewport_size().height) - self.header_bottom - reserve).max(120.);
         let viewport = div()
-            .id("viewport")
-            .flex_1()
+            .flex()
+            .when(self.vertical_views, |view| view.flex_col())
+            .gap_1()
+            .h(px(view_height))
+            .flex_shrink_0()
             .min_h_0()
             .w_full()
-            .overflow_hidden()
-            .flex()
-            .justify_center()
-            .items_center()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, _| {
-                    this.last_pointer = Some(event.position);
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.last_pointer = None),
-            )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                if event.dragging() {
-                    if let Some(last) = this.last_pointer {
-                        this.camera.yaw -= f32::from(event.position.x - last.x) * 0.008;
-                        this.camera.pitch = (this.camera.pitch
-                            + f32::from(event.position.y - last.y) * 0.008)
-                            .clamp(-1.56, 1.56);
-                        this.change(cx);
-                    }
-                    this.last_pointer = Some(event.position);
-                } else {
-                    this.last_pointer = None;
-                }
-            }))
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-                let delta = f32::from(event.delta.pixel_delta(px(16.)).y);
-                this.camera.zoom = (this.camera.zoom * (-delta * 0.002).exp()).clamp(0.25, 3.);
-                this.change(cx);
-            }))
-            .when_some(self.image.clone(), |view, image| {
-                view.child(img(image).size_full().object_fit(ObjectFit::Contain))
-            })
-            .when(self.image.is_none(), |view| {
-                view.child(if self.error.is_some() {
-                    "Reconstruction or GPU initialization failed"
-                } else {
-                    "Calculating surface from embedded DICOMs…"
-                })
-            });
+            .children((0..self.view_count).map(|i| self.scene_panel(i, cx)));
         div().flex().flex_col().size_full().font_family("Inter").bg(rgb(0x101827)).text_color(rgb(0xe5edf7))
             .when(compact,|view|view.pb_8())
             .child(header).child(viewport)
             .when_some(self.error.clone(),|view,error|view.child(div().p_3().text_color(rgb(0xffb6ab)).child(error)))
-            .when_some(self.export_status.clone(),|view,status|view.child(div().p_3().text_sm().child(status)))
-            .child(div().p_3().text_sm().text_color(rgb(0xa9bbcf)).child(if compact {"Drag to orbit · Left/right unverified"} else {"Drag / touch to orbit · Scroll or use zoom buttons · Life-size dimensions in mm · Anatomical left/right unverified"}))
+            .when_some(self.export_status.clone().filter(|_|self.controls_visible),|view,status|view.child(div().p_3().text_xs().child(status)))
+            .when(self.controls_visible,|view|view.child(div().p_3().text_xs().text_color(rgb(0xa9bbcf)).child(if compact {"One finger: orbit · Two fingers: pinch / pan"} else {"Drag to orbit · Shift/right-drag or two fingers to pan · Pinch / wheel to zoom · Gestures pause the selected tour"})))
     }
 }

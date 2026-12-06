@@ -1,4 +1,6 @@
+pub mod animation;
 mod export;
+mod touch;
 mod ui;
 use gpui::{App, AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 
@@ -7,17 +9,19 @@ pub fn open_window(cx: &mut App) {
         include_bytes!("../../../assets/Inter-Regular.ttf").as_slice(),
     )]);
     let bounds = Bounds::centered(None, size(px(1120.), px(820.)), cx);
-    cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            ..Default::default()
-        },
-        |window, cx| {
-            window.set_window_title("Visible Dave - DICOM brain viewer");
-            cx.new(ui::Viewer::new)
-        },
-    )
-    .expect("Cannot open viewer window");
+    let handle = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            |window, cx| {
+                window.set_window_title("Visible Dave - DICOM brain viewer");
+                cx.new(ui::Viewer::new)
+            },
+        )
+        .expect("Cannot open viewer window");
+    touch::install(handle, cx);
     cx.activate(true);
 }
 

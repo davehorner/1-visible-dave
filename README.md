@@ -86,6 +86,30 @@ On narrow screens, the viewer uses a compact header with the main layers, cutawa
 
 The script builds the native Rust library, copies it into the Gradle project, and packages `android/app/build/outputs/apk/debug/app-debug.apk`. Gradle's debug APK is development-signed. No device installation is performed automatically. GPUI Mobile is an experimental upstream backend; device behavior needs validation on the intended hardware.
 
+## Animation, WebP and responsive views
+
+**Animate starts on by default.** Each view follows its own looping camera tour with orbit, elevation changes, zoom and framing movement. Tall portrait windows stack three views vertically. Other narrow windows show one view; windows at least 1050 logical pixels wide show two side by side, and at least 1700 show three. Anatomy selection is shared; each view has its own camera, cutaway, animation toggle and manual framing.
+
+Controls start hidden. **Show controls / Hide controls**, next to **GitHub**, restores or collapses the controls and gives the views the remaining window space.
+
+Click a view's title or interact with its scene to select it. Main controls and exports apply to the selected view. Manual adjustments pause that view's tour; **Animate: on/off** resumes or pauses it. **Reset view** restores centered framing. Automatic tours and WebP exports fit the complete model inside the camera frame; manual camera controls remain free.
+
+**Export animated WebP** renders the selected view as a **12-second, 10 fps, infinitely looping lossless WebP** with scene colors, lighting and cutaway, without UI controls. The output-size button cycles between **1080 × 1350 portrait (default, suited to the LinkedIn feed)**, **1080 × 1080 square**, and **640 × 480 preview**. Frames are rendered and encoded sequentially in Rust, including in WASM; no recording service or Python is required. Export renders a complete tour from the selected view's current framing, even when live animation is paused. Desktop prompts for a file, WASM downloads it, and Android saves to the app's files directory and provides **Open export** / **Share export** buttons. The latest saved export remains available after restarting the app.
+
+In the browser, export once and then use **Copy WebP** to copy the completed animation where supported. Browsers may only support a `web image/webp` custom clipboard format; other apps may paste the accompanying PNG still instead. **Copy still PNG** explicitly copies a nonanimated first frame. Clipboard access requires HTTPS (or localhost) and browser permission. Use the downloaded `.webp` file when preserving animation matters.
+
+- One finger or left mouse drag: orbit.
+- Two fingers: pinch to zoom and move together to pan.
+- Shift-drag or right mouse drag: pan on desktop.
+- Trackpad pinch: zoom; two-finger trackpad scrolling: pan.
+- Mouse wheel or zoom buttons: zoom.
+
+On Android and WASM, a scene-only raw-touch bridge handles multiple contacts because the pinned GPUI portable recognizer does not implement pinch. Contacts on ordinary controls retain GPUI tap handling. The GPUI Mobile submodule is unchanged.
+
+```powershell
+cargo run -p brain-viewer -- --webp exports/scene-camera-tour.webp --all --cutaway 50
+```
+
 ## Controls
 
 - Drag with the mouse or one finger to orbit.
@@ -116,10 +140,10 @@ The physical extent is shown in millimeters. The renderer centers the object for
 | `crates/viewer/src/ui.rs` | GPUI controls, event handling, on-demand image updates |
 | `crates/viewer/src/lib.rs` | Desktop, WASM and Android GPUI entry points |
 | `data/visibledave-SAGITTAL_wrapped_spaced_fixed/` | The embedded DICOM source series |
-| `android/` | Minimal NativeActivity Android host and Gradle packaging |
+| `android/` | NativeActivity host, read-only export content provider, and Gradle packaging |
 | `web/` | Trunk browser entry page |
 
-The portable GPUI integration renders the mesh with wgpu into an offscreen texture and transfers RGBA pixels into a GPUI image. Frames are requested only when the camera, lighting, model or shading changes. This currently incurs a GPU readback and image upload per changed frame; it is not a zero-copy shared-texture integration. Superseded GPUI images are explicitly released from the sprite atlas.
+The portable GPUI integration renders the mesh with wgpu into an offscreen texture and transfers RGBA pixels into a GPUI image. Frames are requested for active tours or when camera, lighting, model or shading changes. Live tours target up to 20 updates per second, with one batch of GPU rendering in flight. This currently incurs a GPU readback and image upload per changed frame; it is not a zero-copy shared-texture integration. Superseded GPUI images are explicitly released from the sprite atlas.
 
 The build script compresses DICOM bytes only; it does not calculate masks or meshes. Decoding, masking, marching cubes and STL serialization execute at runtime on desktop, Android or in the browser. Native reconstruction runs on GPUI's background executor. Masking uses a 2 mm in-plane working grid; tissue meshing samples the native 256 × 256 × 124 MRI pixels at 1 × 1 × 1.5 mm. The largest connected surface is retained and coincident generated vertices are welded using a 0.0001 mm grid and neighboring-cell checks to avoid numerical cracks. The embedded series is uncompressed, implicit-VR little-endian, single-channel 16-bit MRI; this is not a general DICOM import application.
 
