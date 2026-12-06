@@ -8,11 +8,33 @@ A GPUI viewer that embeds the 124 MRI DICOM files and calculates the brain surfa
 | **Layer boundaries** | **Intensity-derived 3D surface** |
 | [![Skin, illustrative skull envelope, and brain boundaries](inspection/layer-check.png)](inspection/layer-check.png) | [![Detailed intensity-derived brain surface](inspection/rust-dicom-preview.png)](inspection/rust-dicom-preview.png) |
 
-Existing inspection outputs; click an image for full size. The skull envelope is illustrative, not segmented bone. The 3D intensity-derived surface is the detailed STL choice.
+Existing inspection outputs; click an image for full size. The layer-boundary thumbnail shows the earlier illustrative envelope; the current Skull view uses Rust MRI segmentation. The 3D intensity-derived surface is the detailed STL choice.
 
-The default view is an MRI tissue intensity surface. **Coarse extraction mask** shows the locally computed extraction boundary. The masking pipeline uses intensity thresholds, physical-distance morphology, connected components, Gaussian filtering and hole filling. This is an approximate atlas-free method; it does not run ITKSkullStrip. The earlier Python/ITK outputs remain in `exports/` as references.
+The default view combines **skin, the MRI-segmented skull, and the detailed brain surface** in a registered cutaway. The skin is brown, the skull is gold, and the brain is white. **Coarse extraction mask** shows the locally computed extraction boundary. The masking pipeline uses intensity thresholds, physical-distance morphology, connected components, Gaussian filtering and hole filling. This is an approximate atlas-free method; it does not run ITKSkullStrip. The earlier Python/ITK outputs remain in `exports/` as references.
 
-The **Download detailed STL (mm)** button always exports the intensity-derived surface, even when the coarse mask preview is selected. It preserves every triangle without decimation, uses life-size millimeter coordinates, and names the file `brain-intensity-derived-threshold-28-life-size-mm.stl` (with the current threshold). The coarse mask is an extraction boundary, not the recommended print surface. Detail remains limited by the original 1 x 1 x 1.5 mm MRI sampling. A GitHub repository button opens the source from the viewer.
+In **All layers (cutaway)**, **Download scene STL (mm)** exports skin, skull and brain together at the current cutaway setting, with closed cut surfaces. **Download detailed brain STL (mm)** remains available separately; from the coarse-mask view it switches to the detailed brain surface. The skin and skull views each offer their own full-surface STL download. It preserves every triangle without decimation, uses life-size millimeter coordinates, and names the file `brain-intensity-derived-threshold-28-life-size-mm.stl` (with the current threshold). The coarse mask is an extraction boundary, not the recommended print surface. Detail remains limited by the original 1 x 1 x 1.5 mm MRI sampling. A GitHub repository button opens the source from the viewer.
+
+## Separate layer views
+
+| View | Browser link | Download |
+| --- | --- | --- |
+| All three layers (default cutaway) | [Integrated head](https://dave.thehorners.com/1-visible-dave/) | Scene STL at the current cutaway |
+| Skin / outer head | [Skin: `?skin`](https://dave.thehorners.com/1-visible-dave/?skin) | `skin-mri-derived-life-size-mm.stl` |
+| Skull (Rust MRI segmentation) | [Skull: `?skull`](https://dave.thehorners.com/1-visible-dave/?skull) | `skull-mri-life-size-mm.stl` |
+| Detailed brain | [Brain: `?brain`](https://dave.thehorners.com/1-visible-dave/?brain) | `brain-intensity-derived-threshold-28-life-size-mm.stl` |
+
+These query URLs select viewer modes, not server-generated STL responses. All geometry is calculated locally. No recognized layer flag, or multiple layer flags together, selects the integrated view. The layer buttons also work on desktop and Android.
+
+Skin is an approximate outer-head boundary obtained with intensity thresholding, morphology, hole filling and smoothing. **Skull** uses the Rust MRI intensity/morphology segmentation described below, including in the default integrated view; the previous distance-based cranial envelope has been removed. The segmentation is unvalidated and may misclassify sinuses, skull base, neck and thin bone. All three layers retain their shared DICOM patient geometry; the cutaway affects the scene preview and scene STL export. Individual layer downloads contain complete surfaces, without the scene cutaway. The older `?skull=experimental` URL remains an alias for `?skull`.
+
+
+## Printing at life size
+
+At the default **28% intensity threshold**, the detailed brain STL measures approximately **135.1 × 187.7 × 157.6 mm** (**13.5 × 18.8 × 15.8 cm**, or **5.3 × 7.4 × 6.2 inches**).
+
+Import the STL into your slicer with units set to **millimeters** and print at **100% scale** for life-size proportions. Check that the imported dimensions match those above before slicing; rotating the model can change their displayed order. Dimensions can vary when you change the intensity threshold.
+
+The **1 × 1 × 1.5 mm** MRI sampling describes the size of each source voxel, not the overall model dimensions.
 
 ## Run
 
@@ -60,6 +82,8 @@ pwsh -File scripts/build-android.ps1
 pwsh -File scripts/build-android.ps1 -DebugBuild
 ```
 
+On narrow screens, the viewer uses a compact header with the main layers, cutaway and export controls. **More** reveals the remaining view and threshold controls.
+
 The script builds the native Rust library, copies it into the Gradle project, and packages `android/app/build/outputs/apk/debug/app-debug.apk`. Gradle's debug APK is development-signed. No device installation is performed automatically. GPUI Mobile is an experimental upstream backend; device behavior needs validation on the intended hardware.
 
 ## Controls
@@ -68,11 +92,13 @@ The script builds the native Rust library, copies it into the Gradle project, an
 - Scroll, or use **Zoom + / Zoom −**.
 - Choose side, front, top or bottom views.
 - **Move light** changes illumination to reveal surface structure.
+- In **All layers**, **Cutaway − / +** adjusts the cut in 5% increments. **No cutaway** shows complete layers, **Reset cutaway** restores 50%, and **Hide outer layers** leaves the whole brain visible.
+- **Download scene STL (mm)** exports the combined scene at the selected cutaway. Skin and skull are reconstructed with closed cut surfaces; the brain is kept whole. STL contains geometry without the displayed layer colors, as nested bodies rather than a Boolean-unioned single solid. Use millimeters and 100% scale in your slicer.
 - **Facets** toggles flat triangle shading; it does not alter mesh geometry.
-- **Detailed intensity surface / Coarse extraction mask** changes the surface calculated from the DICOM volume.
+- **All layers / Skin / Skull / Detailed intensity surface / Coarse extraction mask** changes the surface calculated from the DICOM volume.
 - **Threshold − / Threshold +** regenerates the tissue surface at a different intensity threshold.
 - **Recalculate** rebuilds the mesh locally; decoded images and the calculated brain mask are reused in memory.
-- **Download detailed STL (mm)** exports the detailed intensity-derived geometry, switching from the coarse mask if necessary. Desktop opens a save dialog, WASM downloads the file, and Android saves to the app's external-files directory (or internal-files directory if external storage is unavailable).
+- **Download detailed brain STL (mm)** exports the detailed brain geometry, switching from the coarse-mask view if necessary. Skin and skull views export their respective complete surfaces. Desktop opens a save dialog, WASM downloads the file, and Android saves to the app's external-files directory (or internal-files directory if external storage is unavailable).
 
 The physical extent is shown in millimeters. The renderer centers the object for viewing and divides coordinates by 100 internally; it does not change the stored STL files or their physical scale. Anatomical left/right remains unverified because the original series geometry was synthetic.
 
@@ -95,11 +121,35 @@ The physical extent is shown in millimeters. The renderer centers the object for
 
 The portable GPUI integration renders the mesh with wgpu into an offscreen texture and transfers RGBA pixels into a GPUI image. Frames are requested only when the camera, lighting, model or shading changes. This currently incurs a GPU readback and image upload per changed frame; it is not a zero-copy shared-texture integration. Superseded GPUI images are explicitly released from the sprite atlas.
 
-The build script compresses DICOM bytes only; it does not calculate masks or meshes. Decoding, masking, marching cubes and STL serialization execute at runtime on desktop, Android or in the browser. Native reconstruction runs on GPUI's background executor. Masking uses a 2 mm in-plane working grid; tissue meshing samples the native 256 × 256 × 124 MRI pixels at 1 × 1 × 1.5 mm. The largest connected surface is retained and coincident generated vertices are welded with a 0.0001 mm quantization key. The embedded series is uncompressed, implicit-VR little-endian, single-channel 16-bit MRI; this is not a general DICOM import application.
+The build script compresses DICOM bytes only; it does not calculate masks or meshes. Decoding, masking, marching cubes and STL serialization execute at runtime on desktop, Android or in the browser. Native reconstruction runs on GPUI's background executor. Masking uses a 2 mm in-plane working grid; tissue meshing samples the native 256 × 256 × 124 MRI pixels at 1 × 1 × 1.5 mm. The largest connected surface is retained and coincident generated vertices are welded using a 0.0001 mm grid and neighboring-cell checks to avoid numerical cracks. The embedded series is uncompressed, implicit-VR little-endian, single-channel 16-bit MRI; this is not a general DICOM import application.
 
 GPUI is pinned to the `gpui-pre` 0.3.12 snapshot to match the mobile backend. GPUI Mobile is vendored at commit `5f6afdb570ac2d14f239c8b1e81e483392e9afdd` from <https://github.com/itsbalamurali/gpui-mobile>. `Cargo.lock` pins the dependency graph. The Inter font is distributed with its SIL Open Font License in `assets/Inter-OFL.txt`.
 
+## Skull segmentation in Rust
+
+Choose **Skull** on desktop, Android or WASM, or open `?skull` in the browser. The Rust core calculates an experimental skull candidate directly from the embedded DICOMs at native **1 × 1 × 1.5 mm** sampling, then extracts both inner and outer mesh boundaries. WASM, desktop and Android share this implementation. No Python, ITK runtime, precomputed skull STL, or segmentation server is needed by the app.
+
+This is an adaptation of the intensity/morphology method described by [Dogdas et al. (2005)](https://pmc.ncbi.nlm.nih.gov/articles/PMC6871678/):
+
+1. Gaussian denoising and an empirical low-signal skull threshold outside the runtime brain mask.
+2. Scalp thresholding, physical-distance morphology, hole filling and large-box opening to restrict the search region.
+3. Inner and outer skull candidates derived from low/high MRI intensities and constrained by brain/scalp masks.
+4. A 4 mm maximum-thickness prior and native-resolution marching cubes, retaining inner and outer surfaces.
+
+This Rust adaptation uses the **Rust brain prior and Gaussian denoising**, whereas the earlier offline experiment used an atlas-based ITK brain mask and ITK curvature diffusion. Their meshes differ. The scan-specific scalp threshold remains 22 intensity units. The brain intensity +/- buttons do not change these skull parameters; **Recalculate skull** runs reconstruction again using the cached segmentation.
+
+The result is **unvalidated**: skull base, sinuses, neck, marrow and thin bone can be misclassified, and the thickness prior can underestimate thicker bone. The default integrated view and the standalone **Skull** view use this same segmentation.
+
+```powershell
+cargo run -p brain-viewer -- --render inspection/mri-skull/rust-skull-preview.png --skull
+cargo run -p brain-viewer -- --export exports/skull-rust-experimental-life-size-mm.stl --skull
+```
+
 ## Verification and headless inspection
+
+An offline MRI skull-segmentation experiment is available in `scripts/segment-mri-skull.py`. It uses ITK edge-preserving denoising, the existing ITKSkullStrip brain mask, MRI intensity thresholds, and an adaptation of [Dogdas et al. (2005)](https://pmc.ncbi.nlm.nih.gov/articles/PMC6871678/). It requires the local `inspection/volume.npy`, `inspection/itk-skullstrip/brain-mask-itk.npy`, and Python dependencies under `inspection/python-libs`.
+
+Run `python scripts/segment-mri-skull.py` to write candidate masks, orthogonal MRI overlays and a report under `inspection/mri-skull/`, plus `exports/skull-mri-experimental-life-size-mm.stl`. These generated artifacts remain local and ignored by Git. This earlier Python experiment is a reference for the runtime Rust method. Inspection recovered parts of the cranial vault but showed false positives around the sinuses, skull base and neck, with substantial threshold sensitivity. It is **not a validated anatomical skull or a print-ready result**.
 
 ```powershell
 cargo test -p brain-viewer-core
@@ -109,6 +159,10 @@ pwsh -File scripts/build-android.ps1 -CheckOnly
 cargo run -p brain-viewer -- --inspect exports/brain-high-resolution-life-size-mm.stl
 cargo run -p brain-viewer -- --render inspection/rust-tissue-preview.png
 cargo run -p brain-viewer -- --render inspection/rust-mask-preview.png --mask
+cargo run -p brain-viewer -- --render inspection/integrated-head-preview.png --all --cutaway 50
+cargo run -p brain-viewer -- --export exports/scene-cutaway-50-life-size-mm.stl --all --cutaway 50
+cargo run -p brain-viewer -- --render inspection/skin-preview.png --skin
+cargo run -p brain-viewer -- --render inspection/skull-preview.png --skull
 cargo run -p brain-viewer -- --export exports/brain-local-life-size-mm.stl --threshold 28
 ```
 

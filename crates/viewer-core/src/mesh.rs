@@ -5,14 +5,52 @@ use std::{collections::HashMap, io::Read};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
+    All,
+    Skin,
+    Skull,
     Tissue,
     BrainMask,
 }
 impl Model {
     pub fn title(self) -> &'static str {
         match self {
+            Self::All => "Skin + skull + brain (cutaway)",
+            Self::Skin => "MRI-derived skin surface",
+            Self::Skull => "MRI skull segmentation",
             Self::Tissue => "Detailed intensity-derived surface",
             Self::BrainMask => "Coarse extraction mask",
+        }
+    }
+    /// Query flags select a standalone layer; no flag selects the integrated view.
+    pub fn from_query(query: &str) -> Self {
+        let flags: Vec<_> = query
+            .trim_start_matches('?')
+            .split('&')
+            .map(|part| part.split('=').next().unwrap_or(""))
+            .collect();
+        match (
+            flags.contains(&"skin"),
+            flags.contains(&"skull"),
+            flags.contains(&"brain"),
+        ) {
+            (true, false, false) => Self::Skin,
+            (false, true, false) => Self::Skull,
+            (false, false, true) => Self::Tissue,
+            _ => Self::All,
+        }
+    }
+    pub fn export_model(self) -> Self {
+        match self {
+            Self::All | Self::Skin | Self::Skull => self,
+            _ => Self::Tissue,
+        }
+    }
+    pub fn export_filename(self, threshold: f32) -> String {
+        match self.export_model() {
+            Self::All => "scene-life-size-mm.stl".into(),
+            Self::Skin => "skin-mri-derived-life-size-mm.stl".into(),
+            Self::Skull => "skull-mri-life-size-mm.stl".into(),
+            _ => format!("brain-intensity-derived-threshold-{threshold:02.0}-life-size-mm.stl"),
         }
     }
     pub fn load(self) -> Result<Mesh> {
@@ -28,30 +66,62 @@ impl Model {
 pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
+    pub color: [f32; 3],
+    pub layer: f32,
 }
 
+#[derive(Clone)]
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
     pub dimensions_mm: [f32; 3],
+    pub center_mm: [f32; 3],
 }
 
 impl Mesh {
     /// Construct from physical patient coordinates; discard disconnected islands.
     pub fn from_geometry(points: Vec<[f32; 3]>, faces: Vec<u32>) -> Result<Self> {
+        Self::from_geometry_components(points, faces, false)
+    }
+    pub(crate) fn from_geometry_components(
+        points: Vec<[f32; 3]>,
+        faces: Vec<u32>,
+        keep_all: bool,
+    ) -> Result<Self> {
         let mut vertices = Vec::<Vertex>::new();
         let mut lookup = HashMap::new();
         let mut remap = Vec::with_capacity(points.len());
         for p in points {
             let key = p.map(|v| (v * 10000.).round() as i32);
-            let i = *lookup.entry(key).or_insert_with(|| {
+            let existing = lookup.get(&key).copied().or_else(|| {
+                // Coincident MC vertices can straddle a quantization-cell boundary.
+                // Check adjacent cells as well so those pairs do not leave hairline cracks.
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        for dz in -1..=1 {
+                            if let Some(&i) = lookup.get(&[key[0] + dx, key[1] + dy, key[2] + dz]) {
+                                let delta = Vec3::from_array(vertices[i as usize].position)
+                                    - Vec3::from_array(p);
+                                if delta.length_squared() <= 1e-8 {
+                                    return Some(i);
+                                }
+                            }
+                        }
+                    }
+                }
+                None
+            });
+            let i = existing.unwrap_or_else(|| {
                 let i = vertices.len() as u32;
                 vertices.push(Vertex {
                     position: p,
                     normal: [0.; 3],
+                    color: [0.83, 0.84, 0.87],
+                    layer: 0.,
                 });
                 i
             });
+            lookup.insert(key, i);
             remap.push(i);
         }
         let mut indices = Vec::with_capacity(faces.len());
@@ -94,7 +164,7 @@ impl Mesh {
         let mut mapping = vec![u32::MAX; vertices.len()];
         let mut output = Vec::new();
         for face in indices.chunks_exact(3) {
-            if find(&mut parent, face[0] as usize) != root {
+            if !keep_all && find(&mut parent, face[0] as usize) != root {
                 continue;
             }
             for &i in face {
@@ -133,13 +203,46 @@ impl Mesh {
             vertices: kept,
             indices: output,
             dimensions_mm: (high - low).to_array(),
+            center_mm: center.to_array(),
         })
+    }
+
+    pub(crate) fn integrated(mut layers: Vec<(Mesh, f32)>) -> Self {
+        let mut low = Vec3::splat(f32::INFINITY);
+        let mut high = Vec3::splat(f32::NEG_INFINITY);
+        for (mesh, _) in &layers {
+            let center = Vec3::from_array(mesh.center_mm);
+            let half = Vec3::from_array(mesh.dimensions_mm) * 0.5;
+            low = low.min(center - half);
+            high = high.max(center + half);
+        }
+        let center = (low + high) * 0.5;
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        for (mesh, layer) in &mut layers {
+            let delta = (Vec3::from_array(mesh.center_mm) - center) / 100.;
+            let offset = vertices.len() as u32;
+            for vertex in &mut mesh.vertices {
+                vertex.position[0] += delta.x;
+                vertex.position[1] += delta.z;
+                vertex.position[2] -= delta.y;
+                vertex.layer = *layer;
+            }
+            indices.extend(mesh.indices.iter().map(|i| i + offset));
+            vertices.append(&mut mesh.vertices);
+        }
+        Self {
+            vertices,
+            indices,
+            dimensions_mm: (high - low).to_array(),
+            center_mm: center.to_array(),
+        }
     }
 
     /// Serialize the currently calculated mesh as life-size binary STL in mm.
     pub fn stl_bytes(&self) -> Vec<u8> {
         let mut out = vec![0u8; 84];
-        let label = b"Locally reconstructed DICOM brain surface; units: millimeters";
+        let label = b"Locally reconstructed MRI surface; units: millimeters";
         out[..label.len()].copy_from_slice(label);
         out[80..84].copy_from_slice(&((self.indices.len() / 3) as u32).to_le_bytes());
         for face in self.indices.chunks_exact(3) {
@@ -213,6 +316,8 @@ impl Mesh {
                     vertices.push(Vertex {
                         position: p,
                         normal: [0.; 3],
+                        color: [0.83, 0.84, 0.87],
+                        layer: 0.,
                     });
                     index
                 });
@@ -240,6 +345,7 @@ impl Mesh {
             vertices,
             indices,
             dimensions_mm: (high - low).to_array(),
+            center_mm: center.to_array(),
         })
     }
 }

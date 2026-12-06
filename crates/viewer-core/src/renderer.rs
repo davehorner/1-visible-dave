@@ -11,6 +11,7 @@ pub struct Camera {
     pub zoom: f32,
     pub light: f32,
     pub facets: bool,
+    pub cutaway_percent: f32,
 }
 impl Default for Camera {
     fn default() -> Self {
@@ -20,6 +21,7 @@ impl Default for Camera {
             zoom: 1.05,
             light: 0.7854,
             facets: false,
+            cutaway_percent: 50.,
         }
     }
 }
@@ -31,6 +33,7 @@ struct Uniforms {
     direction: [f32; 4],
     light: [f32; 4],
     params: [f32; 4],
+    cuts: [f32; 4],
 }
 
 pub struct Renderer {
@@ -42,6 +45,7 @@ pub struct Renderer {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
+    half_width: f32,
     pub adapter_name: String,
 }
 impl Renderer {
@@ -108,7 +112,7 @@ impl Renderer {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3],
+                    attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Float32],
                 })],
             },
             primitive: wgpu::PrimitiveState {
@@ -155,6 +159,7 @@ impl Renderer {
             vertices,
             indices,
             count: mesh.indices.len() as u32,
+            half_width: mesh.dimensions_mm[0] / 200.,
             adapter_name,
         })
     }
@@ -172,11 +177,13 @@ impl Renderer {
         let right = Vec3::new(camera.yaw.cos(), 0., -camera.yaw.sin());
         let up = dir.cross(right);
         let light = (dir * 0.8 + right * camera.light.cos() + up * camera.light.sin()).normalize();
+        let cuts = crate::reconstruction::cutaway_planes(camera.cutaway_percent, self.half_width);
         let uniform = Uniforms {
             right: right.extend(0.).to_array(),
             up: up.extend(0.).to_array(),
             direction: dir.extend(0.).to_array(),
             light: light.extend(0.).to_array(),
+            cuts: [cuts[0], cuts[1], 0., 0.],
             params: [
                 width as f32 / height as f32,
                 camera.zoom,

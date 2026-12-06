@@ -245,6 +245,156 @@ pub fn extract(volume: &Volume) -> BrainMask {
         values: mask,
     }
 }
+/// Approximate outer-head surface on the brain-mask working grid.
+pub fn skin_surface(volume: &Volume, brain: &BrainMask) -> Vec<f32> {
+    let d = brain.dims;
+    let spacing = [
+        volume.spacing[0] * 2.,
+        volume.spacing[1] * 2.,
+        volume.spacing[2],
+    ];
+    let mut values = vec![0.; d.iter().product()];
+    for z in 0..d[2] {
+        for y in 0..d[1] {
+            for x in 0..d[0] {
+                values[idx(x, y, z, d)] = volume.values[idx(x * 2, y * 2, z, volume.dims)];
+            }
+        }
+    }
+    let smooth = gaussian(&values, d, [0.8; 3]);
+    let head: Vec<bool> = smooth.iter().map(|&v| v > 22.).collect();
+    let mut head = largest_component(&closing(&head, d, spacing, 4.), d);
+    fill_sagittal_holes(&mut head, d);
+    let as_float = |v: &[bool]| {
+        v.iter()
+            .map(|&b| if b { 1. } else { 0. })
+            .collect::<Vec<_>>()
+    };
+    gaussian(&as_float(&head), d, [0.65; 3])
+}
+
+/// Experimental intensity-derived skull, adapted from Dogdas et al. (2005).
+/// Native MRI sampling is retained. This is not the illustrative distance shell.
+/// https://pmc.ncbi.nlm.nih.gov/articles/PMC6871678/
+pub struct SkullSegmentation {
+    pub values: Vec<bool>,
+    pub skull_threshold: f32,
+}
+
+fn dilate_mm(mask: &[bool], d: [usize; 3], spacing: [f32; 3], r: f32) -> Vec<bool> {
+    distance(mask, d, spacing)
+        .into_iter()
+        .map(|v| v <= r * r)
+        .collect()
+}
+fn erode_mm(mask: &[bool], d: [usize; 3], spacing: [f32; 3], r: f32) -> Vec<bool> {
+    let inverse: Vec<_> = mask.iter().map(|&v| !v).collect();
+    distance(&inverse, d, spacing)
+        .into_iter()
+        .map(|v| v > r * r)
+        .collect()
+}
+
+/// Separable box morphology with zero-valued exterior; linear in voxel count.
+fn box_morphology(mask: &[bool], d: [usize; 3], radius: [usize; 3], dilation: bool) -> Vec<bool> {
+    let mut result = mask.to_vec();
+    let mut output = vec![false; mask.len()];
+    for axis in 0..3 {
+        let other: Vec<_> = (0..3).filter(|&i| i != axis).collect();
+        let n = d[axis];
+        let r = radius[axis];
+        let mut prefix = vec![0usize; n + 1];
+        for b in 0..d[other[1]] {
+            for a in 0..d[other[0]] {
+                let mut p = [0; 3];
+                p[other[0]] = a;
+                p[other[1]] = b;
+                prefix[0] = 0;
+                for q in 0..n {
+                    p[axis] = q;
+                    prefix[q + 1] = prefix[q] + usize::from(result[idx(p[0], p[1], p[2], d)]);
+                }
+                for q in 0..n {
+                    let lo = q.saturating_sub(r);
+                    let hi = (q + r + 1).min(n);
+                    let count = prefix[hi] - prefix[lo];
+                    p[axis] = q;
+                    output[idx(p[0], p[1], p[2], d)] = if dilation {
+                        count > 0
+                    } else {
+                        count == 2 * r + 1
+                    };
+                }
+            }
+        }
+        std::mem::swap(&mut result, &mut output);
+    }
+    result
+}
+
+pub fn segment_skull(volume: &Volume, brain: &BrainMask) -> SkullSegmentation {
+    let d = volume.dims;
+    let spacing = volume.spacing;
+    // Explicit adaptation: Gaussian denoising instead of Python/ITK curvature diffusion,
+    // and the runtime Rust brain prior instead of the offline atlas-based ITK mask.
+    let smooth = gaussian(&volume.values, d, [0.65, 0.65, 0.65 / spacing[2]]);
+    let mut native_brain = vec![false; volume.values.len()];
+    let mut sum = 0f64;
+    let mut count = 0usize;
+    for z in 0..d[2] {
+        for y in 0..d[1] {
+            for x in 0..d[0] {
+                let i = idx(x, y, z, d);
+                native_brain[i] = brain.contains(x, y, z);
+                if !native_brain[i] && volume.values[i] > 0. {
+                    sum += volume.values[i] as f64;
+                    count += 1;
+                }
+            }
+        }
+    }
+    let threshold = (sum / count.max(1) as f64) as f32;
+    // The empirical scalp threshold rejected scalp in the Python experiment;
+    // retain its explicit scan-specific correction (22 intensity units).
+    let scalp: Vec<_> = smooth.iter().map(|&v| v > 22.).collect();
+    let mut head = dilate_mm(&scalp, d, spacing, 2.);
+    fill_sagittal_holes(&mut head, d);
+    let mut head = largest_component(&erode_mm(&head, d, spacing, 2.), d);
+    fill_sagittal_holes(&mut head, d);
+    let radius = [12, 12, (12. / spacing[2]).round() as usize];
+    let opened = box_morphology(&box_morphology(&head, d, radius, false), d, radius, true);
+    let modified = erode_mm(&opened, d, spacing, 2.);
+    let brain2 = dilate_mm(&native_brain, d, spacing, 2.);
+    let brain1 = dilate_mm(&native_brain, d, spacing, 1.);
+    let initial: Vec<_> = smooth
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| (v <= threshold || brain2[i]) && modified[i])
+        .collect();
+    let mut outer = closing(&largest_component(&initial, d), d, spacing, 4.);
+    fill_sagittal_holes(&mut outer, d);
+    for i in 0..outer.len() {
+        outer[i] = (outer[i] && modified[i]) || brain1[i];
+    }
+    let eroded_outer = erode_mm(&outer, d, spacing, 1.);
+    let bright: Vec<_> = smooth
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| (v > threshold && eroded_outer[i]) || brain1[i])
+        .collect();
+    let inner = dilate_mm(&erode_mm(&bright, d, spacing, 4.), d, spacing, 4.);
+    let minimum_interior = erode_mm(&outer, d, spacing, 4.);
+    let values = outer
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| v && !(inner[i] || minimum_interior[i] || brain1[i]))
+        .collect();
+    SkullSegmentation {
+        values,
+        skull_threshold: threshold,
+    }
+}
+
 impl BrainMask {
     pub fn contains(&self, x: usize, y: usize, z: usize) -> bool {
         self.values[idx(
@@ -259,6 +409,67 @@ impl BrainMask {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn skull_follows_a_synthetic_low_signal_bone_band() {
+        use glam::Vec3;
+        let dims = [64, 64, 64];
+        let md = [32, 32, 64];
+        let mut volume = Volume {
+            dims,
+            spacing: [1.; 3],
+            origin: Vec3::ZERO,
+            column_direction: Vec3::X,
+            row_direction: Vec3::Y,
+            normal: Vec3::Z,
+            values: vec![0.; 64 * 64 * 64],
+        };
+        let mut prior = BrainMask {
+            dims: md,
+            values: vec![false; 32 * 32 * 64],
+        };
+        for z in 0..64 {
+            for y in 0..64 {
+                for x in 0..64 {
+                    let r = Vec3::new(x as f32 - 32., y as f32 - 32., z as f32 - 32.).length();
+                    volume.values[idx(x, y, z, dims)] = if r < 20. {
+                        80.
+                    } else if r < 23. {
+                        2.
+                    } else if r < 29. {
+                        100.
+                    } else {
+                        0.
+                    };
+                    if x % 2 == 0 && y % 2 == 0 {
+                        prior.values[idx(x / 2, y / 2, z, md)] = r < 12.;
+                    }
+                }
+            }
+        }
+        let result = segment_skull(&volume, &prior);
+        let mut recovered = 0;
+        let mut target = 0;
+        for z in 0..64 {
+            for y in 0..64 {
+                for x in 0..64 {
+                    let i = idx(x, y, z, dims);
+                    let r = Vec3::new(x as f32 - 32., y as f32 - 32., z as f32 - 32.).length();
+                    if (20.5..22.5).contains(&r) {
+                        target += 1;
+                        recovered += usize::from(result.values[i]);
+                    }
+                    if r < 13. || r > 28. {
+                        assert!(!result.values[i]);
+                    }
+                }
+            }
+        }
+        assert!(
+            recovered as f32 / target as f32 > 0.5,
+            "Failed to recover dark skull band: {recovered}/{target}"
+        );
+        assert!(result.skull_threshold > 2. && result.skull_threshold < 80.);
+    }
     #[test]
     fn distances_use_physical_spacing() {
         let d = [5, 5, 5];

@@ -7,7 +7,15 @@
 fn main() -> anyhow::Result<()> {
     use brain_viewer_core::{Camera, Mesh, Model, Renderer};
     let args: Vec<String> = std::env::args().collect();
-    let model = if args.iter().any(|a| a == "--mask") {
+    let model = if args.iter().any(|a| a == "--experimental-skull") {
+        Model::Skull
+    } else if args.iter().any(|a| a == "--all") {
+        Model::All
+    } else if args.iter().any(|a| a == "--skin") {
+        Model::Skin
+    } else if args.iter().any(|a| a == "--skull") {
+        Model::Skull
+    } else if args.iter().any(|a| a == "--mask") {
         Model::BrainMask
     } else {
         Model::Tissue
@@ -23,6 +31,21 @@ fn main() -> anyhow::Result<()> {
         })
         .transpose()?
         .unwrap_or(28.);
+    let cutaway = args
+        .iter()
+        .position(|a| a == "--cutaway")
+        .map(|i| {
+            args.get(i + 1)
+                .ok_or_else(|| anyhow::anyhow!("Missing cutaway percent"))?
+                .parse::<f32>()
+                .map_err(anyhow::Error::from)
+        })
+        .transpose()?
+        .unwrap_or(50.);
+    anyhow::ensure!(
+        (0. ..=100.).contains(&cutaway),
+        "Cutaway must be between 0 and 100 percent"
+    );
     if args.get(1).map(String::as_str) == Some("--inspect") {
         let path = args
             .get(2)
@@ -40,6 +63,11 @@ fn main() -> anyhow::Result<()> {
         })?;
         let start = std::time::Instant::now();
         let mesh = model.reconstruct(threshold)?;
+        let mesh = if model == Model::All {
+            brain_viewer_core::reconstruction::reconstruct_scene(&mesh, threshold, cutaway)?
+        } else {
+            mesh
+        };
         std::fs::write(path, mesh.stl_bytes())?;
         println!(
             "Reconstructed from embedded DICOMs on this machine in {:.2}s: {} triangles; {:?} mm; saved {}",
@@ -55,7 +83,16 @@ fn main() -> anyhow::Result<()> {
         let mesh = model.reconstruct(threshold)?;
         pollster::block_on(async {
             let mut renderer = Renderer::new(&mesh).await?;
-            let rgba = renderer.render(Camera::default(), 1000, 760).await?;
+            let camera = Camera {
+                cutaway_percent: cutaway,
+                zoom: if matches!(model, Model::All | Model::Skin | Model::Skull) {
+                    1.55
+                } else {
+                    1.05
+                },
+                ..Camera::default()
+            };
+            let rgba = renderer.render(camera, 1000, 760).await?;
             image::save_buffer(output, &rgba, 1000, 760, image::ColorType::Rgba8)?;
             println!(
                 "Rendered {} triangles with {} to {}",
