@@ -44,6 +44,8 @@ jobs:
         run: >-
           trunk build --release --locked
           --public-url "/${{ github.event.repository.name }}/"
+      - name: Test GPU readiness retries
+        run: node --test web/tests/gpu-readiness.test.mjs
       - name: Disable Jekyll processing
         run: touch dist/web/.nojekyll
       - uses: actions/upload-pages-artifact@v3

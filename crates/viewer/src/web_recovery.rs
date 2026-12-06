@@ -11,6 +11,64 @@ const resumeKey = 'visible-dave-gpu-resume-v1';
 const retryKey = 'visible-dave-gpu-retries-v1';
 let recovering = false;
 let testing = false;
+function graphicsNotice(message) {
+    let notice = document.getElementById('visible-dave-graphics-startup');
+    if (!notice) {
+        notice = document.createElement('div');
+        notice.id = 'visible-dave-graphics-startup';
+        notice.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#101827;color:#e5edf7;display:flex;align-items:center;justify-content:center;font:14px system-ui;padding:20px';
+        const box = document.createElement('div');
+        box.style.cssText = 'max-width:420px;line-height:1.5';
+        const text = document.createElement('p');
+        const retry = document.createElement('button');
+        retry.textContent = 'Retry graphics';
+        retry.style.cssText = 'font:inherit;padding:8px 12px;cursor:pointer';
+        retry.onclick = () => location.reload();
+        box.append(text, retry); notice.append(box); document.body.append(notice);
+        notice.message = text;
+    }
+    notice.message.textContent = message;
+    return notice;
+}
+async function bounded(promise, milliseconds) {
+    let timer;
+    try {
+        return await Promise.race([promise, new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Graphics readiness timed out')), milliseconds);
+        })]);
+    } finally { clearTimeout(timer); }
+}
+export async function waitForGpuReady() {
+    const delays = [0, 1000, 2000, 4000, 8000];
+    for (let attempt = 0; attempt < delays.length; attempt++) {
+        if (delays[attempt]) await new Promise(resolve => setTimeout(resolve, delays[attempt]));
+        let device;
+        let buffer;
+        try {
+            if (!navigator.gpu) break;
+            const adapter = await bounded(navigator.gpu.requestAdapter(), 3000);
+            if (!adapter) throw new Error('Browser has not restored GPU adapter access');
+            // A returned adapter alone does not establish that Android's GPU
+            // process can accept work. Exercise a small disposable device first.
+            const request = adapter.requestDevice();
+            let abandoned = false;
+            request.then(lateDevice => { if (abandoned) lateDevice.destroy(); }).catch(() => {});
+            try { device = await bounded(request, 3000); }
+            catch (error) { abandoned = true; throw error; }
+            buffer = device.createBuffer({size: 4, usage: GPUBufferUsage.COPY_DST});
+            device.queue.writeBuffer(buffer, 0, new Uint32Array([1]));
+            await bounded(device.queue.onSubmittedWorkDone(), 3000);
+            document.getElementById('visible-dave-graphics-startup')?.remove();
+            console.info('Visible Dave graphics readiness passed', attempt + 1);
+            return true;
+        } catch (error) {
+            console.warn('Visible Dave waiting for browser graphics', attempt + 1, String(error));
+            graphicsNotice('Waiting for Chrome to restore the graphics connection…');
+        } finally { buffer?.destroy(); device?.destroy(); }
+    }
+    graphicsNotice('Chrome has not provided a working graphics connection. Wait and retry, or close and reopen this tab.');
+    return false;
+}
 export function saveGpuState(state) {
     try { sessionStorage.setItem(stateKey, state); } catch (_) {}
 }
@@ -61,6 +119,14 @@ function recover(info) {
     if (automatic) timer = setTimeout(reload, retries.length * 3000);
 }
 export function installGpuRecovery() {
+    // The pinned GPUI backend reports initialization failure through DOM text,
+    // rather than a catchable startup Result. Cover the race after readiness too.
+    const observer = new MutationObserver(() => {
+        if (document.body.textContent.includes('Failed to initialize browser graphics:')) {
+            recover({reason: 'initialization-failed', message: 'GPUI graphics initialization failed after readiness check'});
+        }
+    });
+    observer.observe(document.body, {childList: true, subtree: true});
     if (!globalThis.GPUAdapter) return;
     const testMode = new URLSearchParams(location.search).has('gpu-test');
     const devices = [];
@@ -94,6 +160,13 @@ extern "C" {
     fn save_state(state: &str);
     #[wasm_bindgen(js_name = loadGpuState)]
     fn load_state() -> String;
+    #[wasm_bindgen(js_name = waitForGpuReady)]
+    fn wait_for_gpu_ready() -> js_sys::Promise;
+}
+
+pub async fn ready() -> bool {
+    wasm_bindgen_futures::JsFuture::from(wait_for_gpu_ready())
+        .await.ok().and_then(|value| value.as_bool()).unwrap_or(false)
 }
 
 pub fn save(state: &Snapshot) {

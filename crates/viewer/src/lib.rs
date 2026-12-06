@@ -38,8 +38,12 @@ pub fn run() {
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn start() {
     web_recovery::install();
-    gpui_platform::web_init();
-    gpui_platform::single_threaded_web().run(open_window);
+    wasm_bindgen_futures::spawn_local(async {
+        if web_recovery::ready().await {
+            gpui_platform::web_init();
+            gpui_platform::single_threaded_web().run(open_window);
+        }
+    });
 }
 
 #[cfg(target_os = "android")]
