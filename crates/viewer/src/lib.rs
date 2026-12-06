@@ -2,6 +2,8 @@ pub mod animation;
 mod export;
 mod touch;
 mod ui;
+#[cfg(target_family = "wasm")]
+mod web_recovery;
 use gpui::{App, AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 
 pub fn open_window(cx: &mut App) {
@@ -33,6 +35,7 @@ pub fn run() {
 #[cfg(target_family = "wasm")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn start() {
+    web_recovery::install();
     gpui_platform::web_init();
     gpui_platform::single_threaded_web().run(open_window);
 }

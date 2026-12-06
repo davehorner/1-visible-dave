@@ -4,7 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use wgpu::util::DeviceExt;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Camera {
     pub yaw: f32,
     pub pitch: f32,
@@ -23,7 +23,7 @@ impl Default for Camera {
             zoom: 1.05,
             light: 0.7854,
             facets: false,
-            cutaway_percent: 50.,
+            cutaway_percent: 25.,
             pan: [0.; 2],
             auto_fit: false,
         }
@@ -39,6 +39,31 @@ struct Uniforms {
     params: [f32; 4],
     cuts: [f32; 4],
     pan: [f32; 4],
+}
+
+/// Keep positions at full precision; pack display-only normals, colors and layer.
+/// This halves the scene's GPU vertex storage without changing STL geometry.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GpuVertex {
+    position: [f32; 3],
+    normal: [i8; 4],
+    color: [u8; 4],
+}
+impl From<&Vertex> for GpuVertex {
+    fn from(v: &Vertex) -> Self {
+        Self {
+            position: v.position,
+            normal: [v.normal[0], v.normal[1], v.normal[2], 0.]
+                .map(|n| (n.clamp(-1., 1.) * 127.).round() as i8),
+            color: [
+                (v.color[0].clamp(0., 1.) * 255.).round() as u8,
+                (v.color[1].clamp(0., 1.) * 255.).round() as u8,
+                (v.color[2].clamp(0., 1.) * 255.).round() as u8,
+                v.layer.clamp(0., 255.).round() as u8,
+            ],
+        }
+    }
 }
 
 /// One offscreen framebuffer shared by every sequential view and animation frame.
@@ -186,9 +211,9 @@ impl Renderer {
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    array_stride: std::mem::size_of::<GpuVertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Float32],
+                    attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Snorm8x4,2=>Unorm8x4],
                 })],
             },
             primitive: wgpu::PrimitiveState {
@@ -216,9 +241,10 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let packed: Vec<GpuVertex> = mesh.vertices.iter().map(GpuVertex::from).collect();
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Vertices"),
-            contents: bytemuck::cast_slice(&mesh.vertices),
+            contents: bytemuck::cast_slice(&packed),
             usage: wgpu::BufferUsages::VERTEX,
         });
         let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -436,6 +462,23 @@ fn fit_to_bounds(mut camera: Camera, aspect: f32, bounds: [Vec3; 2]) -> Camera {
 #[cfg(test)]
 mod framing_tests {
     use super::*;
+    #[test]
+    fn packed_vertices_halve_storage_and_preserve_positions_and_layers() {
+        assert_eq!(std::mem::size_of::<GpuVertex>(), 20);
+        assert_eq!(std::mem::size_of::<Vertex>(), 40);
+        for layer in [0., 1., 2.] {
+            let v = Vertex {
+                position: [0.1234567, -0.75, 1.2],
+                normal: [0., -1., 1.],
+                color: [0.83, 0.84, 0.87],
+                layer,
+            };
+            let packed = GpuVertex::from(&v);
+            assert_eq!(packed.position, v.position);
+            assert_eq!(packed.color[3] as f32, layer);
+            assert_eq!(packed.normal, [0, -127, 127, 0]);
+        }
+    }
     #[cfg(not(target_family = "wasm"))]
     #[test]
     #[ignore = "requires a GPU adapter; run explicitly for renderer changes"]

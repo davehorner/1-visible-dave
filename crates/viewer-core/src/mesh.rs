@@ -3,7 +3,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use std::{collections::HashMap, io::Read};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Model {
     All,
     Skin,
@@ -88,54 +88,67 @@ impl Mesh {
         faces: Vec<u32>,
         keep_all: bool,
     ) -> Result<Self> {
+        Self::from_geometry_chunks(std::iter::once((points, faces)), keep_all)
+    }
+
+    /// Weld a stream of small MC slabs without retaining triangle-soup vertices.
+    pub(crate) fn from_geometry_chunks(
+        chunks: impl Iterator<Item = (Vec<[f32; 3]>, Vec<u32>)>,
+        keep_all: bool,
+    ) -> Result<Self> {
         let mut vertices = Vec::<Vertex>::new();
         let mut lookup = HashMap::new();
-        let mut remap = Vec::with_capacity(points.len());
-        for p in points {
-            let key = p.map(|v| (v * 10000.).round() as i32);
-            let existing = lookup.get(&key).copied().or_else(|| {
-                // Coincident MC vertices can straddle a quantization-cell boundary.
-                // Check adjacent cells as well so those pairs do not leave hairline cracks.
-                for dx in -1..=1 {
-                    for dy in -1..=1 {
-                        for dz in -1..=1 {
-                            if let Some(&i) = lookup.get(&[key[0] + dx, key[1] + dy, key[2] + dz]) {
-                                let delta = Vec3::from_array(vertices[i as usize].position)
-                                    - Vec3::from_array(p);
-                                if delta.length_squared() <= 1e-8 {
-                                    return Some(i);
+        let mut indices = Vec::new();
+        for (points, faces) in chunks {
+            let mut remap = Vec::with_capacity(points.len());
+            for p in points {
+                let key = p.map(|v| (v * 10000.).round() as i32);
+                let existing = lookup.get(&key).copied().or_else(|| {
+                    // Coincident MC vertices can straddle a quantization-cell boundary.
+                    // Check adjacent cells as well so those pairs do not leave hairline cracks.
+                    for dx in -1..=1 {
+                        for dy in -1..=1 {
+                            for dz in -1..=1 {
+                                if let Some(&i) =
+                                    lookup.get(&[key[0] + dx, key[1] + dy, key[2] + dz])
+                                {
+                                    let delta = Vec3::from_array(vertices[i as usize].position)
+                                        - Vec3::from_array(p);
+                                    if delta.length_squared() <= 1e-8 {
+                                        return Some(i);
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                None
-            });
-            let i = existing.unwrap_or_else(|| {
-                let i = vertices.len() as u32;
-                vertices.push(Vertex {
-                    position: p,
-                    normal: [0.; 3],
-                    color: [0.83, 0.84, 0.87],
-                    layer: 0.,
+                    None
                 });
-                i
-            });
-            lookup.insert(key, i);
-            remap.push(i);
-        }
-        let mut indices = Vec::with_capacity(faces.len());
-        for f in faces.chunks_exact(3) {
-            let t = [
-                remap[f[0] as usize],
-                remap[f[1] as usize],
-                remap[f[2] as usize],
-            ];
-            let [a, b, c] = t.map(|i| Vec3::from_array(vertices[i as usize].position));
-            if (b - a).cross(c - a).length_squared() > 1e-14 {
-                indices.extend_from_slice(&t);
+                let i = existing.unwrap_or_else(|| {
+                    let i = vertices.len() as u32;
+                    vertices.push(Vertex {
+                        position: p,
+                        normal: [0.; 3],
+                        color: [0.83, 0.84, 0.87],
+                        layer: 0.,
+                    });
+                    i
+                });
+                lookup.insert(key, i);
+                remap.push(i);
+            }
+            for f in faces.chunks_exact(3) {
+                let t = [
+                    remap[f[0] as usize],
+                    remap[f[1] as usize],
+                    remap[f[2] as usize],
+                ];
+                let [a, b, c] = t.map(|i| Vec3::from_array(vertices[i as usize].position));
+                if (b - a).cross(c - a).length_squared() > 1e-14 {
+                    indices.extend_from_slice(&t);
+                }
             }
         }
+        drop(lookup);
         ensure!(!indices.is_empty(), "No tissue surface at this threshold");
         let mut parent: Vec<usize> = (0..vertices.len()).collect();
         let mut counts = vec![1usize; vertices.len()];
@@ -160,9 +173,9 @@ impl Mesh {
             }
         }
         let root = (0..vertices.len()).max_by_key(|&i| counts[i]).unwrap();
-        let mut kept = Vec::new();
+        let mut kept = Vec::with_capacity(vertices.len());
         let mut mapping = vec![u32::MAX; vertices.len()];
-        let mut output = Vec::new();
+        let mut output = Vec::with_capacity(indices.len());
         for face in indices.chunks_exact(3) {
             if !keep_all && find(&mut parent, face[0] as usize) != root {
                 continue;
@@ -176,6 +189,11 @@ impl Mesh {
                 output.push(*k);
             }
         }
+        drop(vertices);
+        drop(indices);
+        drop(parent);
+        drop(counts);
+        drop(mapping);
         let mut low = Vec3::splat(f32::INFINITY);
         let mut high = Vec3::splat(f32::NEG_INFINITY);
         for face in output.chunks_exact(3) {
@@ -207,7 +225,7 @@ impl Mesh {
         })
     }
 
-    pub(crate) fn integrated(mut layers: Vec<(Mesh, f32)>) -> Self {
+    pub(crate) fn integrated(layers: Vec<(Mesh, f32)>) -> Self {
         let mut low = Vec3::splat(f32::INFINITY);
         let mut high = Vec3::splat(f32::NEG_INFINITY);
         for (mesh, _) in &layers {
@@ -217,16 +235,16 @@ impl Mesh {
             high = high.max(center + half);
         }
         let center = (low + high) * 0.5;
-        let mut vertices = Vec::new();
-        let mut indices = Vec::new();
-        for (mesh, layer) in &mut layers {
+        let mut vertices = Vec::with_capacity(layers.iter().map(|(m, _)| m.vertices.len()).sum());
+        let mut indices = Vec::with_capacity(layers.iter().map(|(m, _)| m.indices.len()).sum());
+        for (mut mesh, layer) in layers {
             let delta = (Vec3::from_array(mesh.center_mm) - center) / 100.;
             let offset = vertices.len() as u32;
             for vertex in &mut mesh.vertices {
                 vertex.position[0] += delta.x;
                 vertex.position[1] += delta.z;
                 vertex.position[2] -= delta.y;
-                vertex.layer = *layer;
+                vertex.layer = layer;
             }
             indices.extend(mesh.indices.iter().map(|i| i + offset));
             vertices.append(&mut mesh.vertices);

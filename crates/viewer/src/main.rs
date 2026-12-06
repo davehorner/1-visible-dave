@@ -41,7 +41,7 @@ fn main() -> anyhow::Result<()> {
                 .map_err(anyhow::Error::from)
         })
         .transpose()?
-        .unwrap_or(50.);
+        .unwrap_or(Camera::default().cutaway_percent);
     anyhow::ensure!(
         (0. ..=100.).contains(&cutaway),
         "Cutaway must be between 0 and 100 percent"

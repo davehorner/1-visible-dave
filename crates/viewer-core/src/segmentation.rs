@@ -220,17 +220,21 @@ pub fn extract(volume: &Volume) -> BrainMask {
         }
     }
     let smooth = gaussian(&values, d, [0.65; 3]);
+    drop(values);
     let background: Vec<bool> = smooth.iter().map(|&v| v <= 45.).collect();
     let core: Vec<bool> = distance(&background, d, spacing)
         .into_iter()
         .map(|v| v > 25.)
         .collect();
     let core = largest_component(&core, d);
+    drop(background);
     let mut mask: Vec<bool> = distance(&core, d, spacing)
         .into_iter()
         .zip(&smooth)
         .map(|(distance, &v)| distance <= 36. && v > 30.)
         .collect();
+    drop(core);
+    drop(smooth);
     mask = closing(&mask, d, spacing, 4.);
     fill_sagittal_holes(&mut mask, d);
     mask = closing(&mask, d, spacing, 6.);
@@ -262,7 +266,9 @@ pub fn skin_surface(volume: &Volume, brain: &BrainMask) -> Vec<f32> {
         }
     }
     let smooth = gaussian(&values, d, [0.8; 3]);
+    drop(values);
     let head: Vec<bool> = smooth.iter().map(|&v| v > 22.).collect();
+    drop(smooth);
     let mut head = largest_component(&closing(&head, d, spacing, 4.), d);
     fill_sagittal_holes(&mut head, d);
     let as_float = |v: &[bool]| {
@@ -358,31 +364,41 @@ pub fn segment_skull(volume: &Volume, brain: &BrainMask) -> SkullSegmentation {
     // retain its explicit scan-specific correction (22 intensity units).
     let scalp: Vec<_> = smooth.iter().map(|&v| v > 22.).collect();
     let mut head = dilate_mm(&scalp, d, spacing, 2.);
+    drop(scalp);
     fill_sagittal_holes(&mut head, d);
-    let mut head = largest_component(&erode_mm(&head, d, spacing, 2.), d);
+    head = largest_component(&erode_mm(&head, d, spacing, 2.), d);
     fill_sagittal_holes(&mut head, d);
     let radius = [12, 12, (12. / spacing[2]).round() as usize];
     let opened = box_morphology(&box_morphology(&head, d, radius, false), d, radius, true);
+    drop(head);
     let modified = erode_mm(&opened, d, spacing, 2.);
+    drop(opened);
     let brain2 = dilate_mm(&native_brain, d, spacing, 2.);
     let brain1 = dilate_mm(&native_brain, d, spacing, 1.);
+    drop(native_brain);
     let initial: Vec<_> = smooth
         .iter()
         .enumerate()
         .map(|(i, &v)| (v <= threshold || brain2[i]) && modified[i])
         .collect();
+    drop(brain2);
     let mut outer = closing(&largest_component(&initial, d), d, spacing, 4.);
+    drop(initial);
     fill_sagittal_holes(&mut outer, d);
     for i in 0..outer.len() {
         outer[i] = (outer[i] && modified[i]) || brain1[i];
     }
+    drop(modified);
     let eroded_outer = erode_mm(&outer, d, spacing, 1.);
     let bright: Vec<_> = smooth
         .iter()
         .enumerate()
         .map(|(i, &v)| (v > threshold && eroded_outer[i]) || brain1[i])
         .collect();
+    drop(smooth);
+    drop(eroded_outer);
     let inner = dilate_mm(&erode_mm(&bright, d, spacing, 4.), d, spacing, 4.);
+    drop(bright);
     let minimum_interior = erode_mm(&outer, d, spacing, 4.);
     let values = outer
         .iter()

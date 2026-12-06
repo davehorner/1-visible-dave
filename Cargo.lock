@@ -673,6 +673,7 @@ dependencies = [
  "js-sys",
  "log",
  "pollster",
+ "serde_json",
  "smallvec",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -693,6 +694,7 @@ dependencies = [
  "lin_alg",
  "mcubes",
  "pollster",
+ "serde",
  "wgpu 30.0.2",
 ]
 

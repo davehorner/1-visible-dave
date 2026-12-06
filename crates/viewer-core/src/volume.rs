@@ -13,13 +13,10 @@ pub struct Volume {
 }
 impl Volume {
     pub fn embedded() -> Result<Self> {
-        let mut packed = Vec::new();
-        flate2::read::GzDecoder::new(
+        let mut reader = flate2::read::GzDecoder::new(
             include_bytes!(concat!(env!("OUT_DIR"), "/mri-dicoms.pack.gz")).as_slice(),
         )
-        .take(128 * 1024 * 1024)
-        .read_to_end(&mut packed)?;
-        let mut reader = Cursor::new(packed);
+        .take(128 * 1024 * 1024);
         let mut magic = [0; 8];
         reader.read_exact(&mut magic)?;
         ensure!(&magic == b"VDICOM01", "Invalid DICOM archive");
@@ -150,7 +147,10 @@ impl Volume {
             );
         }
         let origin = slices[0].1;
-        let values = slices.into_iter().flat_map(|s| s.2).collect();
+        let mut values = Vec::with_capacity(dimensions[0] * dimensions[1] * count);
+        for (_, _, slice) in slices {
+            values.extend_from_slice(&slice);
+        }
         Ok(Self {
             dims: [dimensions[0], dimensions[1], count],
             spacing: [pixel_spacing[0], pixel_spacing[1], step],

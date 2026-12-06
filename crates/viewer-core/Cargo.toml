@@ -8,6 +8,7 @@ anyhow = "1"
 bytemuck = { version = "1", features = ["derive"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 glam = "0.30"
+serde = { version = "1", features = ["derive"] }
 wgpu = "=30.0.2"
 futures-channel = "0.3"
 dicom-object = { version = "0.9", default-features = false }

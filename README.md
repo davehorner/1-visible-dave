@@ -116,7 +116,7 @@ cargo run -p brain-viewer -- --webp exports/scene-camera-tour.webp --all --cutaw
 - Scroll, or use **Zoom + / Zoom −**.
 - Choose side, front, top or bottom views.
 - **Move light** changes illumination to reveal surface structure.
-- In **All layers**, **Cutaway − / +** adjusts the cut in 5% increments. **No cutaway** shows complete layers, **Reset cutaway** restores 50%, and **Hide outer layers** leaves the whole brain visible.
+- In **All layers**, **Cutaway − / +** adjusts the cut in 5% increments. The default and **Reset cutaway** use **25%**, retaining the nose while exposing the inner layers. **No cutaway** shows complete layers, and **Hide outer layers** leaves the whole brain visible.
 - **Download scene STL (mm)** exports the combined scene at the selected cutaway. Skin and skull are reconstructed with closed cut surfaces; the brain is kept whole. STL contains geometry without the displayed layer colors, as nested bodies rather than a Boolean-unioned single solid. Use millimeters and 100% scale in your slicer.
 - **Facets** toggles flat triangle shading; it does not alter mesh geometry.
 - **All layers / Skin / Skull / Detailed intensity surface / Coarse extraction mask** changes the surface calculated from the DICOM volume.
@@ -144,6 +144,10 @@ The physical extent is shown in millimeters. The renderer centers the object for
 | `web/` | Trunk browser entry page |
 
 The portable GPUI integration renders the mesh with wgpu into an offscreen texture and transfers RGBA pixels into a GPUI image. Frames are requested for active tours or when camera, lighting, model or shading changes. Live tours target up to 20 updates per second, with one batch of GPU rendering in flight. This currently incurs a GPU readback and image upload per changed frame; it is not a zero-copy shared-texture integration. Superseded GPUI images are explicitly released from the sprite atlas.
+
+Reconstruction streams marching-cubes slabs into vertex welding instead of retaining a full-volume triangle soup. DICOM decompression is streamed, segmentation scratch arrays are released after their last use, and integrated meshes reserve their final capacities once. Native sampling and STL triangle counts are preserved. The GPU uses 20-byte display vertices (full-precision positions with packed normals/colors), reusable color/depth textures and one reusable readback buffer. WebP export borrows the live renderer instead of allocating a second GPU mesh.
+
+In WASM, loss of either the scene or GPUI display GPU device shows a recovery notice and restarts the viewer with saved layer, camera, threshold and control settings. Automatic recovery is limited to two attempts within two minutes, followed by a manual **Retry viewer** button. An Android-killed browser renderer cannot execute recovery code; reload the tab after an “Aw, Snap!” page. For a deliberate device-loss test, open the viewer with `?gpu-test` and click **Test GPU recovery**; this destroys the active test page's GPU devices and exercises the complete recovery path.
 
 The build script compresses DICOM bytes only; it does not calculate masks or meshes. Decoding, masking, marching cubes and STL serialization execute at runtime on desktop, Android or in the browser. Native reconstruction runs on GPUI's background executor. Masking uses a 2 mm in-plane working grid; tissue meshing samples the native 256 × 256 × 124 MRI pixels at 1 × 1 × 1.5 mm. The largest connected surface is retained and coincident generated vertices are welded using a 0.0001 mm grid and neighboring-cell checks to avoid numerical cracks. The embedded series is uncompressed, implicit-VR little-endian, single-channel 16-bit MRI; this is not a general DICOM import application.
 

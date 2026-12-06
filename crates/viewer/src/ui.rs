@@ -35,6 +35,8 @@ pub struct Viewer {
     show_controls: bool,
     controls_visible: bool,
     header_bottom: f32,
+    #[cfg(target_family = "wasm")]
+    last_snapshot: web_time::Instant,
     #[cfg(target_os = "android")]
     last_export: Option<String>,
     webp_size: usize,
@@ -105,12 +107,26 @@ impl Viewer {
             show_controls: false,
             controls_visible: false,
             header_bottom: 200.,
+            #[cfg(target_family = "wasm")]
+            last_snapshot: web_time::Instant::now(),
             #[cfg(target_os = "android")]
             last_export: crate::export::latest_android_export(),
             webp_size: 0,
             #[cfg(target_family = "wasm")]
             clipboard_export: None,
         };
+        #[cfg(target_family = "wasm")]
+        if let Some((model, cameras, enabled, active, controls, threshold, webp_size)) = crate::web_recovery::restore() {
+            viewer.model = model;
+            viewer.cameras = cameras;
+            viewer.animation_bases = cameras;
+            viewer.animate = enabled;
+            viewer.animation_enabled = enabled;
+            viewer.active_view = active.min(2);
+            viewer.controls_visible = controls;
+            viewer.threshold_percent = threshold.clamp(5., 80.);
+            viewer.webp_size = webp_size.min(2);
+        }
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -159,7 +175,7 @@ impl Viewer {
             }
         })
         .detach();
-        viewer.load(initial_model, cx);
+        viewer.load(viewer.model, cx);
         viewer
     }
     fn load(&mut self, model: Model, cx: &mut Context<Self>) {
@@ -887,7 +903,7 @@ impl Viewer {
                         .child(self.button("mobile-cut-reset", "Reset", false).on_click(
                             cx.listener(|this, _, _, cx| {
                                 if !this.busy {
-                                    this.cameras[this.active_view].cutaway_percent = 50.;
+                                    this.cameras[this.active_view].cutaway_percent = Camera::default().cutaway_percent;
                                     this.manual_change(cx);
                                 }
                             }),
@@ -1070,6 +1086,12 @@ impl Viewer {
 }
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_family = "wasm")]
+        if self.last_snapshot.elapsed().as_secs_f32() >= 1. {
+            crate::web_recovery::save(&(self.model, self.cameras, self.animation_enabled,
+                self.active_view, self.controls_visible, self.threshold_percent, self.webp_size));
+            self.last_snapshot = web_time::Instant::now();
+        }
         if !self.retired_images.is_empty() {
             let retired = std::mem::take(&mut self.retired_images);
             // Upload the replacement images before removing the previous ones.
@@ -1274,7 +1296,7 @@ impl Render for Viewer {
                         .children(
                             [
                                 ("cutaway-full", "No cutaway", 0.),
-                                ("cutaway-reset", "Reset cutaway", 50.),
+                                ("cutaway-reset", "Reset cutaway", Camera::default().cutaway_percent),
                                 ("cutaway-brain", "Hide outer layers", 100.),
                             ]
                             .map(|(id, label, amount)| {

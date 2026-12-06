@@ -94,7 +94,6 @@ fn reconstruct_single(
     let outer = matches!(model, Model::Skin);
     let [nx, ny, nz] = if outer { data.mask.dims } else { v.dims };
     let d = [nx + 2, ny + 2, nz + 2];
-    let mut field = vec![0f32; d.iter().product()];
     let skin = if outer {
         Some(
             data.skin
@@ -121,59 +120,76 @@ fn reconstruct_single(
         sx *= 2.;
         sy *= 2.;
     }
-    for z in 0..nz {
-        for y in 0..ny {
-            for x in 0..nx {
-                let i = x + nx * (y + ny * z);
-                let mut value = match model {
-                    Model::Skull => {
-                        if skull.unwrap().values[i] {
-                            1.
-                        } else {
-                            0.
-                        }
-                    }
-                    Model::Skin => skin.unwrap()[i],
-                    Model::Tissue if data.mask.contains(x, y, z) => v.values[i],
-                    Model::BrainMask if data.mask.contains(x, y, z) => 1.,
-                    _ => 0.,
-                };
-                if let Some(cut) = cut_x_mm {
-                    let patient_x = v
-                        .patient_position(Vec3::new(x as f32 * sx, y as f32 * sy, z as f32 * sz))
-                        .x;
-                    value = iso + (value - iso).min((cut - patient_x) * 0.1);
-                }
-                field[(x + 1) + d[0] * ((y + 1) + d[1] * (z + 1))] = value;
-            }
-        }
-    }
-    let mc = mcubes::MarchingCubes::new(
-        (d[0], d[1], d[2]),
+    // MC visits X, then Y, then Z. Stream one X cell at a time in that
+    // same order, retaining just two scalar planes and one slab's triangle soup.
+    let mut mc = mcubes::MarchingCubes::new(
+        (2, d[1], d[2]),
         (sx, sy, sz),
         (1., 1., 1.),
         lin_alg::f32::Vec3::new_zero(),
-        field,
+        vec![0.; 2 * d[1] * d[2]],
         iso,
     )?;
-    let generated = mc.generate(mcubes::MeshSide::OutsideOnly);
-    drop(mc);
-    if generated.indices.is_empty() {
+    let mut chunks = (0..d[0] - 1)
+        .map(|slab| {
+            mc.values.fill(0.);
+            for z in 0..nz {
+                for y in 0..ny {
+                    for local_x in 0..2 {
+                        let padded_x = slab + local_x;
+                        if padded_x == 0 || padded_x > nx {
+                            continue;
+                        }
+                        let x = padded_x - 1;
+                        let i = x + nx * (y + ny * z);
+                        let mut value = match model {
+                            Model::Skull => {
+                                if skull.unwrap().values[i] {
+                                    1.
+                                } else {
+                                    0.
+                                }
+                            }
+                            Model::Skin => skin.unwrap()[i],
+                            Model::Tissue if data.mask.contains(x, y, z) => v.values[i],
+                            Model::BrainMask if data.mask.contains(x, y, z) => 1.,
+                            _ => 0.,
+                        };
+                        if let Some(cut) = cut_x_mm {
+                            let patient_x = v
+                                .patient_position(Vec3::new(
+                                    x as f32 * sx,
+                                    y as f32 * sy,
+                                    z as f32 * sz,
+                                ))
+                                .x;
+                            value = iso + (value - iso).min((cut - patient_x) * 0.1);
+                        }
+                        mc.values[local_x + 2 * ((y + 1) + d[1] * (z + 1))] = value;
+                    }
+                }
+            }
+            mc.offset = lin_alg::f32::Vec3::new(slab as f32 * sx, 0., 0.);
+            let generated = mc.generate(mcubes::MeshSide::OutsideOnly);
+            let points = generated
+                .vertices
+                .into_iter()
+                .map(|p| {
+                    v.patient_position(Vec3::new(p.posit.x - sx, p.posit.y - sy, p.posit.z - sz))
+                        .to_array()
+                })
+                .collect();
+            (
+                points,
+                generated.indices.into_iter().map(|i| i as u32).collect(),
+            )
+        })
+        .filter(|(_, indices): &(Vec<[f32; 3]>, Vec<u32>)| !indices.is_empty())
+        .peekable();
+    if chunks.peek().is_none() {
         return Ok(None);
     }
-    let points = generated
-        .vertices
-        .into_iter()
-        .map(|p| {
-            v.patient_position(Vec3::new(p.posit.x - sx, p.posit.y - sy, p.posit.z - sz))
-                .to_array()
-        })
-        .collect();
-    let mut mesh = Mesh::from_geometry_components(
-        points,
-        generated.indices.into_iter().map(|i| i as u32).collect(),
-        model == Model::Skull || cut_x_mm.is_some(),
-    )?;
+    let mut mesh = Mesh::from_geometry_chunks(chunks, model == Model::Skull || cut_x_mm.is_some())?;
     let color = match model {
         Model::Skin => [0.72, 0.43, 0.32],
         Model::Skull => [0.92, 0.80, 0.51],
@@ -284,6 +300,33 @@ mod tests {
     #[test]
     fn integrated_layers_keep_patient_registration_and_complete_export_geometry() {
         let all = reconstruct(Model::All, 28.).unwrap();
+        assert_eq!(
+            all.indices.len() / 3,
+            1_948_124,
+            "Native-resolution scene geometry changed"
+        );
+        // The most anterior 5 mm of skin includes the protruding nose. The
+        // default lateral cut must keep that skin instead of bisecting it.
+        let front = all
+            .vertices
+            .iter()
+            .filter(|v| v.layer == 1.)
+            .map(|v| v.position[2])
+            .fold(f32::NEG_INFINITY, f32::max);
+        let plane = cutaway_planes(
+            crate::Camera::default().cutaway_percent,
+            all.dimensions_mm[0] / 200.,
+        )[0];
+        let nose: Vec<_> = all
+            .vertices
+            .iter()
+            .filter(|v| v.layer == 1. && v.position[2] > front - 0.05)
+            .collect();
+        assert!(!nose.is_empty());
+        assert!(
+            nose.iter().all(|v| v.position[0] <= plane),
+            "Default cut removes the nose"
+        );
         let mut count = 0;
         for (model, layer) in [(Model::Tissue, 0.), (Model::Skin, 1.), (Model::Skull, 2.)] {
             let mesh = reconstruct(model, 28.).unwrap();
@@ -311,6 +354,11 @@ mod tests {
     #[test]
     fn local_reconstruction_round_trips_to_a_life_size_stl() {
         let mesh = reconstruct(Model::Tissue, 28.).unwrap();
+        assert_eq!(
+            mesh.indices.len() / 3,
+            963_736,
+            "Native-resolution brain detail changed"
+        );
         assert!(mesh.indices.len() / 3 > 100_000);
         for (extent, range) in
             mesh.dimensions_mm
