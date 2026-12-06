@@ -16,6 +16,12 @@ In **All layers (cutaway)**, **Download scene STL (mm)** exports skin, skull and
 
 ## Music with e_midi
 
+The workspace vendors [zeroconf 0.18.0](vendor/zeroconf/VENDOR.md) with an Android
+NSD backend for the network-playback work. Its standard Rust registration and
+discovery interfaces wrap Android's NsdManager; the app packages and initializes
+the crate's Java bridge. The root Cargo patch selects this copy for dependencies
+that use zeroconf. LAN playback is an opt-in native prototype.
+
 Open **Show controls**, choose a song, and tap **Play**. **Pause**, **Mute / Unmute**,
 and **Vol − / Vol +** control playback independently of the camera animation.
 Audio is off initially. The browser pauses audio when its tab is hidden.
@@ -23,24 +29,53 @@ Native Android continues music in the background with a media notification and
 a Pause action. Its process-wide player and single-mesh cache preserve playback
 and the loaded surface when the viewer activity is recreated.
 
-All viewers use the published [e_midi 0.1.15 Rust crate](https://crates.io/crates/e_midi/0.1.15),
-pinned to version `=0.1.15`, with default features disabled. WASM enables `web`,
-desktop enables `audio-ipc`, and Android enables `audio`. The embedded catalog
-contains three Joplin pieces and twelve short
-effects. MIDI parsing, timeline construction, transport and Web Audio synthesis
-live in e_midi. Its native CLI/library remains enabled by default.
+The viewers currently use a [vendored e_midi development snapshot](vendor/e-midi/VENDOR.md)
+with default features disabled: WASM enables `web-network`, desktop enables `audio-ipc`
+and `zeroconf-discovery`, and Android enables `zeroconf-discovery`. The catalog
+contains three Joplin pieces and twelve short effects. Parsing, synthesis and
+network playback live in e_midi, with at most 32 PCM/Web Audio voices and no
+SoundFont download.
 
-The browser player uses at most 32 oscillator voices, decodes only the selected
-song, and downloads no SoundFont or samples. Its simple synthesized timbres differ
-from General MIDI instruments. Desktop and Android use the library's bounded PCM
-synthesizer through CPAL, including AAudio on Android, with the same controls.
+For native LAN music, choose **Host LAN** on the desktop and **Join LAN** on the
+phone. Once the guest is ready, **Play together** starts the selected song on
+both. **Trade bars** alternates score-defined bars between host and guest;
+**Pause together** pauses both. The host plays odd-numbered bars and the guest
+plays even-numbered bars. [Network music details and live tests](docs/network-music.md)
+explain timing, background playback and the current prototype limits.
 
-Desktop connects to the existing e_midi_shared 0.1.6 / iceoryx2 0.7 JSON event bus
-(`e_midi_events`) for play, pause/resume, stop, next/previous, state, song-list and
-JSON note events. The typed `MidiNoteEvent` protocol has a different payload type
-and must not share that service with JSON clients. Android IPC is not enabled:
-iceoryx2 0.7 lacks an Android platform backend. Latest-version/Zenoh network music
-playback is being explored and is not implemented in this viewer yet.
+**Perform groups** uses the actual `up:` / `down:` MIDI parts: assign devices to
+Group A or B, select Full score or a part for each group, and perform an
+**A → B → All** cycle. Each cue defaults to four score bars. Multiple devices
+can belong to a group; matching parts play in unison during All, while upper
+and lower parts combine as an ensemble. Group/part changes apply on the next start.
+
+The WASM viewer can join the same groups through e_midi's WebSocket gateway.
+On a native participant, choose **Copy browser join link**, open that link in
+the browser, then tap **Join groups** to enable audio. Choose **Next group A/B**
+before the host starts **Perform groups**. Browsers use the same score parts,
+bar boundaries and scheduled cues as desktop and Android; no audio is streamed.
+Once ready, WASM offers **Play together**, **Trade bars**, **Perform groups**,
+and **Pause together** as requests to the native host, with acceptance or rejection
+shown in the viewer. The host validates and schedules every shared action.
+New phone and browser participants automatically catch up to an ongoing shared
+song after clock synchronization and a two-second scheduling buffer. Existing
+players keep playing; group parts and turns stay aligned to the current score bar.
+See [browser joining and connection limits](docs/network-music.md#browser-participants).
+
+The always-visible music badge identifies **this device's group, current bar,
+cue, score part and pitch**. A green dot means its output is enabled for the
+current turn; gray with **Waiting for turn**, **Muted**, or **Stopped / ready**
+explains silence. This reflects the playback schedule, not microphone feedback.
+Source MIDI tracks `up:` and `down:` appear as **Upper part (higher notes)** and
+**Lower part (lower notes)**. **This device pitch** cycles Original → +1 octave
+→ −1 octave independently on each device through e_midi. For an audible identity
+check, leave desktop original, set phone +1 octave and browser −1 octave; timing
+and group turns stay unchanged. Return all to Original for same-pitch unison.
+
+Desktop JSON IPC now uses iceoryx2 **0.10.1** with service **`e_midi_events_v010`**
+to avoid incompatible 0.7 shared-memory descriptors. Clients must upgrade together.
+The typed `MidiNoteEvent` payload is separate from the JSON service. Android uses
+Zenoh for network commands; cross-process shared-memory IPC is not enabled.
 
 ## Separate layer views
 

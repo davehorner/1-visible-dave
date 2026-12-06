@@ -12,7 +12,7 @@ public final class MusicService extends Service {
     private MediaSession session;
     private final Runnable checkPlayback = new Runnable() {
         public void run() {
-            if (!MainActivity.isMusicPlaying()) { stopSelf(); return; }
+            if (!MainActivity.hasMusicSession()) { stopSelf(); return; }
             handler.postDelayed(this, 1000);
         }
     };

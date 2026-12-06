@@ -865,16 +865,27 @@ impl Viewer {
                     cx.notify();
                 })),
             );
-        let bar = bar.when(self.controls_visible, |bar| bar.child(self.music_controls(cx)));
+        let bar = bar.child(self.music_badge()).when(self.controls_visible, |bar| bar.child(self.music_controls(cx)));
         bar
+    }
+    fn music_badge(&self) -> Div {
+        let session = self.music.network_status();
+        let sounding = self.music.playing && !self.music.muted && self.music.volume > 0 && (!session.active || session.audible);
+        let color = if sounding { 0x59dc9b } else { 0xa9bbcf };
+        let state = if self.music.muted || self.music.volume == 0 { "Muted" } else if session.catching_up { "Scheduled start / catching up…" } else if !self.music.playing && session.active { "Not playing · clock readiness is separate" } else if !self.music.playing { "Stopped" } else if sounding { "Playing" } else { "Waiting for turn" };
+        let identity = if session.active { format!("Group {} · Bar {} · {}", (b'A'+session.playback_group.unwrap_or(session.my_group)) as char, session.bar+1, session.turn) } else { "Local playback".into() };
+        div().flex().flex_wrap().items_center().gap_1().text_xs()
+                .child(div().w(px(9.)).h(px(9.)).rounded_full().bg(rgb(color)))
+                .child(format!("This device: {state} · {identity} · {} · Pitch {:+} semitones", if session.active { session.part.as_str() } else { "Full score" }, self.music.transpose()))
     }
     fn music_controls(&self, cx: &mut Context<Self>) -> Div {
         let songs = e_midi::portable::embedded_songs();
+        let joined = self.music.network_status().active;
         div().w_full().flex().flex_col().gap_1().text_xs()
             .child(div().flex().flex_wrap().gap_1().items_center()
                 .child(self.button("music-song", format!("Song: {}...", songs[self.music.selected].title), self.music_menu)
                     .on_click(cx.listener(|this, _, _, cx| { this.music_menu = !this.music_menu; cx.notify(); })))
-                .child(self.button("music-play", if self.music.playing { "Pause" } else { "Play" }, self.music.playing)
+                .child(self.button("music-play", if joined { if self.music.playing { "Pause together" } else { "Restart together" } } else if self.music.playing { "Pause" } else { "Play" }, self.music.playing)
                     .on_click(cx.listener(|this, _, _, cx| { this.music.toggle(); cx.notify(); })))
                 .child(self.button("music-mute", if self.music.muted { "Unmute" } else { "Mute" }, self.music.muted)
                     .on_click(cx.listener(|this, _, _, cx| { this.music.mute(); cx.notify(); })))
@@ -883,12 +894,60 @@ impl Viewer {
                 .child(format!("{}%", self.music.volume))
                 .child(self.button("music-louder", "Vol +", false)
                     .on_click(cx.listener(|this, _, _, cx| { this.music.change_volume(10); cx.notify(); })))
+                .child(self.button("music-pitch", format!("This device pitch: {}", match self.music.transpose() {12 => "+1 octave", -12 => "−1 octave", _ => "Original"}), false)
+                    .on_click(cx.listener(|this,_,_,cx|{this.music.cycle_transpose();cx.notify();})))
                 .child(self.music.status.clone()))
             .when(self.music_menu, |view| view.child(div().id("music-song-list").max_h(px(150.)).overflow_y_scroll().flex().flex_col().gap_1()
                 .children(songs.iter().enumerate().map(|(i, song)| {
                     self.button(("music-choice", i), song.title, self.music.selected == i)
                         .on_click(cx.listener(move |this, _, _, cx| { this.music.select(i); this.music_menu = false; cx.notify(); }))
                 }))))
+            .child(self.network_controls(cx))
+    }
+    #[cfg(target_family="wasm")]
+    fn network_controls(&self,cx:&mut Context<Self>)->Div {
+        let s=self.music.network_status();
+        let (bars,parts)=self.music.group_settings();
+        div().flex().flex_wrap().gap_1().items_center()
+            .child(self.button("music-browser-join","Join groups",s.ready).on_click(cx.listener(|this,_,_,cx|{this.music.join_groups();cx.notify();})))
+            .child(self.button("music-browser-connection","Connection…",false).on_click(cx.listener(|this,_,_,cx|{this.music.change_connection();cx.notify();})))
+            .child(self.button("music-browser-group",format!("Next group: {}",(b'A'+s.my_group) as char),false).on_click(cx.listener(|this,_,_,cx|{let g=this.music.network_status().my_group;this.music.set_group((g+1)%2);cx.notify();})))
+            .when(s.active,|v|v.child(self.button("music-browser-leave","Leave groups",false).on_click(cx.listener(|this,_,_,cx|{this.music.leave_network();cx.notify();}))))
+            .when(s.ready, |v| v
+                .child(self.button("music-browser-together","Play together",false).on_click(cx.listener(|this,_,_,cx|{this.music.play_together();cx.notify();})))
+                .child(self.button("music-browser-trade","Trade bars",false).on_click(cx.listener(|this,_,_,cx|{this.music.trade_bars();cx.notify();})))
+                .child(self.button("music-browser-perform","Perform groups",false).on_click(cx.listener(|this,_,_,cx|{this.music.play_groups();cx.notify();})))
+                .child(self.button("music-browser-bars",format!("{bars} bars/cue"),false).on_click(cx.listener(|this,_,_,cx|{this.music.cycle_group_bars();cx.notify();})))
+                .child(self.button("music-browser-part-a",format!("A: {}",parts[0]),false).on_click(cx.listener(|this,_,_,cx|{this.music.cycle_group_part(0);cx.notify();})))
+                .child(self.button("music-browser-part-b",format!("B: {}",parts[1]),false).on_click(cx.listener(|this,_,_,cx|{this.music.cycle_group_part(1);cx.notify();})))
+                .child(self.button("music-browser-pause","Pause together",false).on_click(cx.listener(|this,_,_,cx|{this.music.pause_together();cx.notify();})))
+                .child("Requests go to the host · Group/part changes apply on next start"))
+            .child(s.request_message)
+            .when_some(s.drift_ms,|v,d|v.child(format!("Estimated drift {d:+.1} ms")))
+    }
+    #[cfg(not(target_family = "wasm"))]
+    fn network_controls(&self, cx: &mut Context<Self>) -> Div {
+        let s = self.music.network_status();
+        let (bars, parts) = self.music.group_settings();
+        div().flex().flex_wrap().items_center().gap_1()
+            .child(self.button("music-host", "Host LAN", s.active && s.host).on_click(cx.listener(|this, _, _, cx| {this.music.start_network(e_midi::network::Options::host());cx.notify();})))
+            .child(self.button("music-join", "Join LAN", s.active && !s.host).on_click(cx.listener(|this, _, _, cx| {this.music.start_network(e_midi::network::Options::join(None));cx.notify();})))
+            .when(s.active, |v| v.child(self.button("music-leave", "Leave LAN", false).on_click(cx.listener(|this, _, _, cx| {this.music.leave_network();cx.notify();}))))
+            .when(!s.browser_endpoint.is_empty(), |v| v.child(self.button("music-browser-link","Copy browser join link",false).on_click(cx.listener(|this,_,_,cx|{let endpoint=this.music.network_status().browser_endpoint;let base=std::env::var("VISIBLE_DAVE_WEB_URL").unwrap_or_else(|_|"https://dave.thehorners.com/1-visible-dave/".into());let url=format!("{}#music={}",base,endpoint.replace(":","%3A").replace("/","%2F").replace("?","%3F").replace("=","%3D").replace("&","%26"));cx.write_to_clipboard(ClipboardItem::new_string(url));cx.notify();}))))
+            .when(s.active, |v| v.child(self.button("music-my-group", format!("Next group: {}", (b'A'+s.my_group) as char),false).on_click(cx.listener(|this, _, _, cx| {let group=this.music.network_status().my_group;this.music.set_group((group+1)%2);cx.notify();}))))
+            .when(s.active && s.host, |v| v
+                .child(self.button("music-together", "Play together", false).on_click(cx.listener(|this, _, _, cx| {this.music.play_together();cx.notify();})))
+                .child(self.button("music-trade-bars", "Trade bars", s.alternating).on_click(cx.listener(|this, _, _, cx| {this.music.trade_bars();cx.notify();})))
+                .child(self.button("music-group-start", "Perform groups", s.group_performance).on_click(cx.listener(|this, _, _, cx| {this.music.play_groups();cx.notify();})))
+                .child(self.button("music-group-bars", format!("{} bars/cue",bars), false).on_click(cx.listener(|this, _, _, cx| {this.music.cycle_group_bars();cx.notify();})))
+                .child(self.button("music-group-a-part", format!("A: {}",parts[0]),false).on_click(cx.listener(|this, _, _, cx| {this.music.cycle_group_part(0);cx.notify();})))
+                .child(self.button("music-group-b-part", format!("B: {}",parts[1]),false).on_click(cx.listener(|this, _, _, cx| {this.music.cycle_group_part(1);cx.notify();})))
+                .child(format!("Ready: A={} B={} · A → B → All",s.group_counts[0],s.group_counts[1]))
+                .child(self.button("music-pause-together", "Pause together", false).on_click(cx.listener(|this, _, _, cx| {this.music.pause_together();cx.notify();}))))
+            .child(s.message)
+            .child(s.discovery)
+            .when(s.active && (s.alternating || s.group_performance), |v| v.child(format!("Bar {} · {}", s.bar + 1, s.turn)))
+            .when_some(s.drift_ms, |v, drift| v.child(format!("Estimated drift {drift:+.1} ms")))
     }
     fn compact_header(&self, cx: &mut Context<Self>) -> Div {
         let details = self
@@ -1141,6 +1200,13 @@ impl Viewer {
 }
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "android")]
+        let safe = gpui_mobile::android::jni::platform()
+            .and_then(|platform| platform.primary_window())
+            .map(|win| { let s=win.safe_area_insets_logical(); (s.top,s.right,s.bottom,s.left) })
+            .unwrap_or((0.,0.,0.,0.));
+        #[cfg(not(target_os = "android"))]
+        let safe = (0.,0.,0.,0.);
         #[cfg(target_family = "wasm")]
         crate::web_recovery::viewer_started();
         #[cfg(target_family = "wasm")]
@@ -1160,8 +1226,8 @@ impl Render for Viewer {
                 }
             });
         }
-        let width = f32::from(window.viewport_size().width);
-        let height = f32::from(window.viewport_size().height);
+        let width = f32::from(window.viewport_size().width) - safe.1 - safe.3;
+        let height = f32::from(window.viewport_size().height) - safe.0 - safe.2;
         let vertical = height >= 650. && height > width * 1.25;
         let count = if vertical || width >= 1700. {
             3
@@ -1581,7 +1647,7 @@ impl Render for Viewer {
             0.
         } + if self.error.is_some() { 38. } else { 0. };
         let view_height =
-            (f32::from(window.viewport_size().height) - self.header_bottom - reserve).max(120.);
+            (f32::from(window.viewport_size().height) - self.header_bottom - reserve - safe.2).max(120.);
         let viewport = div()
             .flex()
             .when(self.vertical_views, |view| view.flex_col())
@@ -1592,7 +1658,7 @@ impl Render for Viewer {
             .w_full()
             .children((0..self.view_count).map(|i| self.scene_panel(i, cx)));
         div().flex().flex_col().size_full().font_family("Inter").bg(rgb(0x101827)).text_color(rgb(0xe5edf7))
-            .when(compact,|view|view.pb_8())
+            .pt(px(safe.0)).pr(px(safe.1)).pb(px(safe.2)).pl(px(safe.3))
             .child(header).child(viewport)
             .when_some(self.error.clone(),|view,error|view.child(div().p_3().text_color(rgb(0xffb6ab)).child(error)))
             .when_some(self.export_status.clone().filter(|_|self.controls_visible),|view,status|view.child(div().p_3().text_xs().child(status)))

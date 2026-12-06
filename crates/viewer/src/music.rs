@@ -8,7 +8,26 @@ pub fn player() -> Player {
     let mut player = Player::default();
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     player.enable_ipc();
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    if let Ok(role) = std::env::var("VISIBLE_DAVE_NETWORK") {
+        match role.as_str() {
+            "host" => player.start_network(e_midi::network::Options::host()),
+            "join" => player.start_network(e_midi::network::Options::join(None)),
+            _ => {}
+        }
+    }
     player
+}
+
+// Keep the vendored crate's JNI bridge linked into the NativeActivity library.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_zeroconf_android_NsdBridge_initialize(
+    env: zeroconf::android::jni::JNIEnv<'_>,
+    class: zeroconf::android::jni::objects::JClass<'_>,
+    context: zeroconf::android::jni::objects::JObject<'_>,
+) {
+    zeroconf::android::initialize_from_java(env, class, context);
 }
 
 #[cfg(target_os = "android")]
@@ -45,10 +64,48 @@ impl Default for Player {
 }
 #[cfg(target_os = "android")]
 impl Player {
+    pub fn transpose(&self) -> i8 { android_player().lock().unwrap().transpose() }
+    pub fn cycle_transpose(&mut self) { android_player().lock().unwrap().cycle_transpose(); }
+    pub fn set_group(&mut self, group: u8) {
+        android_player().lock().unwrap().set_group(group);
+    }
+    pub fn group_settings(&self) -> (u16, [String; 2]) {
+        android_player().lock().unwrap().group_settings()
+    }
+    pub fn cycle_group_part(&mut self, group: usize) {
+        android_player().lock().unwrap().cycle_group_part(group);
+    }
+    pub fn cycle_group_bars(&mut self) {
+        android_player().lock().unwrap().cycle_group_bars();
+    }
+    pub fn play_groups(&mut self) {
+        android_player().lock().unwrap().play_groups();
+    }
+    pub fn start_network(&mut self, options: e_midi::network::Options) {
+        android_player().lock().unwrap().start_network(options);
+        self.sync();
+    }
+    pub fn leave_network(&mut self) {
+        android_player().lock().unwrap().leave_network();
+        self.sync();
+    }
+    pub fn network_status(&self) -> e_midi::network::Status {
+        android_player().lock().unwrap().network_status()
+    }
+    pub fn play_together(&mut self) {
+        android_player().lock().unwrap().play_together();
+    }
+    pub fn trade_bars(&mut self) {
+        android_player().lock().unwrap().trade_bars();
+    }
+    pub fn pause_together(&mut self) {
+        android_player().lock().unwrap().pause_together();
+    }
     fn sync(&mut self) -> bool {
         let mut p = android_player().lock().unwrap();
-        p.poll();
-        let changed = self.selected != p.selected
+        let network_changed = p.poll();
+        let changed = network_changed
+            || self.selected != p.selected
             || self.playing != p.playing
             || self.status != p.status
             || self.muted != p.muted
@@ -89,6 +146,48 @@ pub extern "system" fn Java_org_visibledave_brain_MainActivity_pauseMusic(
 ) {
     if let Some(mut player) = ANDROID_PLAYER.get().and_then(|p| p.lock().ok()) {
         player.pause();
+        player.leave_network();
+    }
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_visibledave_brain_MainActivity_hasMusicSession(
+    _: *mut std::ffi::c_void,
+    _: *mut std::ffi::c_void,
+) -> u8 {
+    ANDROID_PLAYER
+        .get()
+        .and_then(|p| p.lock().ok())
+        .is_some_and(|mut p| {
+            p.poll();
+            p.playing || p.network_status().active
+        }) as u8
+}
+
+// Debug builds accept explicit adb test actions without depending on screen coordinates.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_visibledave_brain_MainActivity_networkTestCommand(
+    _: *mut std::ffi::c_void,
+    _: *mut std::ffi::c_void,
+    command: i32,
+) {
+    let mut p = android_player().lock().unwrap();
+    match command {
+        1 => p.start_network(e_midi::network::Options::host()),
+        2 => p.start_network(e_midi::network::Options::join(None)),
+        3 => p.play_together(),
+        4 => p.pause_together(),
+        5 => {
+            p.leave_network();
+            p.pause();
+        }
+        6 => p.trade_bars(),
+        7 => p.play_groups(),
+        8 => p.set_group(0),
+        9 => p.set_group(1),
+        _ => {}
     }
 }
 

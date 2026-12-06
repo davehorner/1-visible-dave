@@ -12,4 +12,8 @@ android {
         ndk { abiFilters += "arm64-v8a" }
     }
     packaging { jniLibs { useLegacyPackaging = true } }
+    sourceSets["main"].java.srcDir("../../vendor/zeroconf/android/src")
+    buildTypes.getByName("release") {
+        proguardFiles("../../vendor/zeroconf/android/consumer-rules.pro")
+    }
 }

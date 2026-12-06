@@ -1,8 +1,12 @@
 [workspace]
 members = ["crates/viewer-core", "crates/viewer", "crates/reconstruction-worker"]
 default-members = ["crates/viewer"]
-exclude = ["vendor/gpui-mobile"]
+exclude = ["vendor/gpui-mobile", "vendor/zeroconf", "vendor/e-midi", "vendor/cpal"]
 resolver = "3"
+
+[patch.crates-io]
+zeroconf = { path = "vendor/zeroconf" }
+cpal = { path = "vendor/cpal" }
 
 [profile.dev]
 debug = 1

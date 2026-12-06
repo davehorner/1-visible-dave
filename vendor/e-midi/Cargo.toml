@@ -1,0 +1,7 @@
+[workspace]
+members = ["e_midi", "e_midi_shared"]
+resolver = "2"
+
+[patch.crates-io]
+zeroconf = { path = "../zeroconf" }
+cpal = { path = "../cpal" }

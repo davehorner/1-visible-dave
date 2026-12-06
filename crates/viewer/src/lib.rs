@@ -9,17 +9,30 @@ mod ui;
 mod web_recovery;
 #[cfg(target_family = "wasm")]
 mod web_worker;
-use gpui::{App, AppContext, Bounds, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext, WindowOptions};
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+use gpui::{Bounds, WindowBounds, px, size};
 
 pub fn open_window(cx: &mut App) {
     let _ = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(
         include_bytes!("../../../assets/Inter-Regular.ttf").as_slice(),
     )]);
-    let bounds = Bounds::centered(None, size(px(1120.), px(820.)), cx);
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    let bounds = cx.primary_display().map(|display| {
+        let work = display.visible_bounds();
+        // Reserve frame/title-bar space as well as a small margin around the window.
+        let width = f32::from(work.size.width).min(1152.) - 32.;
+        let height = f32::from(work.size.height).min(884.) - 64.;
+        let extent = size(px(width.max(1.)), px(height.max(1.)));
+        Bounds::new(gpui::point(work.origin.x + (work.size.width-extent.width)/2., work.origin.y + (work.size.height-extent.height)/2.), extent)
+    }).unwrap_or_else(|| Bounds::centered(None, size(px(960.), px(640.)), cx));
     let handle = cx
         .open_window(
             WindowOptions {
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                #[cfg(any(target_family = "wasm", target_os = "android"))]
+                window_bounds: None,
                 ..Default::default()
             },
             |window, cx| {
@@ -34,6 +47,7 @@ pub fn open_window(cx: &mut App) {
 
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub fn run() {
+    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,e_midi=info,zeroconf=info")).try_init();
     gpui_platform::application().run(open_window);
 }
 
