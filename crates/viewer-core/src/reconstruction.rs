@@ -29,18 +29,35 @@ fn dataset() -> Result<&'static Dataset> {
     .map_err(|e| anyhow::anyhow!(e.clone()))
 }
 pub fn reconstruct(model: Model, threshold_percent: f32) -> Result<Mesh> {
+    reconstruct_sampled(model, threshold_percent, 1)
+}
+/// Lower-memory live display only; STL export continues to use reconstruct().
+pub fn reconstruct_preview(model: Model, threshold_percent: f32) -> Result<Mesh> {
+    reconstruct_sampled(model, threshold_percent, 2)
+}
+fn reconstruct_sampled(model: Model, threshold_percent: f32, step: usize) -> Result<Mesh> {
     ensure!(
         (5. ..=80.).contains(&threshold_percent),
         "Surface threshold must be between 5 and 80 percent"
     );
     if model == Model::All {
         return Ok(Mesh::integrated(vec![
-            (reconstruct(Model::Tissue, threshold_percent)?, 0.),
-            (reconstruct(Model::Skull, threshold_percent)?, 2.),
-            (reconstruct(Model::Skin, threshold_percent)?, 1.),
+            (
+                reconstruct_sampled(Model::Tissue, threshold_percent, step)?,
+                0.,
+            ),
+            (
+                reconstruct_sampled(Model::Skull, threshold_percent, step)?,
+                2.,
+            ),
+            (
+                reconstruct_sampled(Model::Skin, threshold_percent, step)?,
+                1.,
+            ),
         ]));
     }
-    reconstruct_single(model, threshold_percent, None)?.context("No surface at this threshold")
+    reconstruct_single(model, threshold_percent, None, step)?
+        .context("No surface at this threshold")
 }
 
 /// Shared plane locations for the GPU preview and the capped scene export.
@@ -76,7 +93,7 @@ pub fn reconstruct_scene(scene: &Mesh, threshold: f32, percent: f32) -> Result<M
         let cuts = cutaway_planes(percent, scene.dimensions_mm[0] / 200.);
         for (model, layer, cut) in [(Model::Skin, 1., cuts[0]), (Model::Skull, 2., cuts[1])] {
             let patient_x = scene.center_mm[0] + cut * 100.;
-            if let Some(mesh) = reconstruct_single(model, threshold, Some(patient_x))? {
+            if let Some(mesh) = reconstruct_single(model, threshold, Some(patient_x), 1)? {
                 layers.push((mesh, layer));
             }
         }
@@ -88,11 +105,13 @@ fn reconstruct_single(
     model: Model,
     threshold_percent: f32,
     cut_x_mm: Option<f32>,
+    step: usize,
 ) -> Result<Option<Mesh>> {
     let data = dataset()?;
     let v = &data.volume;
     let outer = matches!(model, Model::Skin);
-    let [nx, ny, nz] = if outer { data.mask.dims } else { v.dims };
+    let base_dims = if outer { data.mask.dims } else { v.dims };
+    let [nx, ny, nz] = base_dims.map(|n| n.div_ceil(step));
     let d = [nx + 2, ny + 2, nz + 2];
     let skin = if outer {
         Some(
@@ -115,7 +134,7 @@ fn reconstruct_single(
     } else {
         0.5
     };
-    let [mut sx, mut sy, sz] = v.spacing;
+    let [mut sx, mut sy, sz] = v.spacing.map(|spacing| spacing * step as f32);
     if outer {
         sx *= 2.;
         sy *= 2.;
@@ -141,7 +160,8 @@ fn reconstruct_single(
                             continue;
                         }
                         let x = padded_x - 1;
-                        let i = x + nx * (y + ny * z);
+                        let [xx, yy, zz] = [x, y, z].map(|n| n * step);
+                        let i = xx + base_dims[0] * (yy + base_dims[1] * zz);
                         let mut value = match model {
                             Model::Skull => {
                                 if skull.unwrap().values[i] {
@@ -151,8 +171,8 @@ fn reconstruct_single(
                                 }
                             }
                             Model::Skin => skin.unwrap()[i],
-                            Model::Tissue if data.mask.contains(x, y, z) => v.values[i],
-                            Model::BrainMask if data.mask.contains(x, y, z) => 1.,
+                            Model::Tissue if data.mask.contains(xx, yy, zz) => v.values[i],
+                            Model::BrainMask if data.mask.contains(xx, yy, zz) => 1.,
                             _ => 0.,
                         };
                         if let Some(cut) = cut_x_mm {
@@ -204,6 +224,23 @@ fn reconstruct_single(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn phone_preview_reduces_geometry_and_preserves_physical_scene_scale() {
+        let full = reconstruct(Model::All, 28.).unwrap();
+        let preview = reconstruct_preview(Model::All, 28.).unwrap();
+        assert!(preview.indices.len() < full.indices.len() / 2);
+        assert!(preview.indices.len() > full.indices.len() / 20);
+        for axis in 0..3 {
+            assert!((preview.dimensions_mm[axis] - full.dimensions_mm[axis]).abs() < 6.);
+            assert!((preview.center_mm[axis] - full.center_mm[axis]).abs() < 4.);
+        }
+        for layer in [0., 1., 2.] {
+            assert!(preview.vertices.iter().any(|v| v.layer == layer));
+        }
+        // Preview generation must never change native export sampling or its cache.
+        assert_eq!(reconstruct(Model::Tissue, 28.).unwrap().indices.len() / 3, 963_736);
+        println!("Full scene: {}; phone preview: {} triangles", full.indices.len() / 3, preview.indices.len() / 3);
+    }
     #[test]
     fn scene_cutaway_exports_capped_layers_and_preserves_brain() {
         use std::collections::HashMap;

@@ -7,14 +7,18 @@ pub fn run_job(
     threshold: f32,
     stl: bool,
     cut: f32,
+    preview: bool,
 ) -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue> {
     use brain_viewer_core::Model;
     use wasm_bindgen::prelude::*;
     let model: Model =
         serde_json::from_str(model).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let mut mesh = model
-        .reconstruct(threshold)
-        .map_err(|e| JsValue::from_str(&format!("{e:#}")))?;
+    let mut mesh = (if preview && !stl {
+        brain_viewer_core::reconstruction::reconstruct_preview(model, threshold)
+    } else {
+        model.reconstruct(threshold)
+    })
+    .map_err(|e| JsValue::from_str(&format!("{e:#}")))?;
     if stl && model == Model::All {
         // Assignment drops the complete preview mesh before allocating STL bytes.
         mesh = brain_viewer_core::reconstruction::reconstruct_scene(&mesh, threshold, cut)

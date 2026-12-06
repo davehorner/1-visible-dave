@@ -6,6 +6,7 @@ export function runReconstruction(model, threshold, stl, cut, filename) {
     return new Promise((resolve, reject) => {
         const url = new URL('reconstruct-job.js', document.baseURI);
         url.search = location.search;
+        url.searchParams.set('protocol', '2');
         let worker;
         let timer;
         let finished = false;
@@ -38,12 +39,16 @@ export function runReconstruction(model, threshold, stl, cut, filename) {
                 } catch (error) { finish(String(error)); }
             };
             timer = setTimeout(() => finish('Reconstruction timed out; retry the model'), 300000);
-            worker.postMessage({model, threshold, stl, cut});
+            worker.postMessage({model, threshold, stl, cut, preview: !stl && phonePreview()});
         } catch (error) { finish(String(error)); }
     });
 }
 export function reportViewerMemory(bytes) {
     console.info('Visible Dave viewer WASM memory MiB=' + (bytes / 1048576).toFixed(1));
+}
+export function phonePreview() {
+    const detail = new URLSearchParams(location.search).get('detail');
+    return detail === 'phone' || (detail !== 'full' && matchMedia('(pointer:coarse)').matches);
 }
 "#)]
 extern "C" {
@@ -51,6 +56,8 @@ extern "C" {
     fn run(model: &str, threshold: f32, stl: bool, cut: f32, filename: &str) -> js_sys::Promise;
     #[wasm_bindgen(js_name = reportViewerMemory)]
     fn report(bytes: f64);
+    #[wasm_bindgen(js_name = phonePreview)]
+    pub fn phone_preview() -> bool;
 }
 
 pub fn report_memory() {

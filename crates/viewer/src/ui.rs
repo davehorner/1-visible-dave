@@ -233,6 +233,10 @@ impl Viewer {
                         format!("Calculated locally · Threshold {threshold}%")
                     }
                 );
+                #[cfg(target_family = "wasm")]
+                let info = if crate::web_worker::phone_preview() {
+                    format!("{info} · Phone preview; STL downloads use full resolution")
+                } else { info };
                 let renderer = Renderer::new(&mesh).await?;
                 #[cfg(target_family = "wasm")]
                 crate::web_worker::report_memory();
