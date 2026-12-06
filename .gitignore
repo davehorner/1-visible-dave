@@ -5,7 +5,11 @@
 /android/app/build/
 /android/local.properties
 /inspection/python-libs/
-/inspection/
+/inspection/*
+!/inspection/grid.png
+!/inspection/brain-check-final.png
+!/inspection/layer-check.png
+!/inspection/rust-dicom-preview.png
 /exports/
 /__pycache__/
 /android/build/

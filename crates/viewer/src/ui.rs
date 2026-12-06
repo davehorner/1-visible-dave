@@ -16,6 +16,7 @@ pub struct Viewer {
     mesh: Option<Arc<Mesh>>,
     threshold_percent: f32,
     export_status: Option<String>,
+    export_after_load: bool,
 }
 impl Viewer {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -33,6 +34,7 @@ impl Viewer {
             mesh: None,
             threshold_percent: 28.,
             export_status: None,
+            export_after_load: false,
         };
         viewer.load(Model::Tissue, cx);
         viewer
@@ -77,8 +79,12 @@ impl Viewer {
                         this.details = info;
                         this.renderer = Some(renderer);
                         this.dirty = true;
+                        if this.export_after_load {
+                            this.export_after_load = false;
+                            this.export(cx);
+                        }
                     }
-                    Err(error) => this.error = Some(format!("{error:#}")),
+                    Err(error) => { this.export_after_load = false; this.error = Some(format!("{error:#}")); }
                 }
                 cx.notify();
             });
@@ -127,15 +133,26 @@ impl Viewer {
         cx.notify();
     }
     fn export(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if self.model != Model::Tissue {
+            self.export_after_load = true;
+            self.export_status =
+                Some("Preparing detailed intensity surface for download...".into());
+            self.load(Model::Tissue, cx);
+            return;
+        }
         let Some(mesh) = self.mesh.clone() else {
             return;
         };
+        let filename = format!(
+            "brain-intensity-derived-threshold-{:02.0}-life-size-mm.stl",
+            self.threshold_percent
+        );
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         {
-            let selected = cx.prompt_for_new_path(
-                std::path::Path::new("."),
-                Some("brain-local-life-size-mm.stl"),
-            );
+            let selected = cx.prompt_for_new_path(std::path::Path::new("."), Some(&filename));
             cx.spawn(async move |this, cx| {
                 let result = async {
                     if let Some(path) = selected.await?? {
@@ -158,17 +175,21 @@ impl Viewer {
         }
         #[cfg(target_family = "wasm")]
         {
-            self.export_status = Some(match crate::export::download(&mesh.stl_bytes()) {
-                Ok(()) => "STL download started (millimeters)".into(),
-                Err(e) => format!("Export failed: {e:#}"),
-            });
+            self.export_status = Some(
+                match crate::export::download(&mesh.stl_bytes(), &filename) {
+                    Ok(()) => format!(
+                        "Downloading {filename} (full-resolution intensity surface, millimeters)"
+                    ),
+                    Err(e) => format!("Export failed: {e:#}"),
+                },
+            );
             cx.notify();
         }
         #[cfg(target_os = "android")]
         {
             self.export_status = Some(match crate::EXPORT_DIR.get() {
                 Some(dir) => {
-                    let path = dir.join("brain-local-life-size-mm.stl");
+                    let path = dir.join(&filename);
                     match std::fs::write(&path, mesh.stl_bytes()) {
                         Ok(()) => format!("Saved STL: {}", path.display()),
                         Err(e) => format!("Export failed: {e}"),
@@ -209,7 +230,18 @@ impl Render for Viewer {
             .flex_col()
             .gap_2()
             .p_4()
-            .child(div().text_xl().child("Visible Dave / Brain viewer"))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_4()
+                    .child(div().text_xl().child("Visible Dave / Brain viewer"))
+                    .child(self.button("github", "GitHub repository", false).on_click(
+                        cx.listener(|_, _, _, cx| {
+                            cx.open_url("https://github.com/davehorner/1-visible-dave")
+                        }),
+                    )),
+            )
             .child(
                 div()
                     .text_sm()
@@ -222,14 +254,20 @@ impl Render for Viewer {
                     .flex_wrap()
                     .gap_2()
                     .child(
-                        self.button("tissue", "MRI tissue", self.model == Model::Tissue)
-                            .on_click(cx.listener(|this, _, _, cx| this.load(Model::Tissue, cx))),
+                        self.button(
+                            "tissue",
+                            "Detailed intensity surface",
+                            self.model == Model::Tissue,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.load(Model::Tissue, cx))),
                     )
                     .child(
-                        self.button("mask", "Local mask", self.model == Model::BrainMask)
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.load(Model::BrainMask, cx)),
-                            ),
+                        self.button(
+                            "mask",
+                            "Coarse extraction mask",
+                            self.model == Model::BrainMask,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.load(Model::BrainMask, cx))),
                     )
                     .child(
                         self.button(
@@ -315,10 +353,16 @@ impl Render for Viewer {
                         .on_click(cx.listener(|this, _, _, cx| this.load(this.model, cx))),
                 )
                 .child(
-                    self.button("export", "Save STL (mm)", false)
+                    self.button("export", "Download detailed STL (mm)", true)
                         .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
                 ),
         );
+        let header = header.child(div().text_sm().text_color(rgb(0xa9bbcf)).child(
+            if self.model == Model::BrainMask {
+                "Coarse mask preview: voxel-shaped extraction boundary. Download switches to the detailed intensity surface."
+            } else {
+                "Recommended STL: intensity-derived folds at native MRI resolution (1 x 1 x 1.5 mm). Exports all displayed triangles at life size, without decimation."
+            }));
         let viewport = div()
             .id("viewport")
             .flex_1()

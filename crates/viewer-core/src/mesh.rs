@@ -11,8 +11,8 @@ pub enum Model {
 impl Model {
     pub fn title(self) -> &'static str {
         match self {
-            Self::Tissue => "MRI tissue surface",
-            Self::BrainMask => "Local brain mask",
+            Self::Tissue => "Detailed intensity-derived surface",
+            Self::BrainMask => "Coarse extraction mask",
         }
     }
     pub fn load(self) -> Result<Mesh> {

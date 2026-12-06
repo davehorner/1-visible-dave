@@ -1,5 +1,5 @@
 #[cfg(target_family = "wasm")]
-pub fn download(bytes: &[u8]) -> anyhow::Result<()> {
+pub fn download(bytes: &[u8], filename: &str) -> anyhow::Result<()> {
     use wasm_bindgen::{JsCast, closure::Closure};
     let convert = |e: wasm_bindgen::JsValue| anyhow::anyhow!("Browser download failed: {e:?}");
     let array = js_sys::Uint8Array::from(bytes);
@@ -17,7 +17,7 @@ pub fn download(bytes: &[u8]) -> anyhow::Result<()> {
         .dyn_into::<web_sys::HtmlAnchorElement>()
         .map_err(|e| convert(e.into()))?;
     anchor.set_href(&url);
-    anchor.set_download("brain-local-life-size-mm.stl");
+    anchor.set_download(filename);
     document
         .body()
         .ok_or_else(|| anyhow::anyhow!("Browser document body is unavailable"))?

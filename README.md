@@ -2,7 +2,17 @@
 
 A GPUI viewer that embeds the 124 MRI DICOM files and calculates the brain surface on the receiving machine. It reads the images with **dicom-rs** (`dicom-object` 0.9.1), computes an approximate brain mask, and runs marching cubes in Rust. No precomputed STL or brain mask is bundled or required at runtime.
 
-The default view is an MRI tissue intensity surface. **Local mask** shows the locally computed extraction boundary. The masking pipeline uses intensity thresholds, physical-distance morphology, connected components, Gaussian filtering and hole filling. This is an approximate atlas-free method; it does not run ITKSkullStrip. The earlier Python/ITK outputs remain in `exports/` as references.
+| MRI slice | Brain extraction checks |
+| --- | --- |
+| [![Sagittal MRI slice](inspection/grid.png)](inspection/grid.png) | [![Brain extraction contours and masked slices](inspection/brain-check-final.png)](inspection/brain-check-final.png) |
+| **Layer boundaries** | **Intensity-derived 3D surface** |
+| [![Skin, illustrative skull envelope, and brain boundaries](inspection/layer-check.png)](inspection/layer-check.png) | [![Detailed intensity-derived brain surface](inspection/rust-dicom-preview.png)](inspection/rust-dicom-preview.png) |
+
+Existing inspection outputs; click an image for full size. The skull envelope is illustrative, not segmented bone. The 3D intensity-derived surface is the detailed STL choice.
+
+The default view is an MRI tissue intensity surface. **Coarse extraction mask** shows the locally computed extraction boundary. The masking pipeline uses intensity thresholds, physical-distance morphology, connected components, Gaussian filtering and hole filling. This is an approximate atlas-free method; it does not run ITKSkullStrip. The earlier Python/ITK outputs remain in `exports/` as references.
+
+The **Download detailed STL (mm)** button always exports the intensity-derived surface, even when the coarse mask preview is selected. It preserves every triangle without decimation, uses life-size millimeter coordinates, and names the file `brain-intensity-derived-threshold-28-life-size-mm.stl` (with the current threshold). The coarse mask is an extraction boundary, not the recommended print surface. Detail remains limited by the original 1 x 1 x 1.5 mm MRI sampling. A GitHub repository button opens the source from the viewer.
 
 ## Run
 
@@ -59,10 +69,10 @@ The script builds the native Rust library, copies it into the Gradle project, an
 - Choose side, front, top or bottom views.
 - **Move light** changes illumination to reveal surface structure.
 - **Facets** toggles flat triangle shading; it does not alter mesh geometry.
-- **MRI tissue / Local mask** changes the surface calculated from the DICOM volume.
+- **Detailed intensity surface / Coarse extraction mask** changes the surface calculated from the DICOM volume.
 - **Threshold − / Threshold +** regenerates the tissue surface at a different intensity threshold.
 - **Recalculate** rebuilds the mesh locally; decoded images and the calculated brain mask are reused in memory.
-- **Save STL (mm)** exports the current calculated geometry. Desktop opens a save dialog, WASM downloads the file, and Android saves to the app's external-files directory (or internal-files directory if external storage is unavailable).
+- **Download detailed STL (mm)** exports the detailed intensity-derived geometry, switching from the coarse mask if necessary. Desktop opens a save dialog, WASM downloads the file, and Android saves to the app's external-files directory (or internal-files directory if external storage is unavailable).
 
 The physical extent is shown in millimeters. The renderer centers the object for viewing and divides coordinates by 100 internally; it does not change the stored STL files or their physical scale. Anatomical left/right remains unverified because the original series geometry was synthetic.
 
