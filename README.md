@@ -69,7 +69,7 @@ pwsh -File scripts/build-web.ps1 -Serve
 pwsh -File scripts/build-web.ps1 -ReleaseBuild
 ```
 
-The application, DICOM decoding, brain masking, surface extraction, STL generation, UI and renderer are Rust compiled to WASM. JavaScript is the generated WASM bootstrap. The original DICOMs and the font are bundled; there is no model-processing server. The browser build uses GPUI's single-threaded web platform and does not require cross-origin isolation headers. This version requires WebGPU; it does not provide a WebGL fallback. CPU reconstruction can briefly pause the browser UI on slower devices.
+The application, DICOM decoding, brain masking, surface extraction, STL generation, UI and renderer are Rust compiled to WASM. The bundled reconstruction worker contains the original DICOMs; JavaScript starts each worker and transfers its results. There is no model-processing server. The browser build uses GPUI's single-threaded web platform plus a separate disposable worker for reconstruction, and does not require cross-origin isolation headers or shared WASM memory. This version requires WebGPU; it does not provide a WebGL fallback.
 
 ### Android
 
@@ -121,7 +121,7 @@ cargo run -p brain-viewer -- --webp exports/scene-camera-tour.webp --all --cutaw
 - **Facets** toggles flat triangle shading; it does not alter mesh geometry.
 - **All layers / Skin / Skull / Detailed intensity surface / Coarse extraction mask** changes the surface calculated from the DICOM volume.
 - **Threshold − / Threshold +** regenerates the tissue surface at a different intensity threshold.
-- **Recalculate** rebuilds the mesh locally; decoded images and the calculated brain mask are reused in memory.
+- **Recalculate** rebuilds the mesh locally. Desktop and Android reuse decoded images and masks. WASM starts a fresh worker for each reconstruction so those caches are released afterward.
 - **Download detailed brain STL (mm)** exports the detailed brain geometry, switching from the coarse-mask view if necessary. Skin and skull views export their respective complete surfaces. Desktop opens a save dialog, WASM downloads the file, and Android saves to the app's external-files directory (or internal-files directory if external storage is unavailable).
 
 The physical extent is shown in millimeters. The renderer centers the object for viewing and divides coordinates by 100 internally; it does not change the stored STL files or their physical scale. Anatomical left/right remains unverified because the original series geometry was synthetic.
@@ -139,13 +139,17 @@ The physical extent is shown in millimeters. The renderer centers the object for
 | `crates/viewer-core/src/brain.wgsl` | Shared smooth/facet shading and directional lighting |
 | `crates/viewer/src/ui.rs` | GPUI controls, event handling, on-demand image updates |
 | `crates/viewer/src/lib.rs` | Desktop, WASM and Android GPUI entry points |
+| `crates/viewer/src/web_worker.rs` | Browser worker lifecycle, mesh transfer and STL download |
+| `crates/reconstruction-worker/` | Disposable Rust/WASM reconstruction and STL jobs |
 | `data/visibledave-SAGITTAL_wrapped_spaced_fixed/` | The embedded DICOM source series |
 | `android/` | NativeActivity host, read-only export content provider, and Gradle packaging |
-| `web/` | Trunk browser entry page |
+| `web/` | Trunk entry page and reconstruction worker bootstrap |
 
 The portable GPUI integration renders the mesh with wgpu into an offscreen texture and transfers RGBA pixels into a GPUI image. Frames are requested for active tours or when camera, lighting, model or shading changes. Live tours target up to 20 updates per second, with one batch of GPU rendering in flight. This currently incurs a GPU readback and image upload per changed frame; it is not a zero-copy shared-texture integration. Superseded GPUI images are explicitly released from the sprite atlas.
 
 Reconstruction streams marching-cubes slabs into vertex welding instead of retaining a full-volume triangle soup. DICOM decompression is streamed, segmentation scratch arrays are released after their last use, and integrated meshes reserve their final capacities once. Native sampling and STL triangle counts are preserved. The GPU uses 20-byte display vertices (full-precision positions with packed normals/colors), reusable color/depth textures and one reusable readback buffer. WebP export borrows the live renderer instead of allocating a second GPU mesh.
+
+In WASM, a separate Rust worker owns the MRI volume, segmentation caches and reconstruction scratch memory. Finished mesh ArrayBuffers are transferred to the viewer, then the worker is terminated before GPU upload. The long-lived viewer retains the finished mesh, not the worker's WASM heap. STL generation also uses a fresh worker; its transferred STL buffer is downloaded directly without copying it into viewer WASM memory. Success, errors and a five-minute timeout all terminate the worker. Each reconstruction pays the decoding/segmentation cost again in exchange for releasing its working memory.
 
 In WASM, loss of either the scene or GPUI display GPU device shows a recovery notice and restarts the viewer with saved layer, camera, threshold and control settings. Automatic recovery is limited to two attempts within two minutes, followed by a manual **Retry viewer** button. An Android-killed browser renderer cannot execute recovery code; reload the tab after an “Aw, Snap!” page. For a deliberate device-loss test, open the viewer with `?gpu-test` and click **Test GPU recovery**; this destroys the active test page's GPU devices and exercises the complete recovery path.
 

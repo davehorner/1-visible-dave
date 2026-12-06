@@ -259,7 +259,8 @@ impl Mesh {
 
     /// Serialize the currently calculated mesh as life-size binary STL in mm.
     pub fn stl_bytes(&self) -> Vec<u8> {
-        let mut out = vec![0u8; 84];
+        let mut out = Vec::with_capacity(84 + self.indices.len() / 3 * 50);
+        out.resize(84, 0u8);
         let label = b"Locally reconstructed MRI surface; units: millimeters";
         out[..label.len()].copy_from_slice(label);
         out[80..84].copy_from_slice(&((self.indices.len() / 3) as u32).to_le_bytes());

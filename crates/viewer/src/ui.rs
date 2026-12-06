@@ -213,9 +213,13 @@ impl Viewer {
             )
         };
         let threshold = self.threshold_percent;
+        #[cfg(not(target_family = "wasm"))]
         let reconstruction = cx.background_spawn(async move { model.reconstruct(threshold) });
         cx.spawn(async move |this, cx| {
             let result = async {
+                #[cfg(target_family = "wasm")]
+                let mesh = Arc::new(crate::web_worker::reconstruct(model, threshold).await?);
+                #[cfg(not(target_family = "wasm"))]
                 let mesh = Arc::new(reconstruction.await?);
                 let info = format!(
                     "{} triangles · {:0.1} × {:0.1} × {:0.1} mm · {}",
@@ -230,6 +234,8 @@ impl Viewer {
                     }
                 );
                 let renderer = Renderer::new(&mesh).await?;
+                #[cfg(target_family = "wasm")]
+                crate::web_worker::report_memory();
                 Ok::<_, anyhow::Error>((renderer, info, mesh))
             }
             .await;
@@ -369,6 +375,28 @@ impl Viewer {
         self.dirty = true;
         cx.notify();
     }
+    #[cfg(target_family = "wasm")]
+    fn export(&mut self, cx: &mut Context<Self>) {
+        if self.busy { return; }
+        let model = self.model.export_model();
+        let threshold = self.threshold_percent;
+        let cut = self.cameras[self.active_view].cutaway_percent;
+        let filename = if model == Model::All {
+            format!("scene-cutaway-{cut:03.0}pct-threshold-{threshold:02.0}-life-size-mm.stl")
+        } else { model.export_filename(threshold) };
+        self.busy = true;
+        self.export_status = Some("Calculating STL in a temporary worker…".into());
+        cx.spawn(async move |this, cx| {
+            let result = crate::web_worker::export_stl(model, threshold, cut, &filename).await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                this.export_status = Some(match result { Ok(status) => status, Err(e) => format!("Export failed: {e:#}") });
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+    #[cfg(not(target_family = "wasm"))]
     fn export(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -415,6 +443,7 @@ impl Viewer {
         let filename = self.model.export_filename(self.threshold_percent);
         self.save_mesh(mesh, filename, cx);
     }
+    #[cfg(not(target_family = "wasm"))]
     fn save_mesh(&mut self, mesh: Arc<Mesh>, filename: String, cx: &mut Context<Self>) {
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         {
@@ -438,16 +467,6 @@ impl Viewer {
                 });
             })
             .detach();
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            self.export_status = Some(
-                match crate::export::download(&mesh.stl_bytes(), &filename) {
-                    Ok(()) => format!("Downloading {filename} (millimeters, life size)"),
-                    Err(e) => format!("Export failed: {e:#}"),
-                },
-            );
-            cx.notify();
         }
         #[cfg(target_os = "android")]
         {

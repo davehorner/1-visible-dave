@@ -658,6 +658,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "brain-reconstruction-worker"
+version = "0.1.0"
+dependencies = [
+ "brain-viewer-core",
+ "bytemuck",
+ "js-sys",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "brain-viewer"
 version = "0.1.0"
 dependencies = [
@@ -665,6 +676,7 @@ dependencies = [
  "android_logger",
  "anyhow",
  "brain-viewer-core",
+ "bytemuck",
  "gpui-mobile",
  "gpui-pre",
  "gpui-pre-platform",

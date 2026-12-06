@@ -1,0 +1,16 @@
+[package]
+name = "brain-reconstruction-worker"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "reconstruction-worker"
+path = "src/main.rs"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+brain-viewer-core = { path = "../viewer-core" }
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+serde_json = "1"
+bytemuck = "1"
+

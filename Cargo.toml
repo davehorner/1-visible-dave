@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/viewer-core", "crates/viewer"]
+members = ["crates/viewer-core", "crates/viewer", "crates/reconstruction-worker"]
 default-members = ["crates/viewer"]
 exclude = ["vendor/gpui-mobile"]
 resolver = "3"

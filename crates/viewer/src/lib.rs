@@ -4,6 +4,8 @@ mod touch;
 mod ui;
 #[cfg(target_family = "wasm")]
 mod web_recovery;
+#[cfg(target_family = "wasm")]
+mod web_worker;
 use gpui::{App, AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 
 pub fn open_window(cx: &mut App) {
