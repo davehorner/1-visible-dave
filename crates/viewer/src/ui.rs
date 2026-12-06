@@ -614,9 +614,9 @@ impl Viewer {
         if self.busy {
             return;
         }
-        let Some(mesh) = self.mesh.clone() else {
+        if self.mesh.is_none() {
             return;
-        };
+        }
         self.busy = true;
         let i = self.active_view;
         let (width, height) = match self.webp_size {
@@ -626,19 +626,33 @@ impl Viewer {
         };
         let base = self.cameras[i];
         let elapsed = self.animation_started.map(|t| t.elapsed());
+        let mut renderer = self.renderer.take();
         self.export_status = Some("Rendering animated WebP: 0/120 frames...".into());
         cx.spawn(async move |this, cx| {
             let result = async {
-                let mut renderer = Renderer::new(&mesh).await?;
+                // A live frame may still own the renderer. Wait for it instead of
+                // allocating a second GPU device and another full copy of the mesh.
+                while renderer.is_none() {
+                    let pending = this.update(cx, |this, _| {
+                        (this.renderer.take(), this.rendering)
+                    })?;
+                    renderer = pending.0;
+                    anyhow::ensure!(renderer.is_some() || pending.1, "Scene renderer is unavailable");
+                    if renderer.is_none() {
+                        cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+                    }
+                }
+                let renderer = renderer.as_mut().unwrap();
                 let mut encoder = crate::animation::AnimatedWebp::new(width, height)?;
                 let mut first_png = Vec::new();
+                let mut rgba = Vec::new();
                 for frame in 0..crate::animation::WEBP_FRAMES {
                     let camera = crate::animation::tour(
                         base,
                         frame as f32 / crate::animation::WEBP_FRAMES as f32,
                         i,
                     );
-                    let rgba = renderer.render(camera, width, height).await?;
+                    renderer.render_into(camera, width, height, &mut rgba).await?;
                     if frame == 0 && cfg!(target_family = "wasm") {
                         use image::ImageEncoder;
                         image::codecs::png::PngEncoder::new(&mut first_png).write_image(
@@ -648,11 +662,11 @@ impl Viewer {
                             image::ExtendedColorType::Rgba8,
                         )?;
                     }
-                    encoder = cx
+                    (encoder, rgba) = cx
                         .background_executor()
                         .spawn(async move {
                             encoder.push(&rgba, 100)?;
-                            Ok::<_, anyhow::Error>(encoder)
+                            Ok::<_, anyhow::Error>((encoder, rgba))
                         })
                         .await?;
                     let _ = this.update(cx, |this, cx| {
@@ -667,7 +681,11 @@ impl Viewer {
             }
             .await;
             let _ = this.update(cx, |this, cx| {
+                if renderer.is_some() {
+                    this.renderer = renderer;
+                }
                 this.busy = false;
+                this.dirty = true;
                 for j in 0..3 {
                     this.animation_started[j] = web_time::Instant::now() - elapsed[j];
                 }
@@ -1052,8 +1070,16 @@ impl Viewer {
 }
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        for image in self.retired_images.drain(..) {
-            let _ = window.drop_image(image);
+        if !self.retired_images.is_empty() {
+            let retired = std::mem::take(&mut self.retired_images);
+            // Upload the replacement images before removing the previous ones.
+            // Otherwise the last tile frees its atlas texture, recreating that
+            // large texture on every animation frame in the browser.
+            window.on_next_frame(move |window, _| {
+                for image in retired {
+                    let _ = window.drop_image(image);
+                }
+            });
         }
         let width = f32::from(window.viewport_size().width);
         let height = f32::from(window.viewport_size().height);

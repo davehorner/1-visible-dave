@@ -692,6 +692,7 @@ dependencies = [
  "glam",
  "lin_alg",
  "mcubes",
+ "pollster",
  "wgpu 30.0.2",
 ]
 

@@ -41,6 +41,75 @@ struct Uniforms {
     pan: [f32; 4],
 }
 
+/// One offscreen framebuffer shared by every sequential view and animation frame.
+/// Keep WebGPU objects alive instead of waiting for browser GC on every frame.
+struct RenderTargets {
+    size: [u32; 2],
+    stride: u32,
+    color: wgpu::Texture,
+    depth: wgpu::Texture,
+    color_view: wgpu::TextureView,
+    depth_view: wgpu::TextureView,
+    readback: wgpu::Buffer,
+}
+impl RenderTargets {
+    fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let texture = |label, format, usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let color = texture(
+            "Reusable scene color",
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let depth = texture(
+            "Reusable scene depth",
+            wgpu::TextureFormat::Depth32Float,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let color_view = color.create_view(&Default::default());
+        let depth_view = depth.create_view(&Default::default());
+        let stride = (width * 4).div_ceil(256) * 256;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Reusable scene readback"),
+            size: (stride * height) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        Self {
+            size: [width, height],
+            stride,
+            color,
+            depth,
+            color_view,
+            depth_view,
+            readback,
+        }
+    }
+}
+impl Drop for RenderTargets {
+    fn drop(&mut self) {
+        // Explicitly release GPU storage on resize/renderer teardown, without waiting for JS GC.
+        self.readback.destroy();
+        self.color.destroy();
+        self.depth.destroy();
+    }
+}
+
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -52,6 +121,7 @@ pub struct Renderer {
     count: u32,
     half_width: f32,
     bounds: [Vec3; 2],
+    targets: Option<RenderTargets>,
     pub adapter_name: String,
 }
 impl Renderer {
@@ -157,6 +227,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::INDEX,
         });
         Ok(Self {
+            targets: None,
             device,
             queue,
             pipeline,
@@ -183,6 +254,19 @@ impl Renderer {
     /// GPU rasterization with a portable RGBA transfer into GPUI's image element.
     /// Render on demand; no CPU triangle rasterizer or platform-specific 3D code.
     pub async fn render(&mut self, camera: Camera, width: u32, height: u32) -> Result<Vec<u8>> {
+        let mut rgba = Vec::new();
+        self.render_into(camera, width, height, &mut rgba).await?;
+        Ok(rgba)
+    }
+
+    /// Reuse a caller-owned CPU transfer buffer too (for sequential WebP encoding).
+    pub async fn render_into(
+        &mut self,
+        camera: Camera,
+        width: u32,
+        height: u32,
+        rgba: &mut Vec<u8>,
+    ) -> Result<()> {
         let width = width.clamp(64, 1600);
         let height = height.clamp(64, 1600);
         let camera = if camera.auto_fit {
@@ -220,41 +304,24 @@ impl Renderer {
             height,
             depth_or_array_layers: 1,
         };
-        let texture = |format, usage| {
-            self.device.create_texture(&wgpu::TextureDescriptor {
-                label: None,
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage,
-                view_formats: &[],
-            })
-        };
-        let color = texture(
-            wgpu::TextureFormat::Rgba8UnormSrgb,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        );
-        let depth = texture(
-            wgpu::TextureFormat::Depth32Float,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
-        );
-        let color_view = color.create_view(&Default::default());
-        let depth_view = depth.create_view(&Default::default());
-        let stride = (width * 4).div_ceil(256) * 256;
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: (stride * height) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        if self
+            .targets
+            .as_ref()
+            .is_none_or(|t| t.size != [width, height])
+        {
+            // Release the old storage before allocating a different-sized framebuffer.
+            self.targets = None;
+            self.targets = Some(RenderTargets::new(&self.device, width, height));
+        }
+        let targets = self.targets.as_ref().unwrap();
+        let buffer = &targets.readback;
+        let stride = targets.stride;
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &color_view,
+                    view: &targets.color_view,
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
@@ -268,7 +335,7 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &depth_view,
+                    view: &targets.depth_view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.),
                         store: wgpu::StoreOp::Discard,
@@ -286,9 +353,9 @@ impl Renderer {
             pass.draw_indexed(0..self.count, 0, 0..1);
         }
         encoder.copy_texture_to_buffer(
-            color.as_image_copy(),
+            targets.color.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
+                buffer,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(stride),
@@ -316,13 +383,22 @@ impl Renderer {
             .slice(..)
             .get_mapped_range()
             .context("GPU mapped range is unavailable")?;
-        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        rgba.clear();
+        rgba.reserve((width * height * 4) as usize);
         for row in mapped.chunks_exact(stride as usize) {
             rgba.extend_from_slice(&row[..width as usize * 4]);
         }
         drop(mapped);
         buffer.unmap();
-        Ok(rgba)
+        Ok(())
+    }
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        self.vertices.destroy();
+        self.indices.destroy();
+        self.uniforms.destroy();
     }
 }
 
@@ -360,6 +436,72 @@ fn fit_to_bounds(mut camera: Camera, aspect: f32, bounds: [Vec3; 2]) -> Camera {
 #[cfg(test)]
 mod framing_tests {
     use super::*;
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    #[ignore = "requires a GPU adapter; run explicitly for renderer changes"]
+    fn animation_reuses_gpu_targets_and_readback_across_frames_and_resizes() {
+        pollster::block_on(async {
+            let mesh = Mesh {
+                vertices: [[-0.5, -0.5, 0.], [0.5, -0.5, 0.], [0., 0.5, 0.]]
+                    .map(|position| Vertex {
+                        position,
+                        normal: [0., 0., 1.],
+                        color: [1., 1., 1.],
+                        layer: 0.,
+                    })
+                    .to_vec(),
+                indices: vec![0, 1, 2],
+                dimensions_mm: [100., 100., 100.],
+                center_mm: [0.; 3],
+            };
+            let mut renderer = Renderer::new(&mesh).await.unwrap();
+            let mut rgba = Vec::new();
+            let camera = Camera::default();
+            renderer
+                .render_into(camera, 320, 240, &mut rgba)
+                .await
+                .unwrap();
+            let first = rgba.clone();
+            assert!(first.chunks_exact(4).any(|p| p[0] > 100));
+            let ptr = rgba.as_ptr();
+            let targets = renderer.targets.as_ref().unwrap();
+            let original = (
+                targets.color.clone(),
+                targets.depth.clone(),
+                targets.readback.clone(),
+            );
+            for _ in 0..120 {
+                renderer
+                    .render_into(camera, 320, 240, &mut rgba)
+                    .await
+                    .unwrap();
+                let targets = renderer.targets.as_ref().unwrap();
+                assert_eq!(targets.color, original.0);
+                assert_eq!(targets.depth, original.1);
+                assert_eq!(targets.readback, original.2);
+                assert_eq!(rgba.as_ptr(), ptr);
+                assert_eq!(rgba, first);
+            }
+            // Unaligned row width exercises padded readback after replacing the targets.
+            renderer
+                .render_into(camera, 321, 257, &mut rgba)
+                .await
+                .unwrap();
+            assert_eq!(rgba.len(), 321 * 257 * 4);
+            let resized = renderer.targets.as_ref().unwrap().readback.clone();
+            assert_ne!(resized, original.2);
+            renderer
+                .render_into(camera, 321, 257, &mut rgba)
+                .await
+                .unwrap();
+            assert_eq!(renderer.targets.as_ref().unwrap().readback, resized);
+            renderer
+                .render_into(camera, 320, 240, &mut rgba)
+                .await
+                .unwrap();
+            assert_eq!(rgba, first);
+        });
+    }
     #[test]
     fn automatic_framing_keeps_every_corner_inside_portrait_and_landscape() {
         let bounds = [Vec3::new(-0.93, -1.22, -1.24), Vec3::new(0.93, 1.22, 1.24)];
