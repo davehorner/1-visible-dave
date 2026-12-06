@@ -14,22 +14,33 @@ The default view combines **skin, the MRI-segmented skull, and the detailed brai
 
 In **All layers (cutaway)**, **Download scene STL (mm)** exports skin, skull and brain together at the current cutaway setting, with closed cut surfaces. **Download detailed brain STL (mm)** remains available separately; from the coarse-mask view it switches to the detailed brain surface. The skin and skull views each offer their own full-surface STL download. It preserves every triangle without decimation, uses life-size millimeter coordinates, and names the file `brain-intensity-derived-threshold-28-life-size-mm.stl` (with the current threshold). The coarse mask is an extraction boundary, not the recommended print surface. Detail remains limited by the original 1 x 1 x 1.5 mm MRI sampling. A GitHub repository button opens the source from the viewer.
 
-## Browser music with e_midi
+## Music with e_midi
 
 Open **Show controls**, choose a song, and tap **Play**. **Pause**, **Mute / Unmute**,
 and **Vol − / Vol +** control playback independently of the camera animation.
-Audio is off initially and pauses when the browser tab is hidden.
+Audio is off initially. The browser pauses audio when its tab is hidden.
+Native Android continues music in the background with a media notification and
+a Pause action. Its process-wide player and single-mesh cache preserve playback
+and the loaded surface when the viewer activity is recreated.
 
-The WASM viewer uses the published [e_midi 0.1.14 Rust crate](https://crates.io/crates/e_midi/0.1.14),
-pinned to version `=0.1.14`, with default features disabled and its `web` feature
-enabled. The embedded catalog contains three Joplin pieces and twelve short
+All viewers use the published [e_midi 0.1.15 Rust crate](https://crates.io/crates/e_midi/0.1.15),
+pinned to version `=0.1.15`, with default features disabled. WASM enables `web`,
+desktop enables `audio-ipc`, and Android enables `audio`. The embedded catalog
+contains three Joplin pieces and twelve short
 effects. MIDI parsing, timeline construction, transport and Web Audio synthesis
 live in e_midi. Its native CLI/library remains enabled by default.
 
 The browser player uses at most 32 oscillator voices, decodes only the selected
 song, and downloads no SoundFont or samples. Its simple synthesized timbres differ
-from General MIDI instruments. These audio controls currently appear in the WASM
-viewer; the desktop and native Android viewers do not yet expose them.
+from General MIDI instruments. Desktop and Android use the library's bounded PCM
+synthesizer through CPAL, including AAudio on Android, with the same controls.
+
+Desktop connects to the existing e_midi_shared 0.1.6 / iceoryx2 0.7 JSON event bus
+(`e_midi_events`) for play, pause/resume, stop, next/previous, state, song-list and
+JSON note events. The typed `MidiNoteEvent` protocol has a different payload type
+and must not share that service with JSON clients. Android IPC is not enabled:
+iceoryx2 0.7 lacks an Android platform backend. Latest-version/Zenoh network music
+playback is being explored and is not implemented in this viewer yet.
 
 ## Separate layer views
 

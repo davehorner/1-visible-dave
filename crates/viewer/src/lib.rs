@@ -1,4 +1,7 @@
 pub mod animation;
+mod music;
+#[cfg(not(target_family = "wasm"))]
+mod native_mesh;
 mod export;
 mod touch;
 mod ui;

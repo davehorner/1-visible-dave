@@ -34,9 +34,7 @@ pub struct Viewer {
     export_after_load: bool,
     show_controls: bool,
     controls_visible: bool,
-    #[cfg(target_family = "wasm")]
-    music: e_midi::browser::Player,
-    #[cfg(target_family = "wasm")]
+    music: crate::music::Player,
     music_menu: bool,
     header_bottom: f32,
     #[cfg(target_family = "wasm")]
@@ -56,7 +54,7 @@ impl Viewer {
                 .unwrap_or_default(),
         );
         #[cfg(not(target_family = "wasm"))]
-        let initial_model = Model::All;
+        let initial_model = crate::native_mesh::selection().0;
         let base = Camera {
             zoom: if matches!(initial_model, Model::All | Model::Skin | Model::Skull) {
                 1.55
@@ -105,14 +103,15 @@ impl Viewer {
             details: "Loading the MRI tissue export…".into(),
             last_pointer: None,
             mesh: None,
-            threshold_percent: 28.,
+            threshold_percent: {
+                #[cfg(target_family = "wasm")] {28.}
+                #[cfg(not(target_family = "wasm"))] {crate::native_mesh::selection().1}
+            },
             export_status: None,
             export_after_load: false,
             show_controls: false,
             controls_visible: false,
-            #[cfg(target_family = "wasm")]
-            music: e_midi::browser::Player::default(),
-            #[cfg(target_family = "wasm")]
+            music: crate::music::player(),
             music_menu: false,
             header_bottom: 200.,
             #[cfg(target_family = "wasm")]
@@ -142,7 +141,6 @@ impl Viewer {
                     .await;
                 if this
                     .update(cx, |this, cx| {
-                        #[cfg(target_family = "wasm")]
                         if this.music.poll() { cx.notify(); }
                         if !this.busy && this.renderer.is_some() && !this.rendering {
                             for i in 0..this.view_count {
@@ -224,13 +222,13 @@ impl Viewer {
         };
         let threshold = self.threshold_percent;
         #[cfg(not(target_family = "wasm"))]
-        let reconstruction = cx.background_spawn(async move { model.reconstruct(threshold) });
+        let reconstruction = cx.background_spawn(async move { crate::native_mesh::reconstruct(model,threshold) });
         cx.spawn(async move |this, cx| {
             let result = async {
                 #[cfg(target_family = "wasm")]
                 let mesh = Arc::new(crate::web_worker::reconstruct(model, threshold).await?);
                 #[cfg(not(target_family = "wasm"))]
-                let mesh = Arc::new(reconstruction.await?);
+                let mesh = reconstruction.await?;
                 let info = format!(
                     "{} triangles · {:0.1} × {:0.1} × {:0.1} mm · {}",
                     mesh.indices.len() / 3,
@@ -867,11 +865,9 @@ impl Viewer {
                     cx.notify();
                 })),
             );
-        #[cfg(target_family = "wasm")]
         let bar = bar.when(self.controls_visible, |bar| bar.child(self.music_controls(cx)));
         bar
     }
-    #[cfg(target_family = "wasm")]
     fn music_controls(&self, cx: &mut Context<Self>) -> Div {
         let songs = e_midi::portable::embedded_songs();
         div().w_full().flex().flex_col().gap_1().text_xs()
