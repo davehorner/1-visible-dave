@@ -1409,7 +1409,8 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 [[package]]
 name = "e_midi"
 version = "0.1.14"
-source = "git+https://github.com/davehorner/e_midi.git?rev=4857d140402ea6924b64c75d66964c63962bb719#4857d140402ea6924b64c75d66964c63962bb719"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6cace1361da5a33d0f80440c55774f6d6e1cc2a370b114db8c8449bf447c21a"
 dependencies = [
  "anyhow",
  "js-sys",

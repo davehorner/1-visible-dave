@@ -20,8 +20,8 @@ Open **Show controls**, choose a song, and tap **Play**. **Pause**, **Mute / Unm
 and **Vol − / Vol +** control playback independently of the camera animation.
 Audio is off initially and pauses when the browser tab is hidden.
 
-The WASM viewer uses [e_midi's Rust library](https://github.com/davehorner/e_midi/tree/codex/wasm-library-player),
-pinned to commit `4857d14`, with default features disabled and its `web` feature
+The WASM viewer uses the published [e_midi 0.1.14 Rust crate](https://crates.io/crates/e_midi/0.1.14),
+pinned to version `=0.1.14`, with default features disabled and its `web` feature
 enabled. The embedded catalog contains three Joplin pieces and twelve short
 effects. MIDI parsing, timeline construction, transport and Web Audio synthesis
 live in e_midi. Its native CLI/library remains enabled by default.
