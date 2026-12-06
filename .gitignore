@@ -10,6 +10,10 @@
 !/inspection/brain-check-final.png
 !/inspection/layer-check.png
 !/inspection/rust-dicom-preview.png
+!/inspection/wasm-all-layers.jpg
+!/inspection/wasm-brain.jpg
+!/inspection/wasm-skull.jpg
+!/inspection/wasm-skin.jpg
 /exports/
 /__pycache__/
 /android/build/

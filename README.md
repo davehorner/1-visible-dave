@@ -2,13 +2,13 @@
 
 A GPUI viewer that embeds the 124 MRI DICOM files and calculates the brain surface on the receiving machine. It reads the images with **dicom-rs** (`dicom-object` 0.9.1), computes an approximate brain mask, and runs marching cubes in Rust. No precomputed STL or brain mask is bundled or required at runtime.
 
-| MRI slice | Brain extraction checks |
+| Integrated skin, skull and brain | Detailed intensity-derived brain |
 | --- | --- |
-| [![Sagittal MRI slice](inspection/grid.png)](inspection/grid.png) | [![Brain extraction contours and masked slices](inspection/brain-check-final.png)](inspection/brain-check-final.png) |
-| **Layer boundaries** | **Intensity-derived 3D surface** |
-| [![Skin, illustrative skull envelope, and brain boundaries](inspection/layer-check.png)](inspection/layer-check.png) | [![Detailed intensity-derived brain surface](inspection/rust-dicom-preview.png)](inspection/rust-dicom-preview.png) |
+| [![Current WASM integrated cutaway with independent camera views](inspection/wasm-all-layers.jpg)](inspection/wasm-all-layers.jpg) | [![Current WASM detailed brain surface with visible folds](inspection/wasm-brain.jpg)](inspection/wasm-brain.jpg) |
+| **Skull — Rust MRI segmentation** | **Skin / outer head** |
+| [![Current WASM MRI-segmented skull surface](inspection/wasm-skull.jpg)](inspection/wasm-skull.jpg) | [![Current WASM skin surface](inspection/wasm-skin.jpg)](inspection/wasm-skin.jpg) |
 
-Existing inspection outputs; click an image for full size. The layer-boundary thumbnail shows the earlier illustrative envelope; the current Skull view uses Rust MRI segmentation. The 3D intensity-derived surface is the detailed STL choice.
+Screenshots from the current published WASM viewer (December 6, 2026), showing independent animated views with controls hidden. Click an image for full size. The brain is the detailed intensity-derived STL choice; skull segmentation is unvalidated. Source MRI slices and extraction checks remain in [the inspection folder](inspection/).
 
 The default view combines **skin, the MRI-segmented skull, and the detailed brain surface** in a registered cutaway. The skin is brown, the skull is gold, and the brain is white. **Coarse extraction mask** shows the locally computed extraction boundary. The masking pipeline uses intensity thresholds, physical-distance morphology, connected components, Gaussian filtering and hole filling. This is an approximate atlas-free method; it does not run ITKSkullStrip. The earlier Python/ITK outputs remain in `exports/` as references.
 
