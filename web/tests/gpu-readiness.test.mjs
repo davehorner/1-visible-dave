@@ -6,7 +6,7 @@ import {readFile} from 'node:fs/promises';
 // devices. Shorten timers rather than waiting for Android backoff in unit tests.
 const source = await readFile(new URL('../../crates/viewer/src/web_recovery.rs', import.meta.url), 'utf8');
 const javascript = source.split('inline_js = r#"')[1].split('"#)]')[0];
-const {waitForGpuReady} = await import('data:text/javascript;base64,' + Buffer.from(javascript).toString('base64'));
+const {waitForGpuReady, viewerStarted} = await import('data:text/javascript;base64,' + Buffer.from(javascript).toString('base64'));
 
 test('graphics readiness waits for usable work and stops after bounded failures', async () => {
     const saved = new Map(['navigator', 'document', 'GPUBufferUsage', 'setTimeout', 'console'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
@@ -36,6 +36,7 @@ test('graphics readiness waits for usable work and stops after bounded failures'
     try {
         setAdapter(async () => { attempts++; return attempts < 3 ? null : adapter(); });
         assert.equal(await waitForGpuReady(), true);
+        viewerStarted();
         assert.equal(attempts, 3);
         assert.equal(destroyed, 1);
         assert.equal(notice, undefined);

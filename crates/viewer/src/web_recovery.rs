@@ -11,6 +11,11 @@ const resumeKey = 'visible-dave-gpu-resume-v1';
 const retryKey = 'visible-dave-gpu-retries-v1';
 let recovering = false;
 let testing = false;
+let startupTimer;
+export function viewerStarted() {
+    clearTimeout(startupTimer);
+    document.getElementById('visible-dave-loading')?.remove();
+}
 function graphicsNotice(message) {
     let notice = document.getElementById('visible-dave-graphics-startup');
     if (!notice) {
@@ -60,6 +65,7 @@ export async function waitForGpuReady() {
             await bounded(device.queue.onSubmittedWorkDone(), 3000);
             document.getElementById('visible-dave-graphics-startup')?.remove();
             console.info('Visible Dave graphics readiness passed', attempt + 1);
+            startupTimer = setTimeout(() => recover({reason: 'startup-timeout', message: 'Graphics startup did not produce a viewer frame'}), 30000);
             return true;
         } catch (error) {
             console.warn('Visible Dave waiting for browser graphics', attempt + 1, String(error));
@@ -81,6 +87,7 @@ export function loadGpuState() {
 }
 function recover(info) {
     if (recovering) return;
+    clearTimeout(startupTimer);
     recovering = true;
     console.warn('Visible Dave GPU recovery:', info.reason, info.message);
     let retries = [];
@@ -162,6 +169,8 @@ extern "C" {
     fn load_state() -> String;
     #[wasm_bindgen(js_name = waitForGpuReady)]
     fn wait_for_gpu_ready() -> js_sys::Promise;
+    #[wasm_bindgen(js_name = viewerStarted)]
+    pub fn viewer_started();
 }
 
 pub async fn ready() -> bool {

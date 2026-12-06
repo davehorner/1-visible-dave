@@ -1106,6 +1106,8 @@ impl Viewer {
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(target_family = "wasm")]
+        crate::web_recovery::viewer_started();
+        #[cfg(target_family = "wasm")]
         if self.last_snapshot.elapsed().as_secs_f32() >= 1. {
             crate::web_recovery::save(&(self.model, self.cameras, self.animation_enabled,
                 self.active_view, self.controls_visible, self.threshold_percent, self.webp_size));
