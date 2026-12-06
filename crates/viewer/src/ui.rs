@@ -11,6 +11,9 @@ pub struct Viewer {
     panel_extent: f32,
     render_size: [u32; 2],
     animate: [bool; 3],
+    animation_enabled: [bool; 3],
+    last_interaction: [Option<web_time::Instant>; 3],
+    resuming: [bool; 3],
     animation_bases: [Camera; 3],
     animation_started: [web_time::Instant; 3],
     rendering: bool,
@@ -78,6 +81,9 @@ impl Viewer {
             panel_extent: 120.,
             render_size: [1000, 720],
             animate: [true; 3],
+            animation_enabled: [true; 3],
+            last_interaction: [None; 3],
+            resuming: [false; 3],
             animation_bases: cameras,
             animation_started: [web_time::Instant::now(); 3],
             rendering: false,
@@ -114,11 +120,30 @@ impl Viewer {
                     .update(cx, |this, cx| {
                         if !this.busy && this.renderer.is_some() && !this.rendering {
                             for i in 0..this.view_count {
+                                if !this.animate[i] && this.animation_enabled[i]
+                                    && this.last_interaction[i].is_some_and(|t| t.elapsed().as_secs_f32() >= 8.)
+                                    && !(this.active_view == i && this.last_pointer.is_some())
+                                    && !this.touches[i].is_active()
+                                {
+                                    this.animation_bases[i] = this.cameras[i];
+                                    this.animation_started[i] = web_time::Instant::now();
+                                    this.animate[i] = true;
+                                    this.resuming[i] = true;
+                                    this.last_interaction[i] = None;
+                                }
                                 if this.animate[i] {
-                                    let phase = this.animation_started[i].elapsed().as_secs_f32()
+                                    let elapsed = this.animation_started[i].elapsed().as_secs_f32();
+                                    let phase = elapsed
                                         / (crate::animation::TOUR_SECONDS * (1. + i as f32 * 0.17));
-                                    this.cameras[i] =
-                                        crate::animation::tour(this.animation_bases[i], phase, i);
+                                    let mut camera = crate::animation::tour(this.animation_bases[i], phase, i);
+                                    if this.resuming[i] && elapsed < 2. {
+                                        camera = this.renderer.as_ref().unwrap().fit_camera(camera,
+                                            this.render_size[0] as f32 / this.render_size[1] as f32);
+                                        camera = crate::animation::resume_camera(this.animation_bases[i], camera, elapsed);
+                                    } else {
+                                        this.resuming[i] = false;
+                                    }
+                                    this.cameras[i] = camera;
                                     this.dirty = true;
                                 }
                             }
@@ -280,12 +305,16 @@ impl Viewer {
     }
     fn manual_change(&mut self, cx: &mut Context<Self>) {
         self.animate[self.active_view] = false;
+        self.last_interaction[self.active_view] = Some(web_time::Instant::now());
         self.cameras[self.active_view].auto_fit = false;
         self.change(cx);
     }
     fn toggle_animation(&mut self, cx: &mut Context<Self>) {
         let i = self.active_view;
-        self.animate[i] = !self.animate[i];
+        self.animation_enabled[i] = !self.animation_enabled[i];
+        self.animate[i] = self.animation_enabled[i];
+        self.last_interaction[i] = None;
+        self.resuming[i] = self.animate[i];
         self.animation_bases[i] = self.cameras[i];
         self.animation_started[i] = web_time::Instant::now();
         cx.notify();
@@ -299,6 +328,7 @@ impl Viewer {
         }
         self.active_view = i;
         self.animate[i] = false;
+        self.last_interaction[i] = Some(web_time::Instant::now());
         self.cameras[i].auto_fit = false;
         if let Some(motion) = self.touches[i].apply(event) {
             match motion {
@@ -487,6 +517,7 @@ impl Viewer {
                         cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                             this.active_view = i;
                             this.animate[i] = false;
+                            this.last_interaction[i] = Some(web_time::Instant::now());
                             this.last_pointer = Some(e.position);
                             this.pan_drag = e.modifiers.shift;
                             cx.notify();
@@ -497,6 +528,7 @@ impl Viewer {
                         cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                             this.active_view = i;
                             this.animate[i] = false;
+                            this.last_interaction[i] = Some(web_time::Instant::now());
                             this.last_pointer = Some(e.position);
                             this.pan_drag = true;
                             cx.notify();
@@ -504,11 +536,17 @@ impl Viewer {
                     )
                     .on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, _| this.last_pointer = None),
+                        cx.listener(move |this, _, _, _| {
+                            this.last_pointer = None;
+                            this.last_interaction[i] = Some(web_time::Instant::now());
+                        }),
                     )
                     .on_mouse_up(
                         MouseButton::Right,
-                        cx.listener(|this, _, _, _| this.last_pointer = None),
+                        cx.listener(move |this, _, _, _| {
+                            this.last_pointer = None;
+                            this.last_interaction[i] = Some(web_time::Instant::now());
+                        }),
                     )
                     .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
                         if e.dragging() {
@@ -1308,12 +1346,12 @@ impl Render for Viewer {
                 .child(
                     self.button(
                         "animate",
-                        if self.animate[self.active_view] {
+                        if self.animation_enabled[self.active_view] {
                             "Animate: on"
                         } else {
                             "Animate: off"
                         },
-                        self.animate[self.active_view],
+                        self.animation_enabled[self.active_view],
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_animation(cx))),
                 )

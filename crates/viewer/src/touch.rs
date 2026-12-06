@@ -56,6 +56,9 @@ pub enum Motion {
     Transform { ratio: f32, pan: [f32; 2] },
 }
 impl Tracker {
+    pub fn is_active(&self) -> bool {
+        !self.points.is_empty()
+    }
     pub fn apply(&mut self, c: Contact) -> Option<Motion> {
         if c.phase == 0 {
             self.points.insert(c.id, c.position);

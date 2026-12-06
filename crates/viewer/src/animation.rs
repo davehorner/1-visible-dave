@@ -6,6 +6,18 @@ pub const WEBP_FRAMES: u32 = 120;
 pub const WEBP_WIDTH: u32 = 640;
 pub const WEBP_HEIGHT: u32 = 480;
 
+/// Ease from a manually framed camera into the fitted tour without a framing jump.
+pub fn resume_camera(base: Camera, mut target: Camera, seconds: f32) -> Camera {
+    let t = (seconds / 2.).clamp(0., 1.);
+    let t = t * t * (3. - 2. * t);
+    target.zoom = base.zoom + (target.zoom - base.zoom) * t;
+    for axis in 0..2 {
+        target.pan[axis] = base.pan[axis] + (target.pan[axis] - base.pan[axis]) * t;
+    }
+    target.auto_fit = false;
+    target
+}
+
 /// A periodic camera path; all position derivatives match at the loop boundary.
 pub fn tour(base: Camera, phase: f32, view: usize) -> Camera {
     let t = phase.rem_euclid(1.) * std::f32::consts::TAU;
@@ -115,6 +127,19 @@ mod tests {
     use super::*;
     use image::AnimationDecoder;
     use std::io::Cursor;
+    #[test]
+    fn resumed_tour_starts_at_manual_framing_and_eases_to_fit() {
+        let base = Camera { zoom: 0.35, pan: [0.8, -0.4], ..Camera::default() };
+        let target = Camera { zoom: 1.4, pan: [0., 0.], ..base };
+        let start = resume_camera(base, target, 0.);
+        assert_eq!(start.zoom, base.zoom);
+        assert_eq!(start.pan, base.pan);
+        let middle = resume_camera(base, target, 1.);
+        assert!((middle.zoom - 0.875).abs() < 1e-6);
+        let end = resume_camera(base, target, 2.);
+        assert_eq!(end.zoom, target.zoom);
+        assert_eq!(end.pan, target.pan);
+    }
     #[test]
     fn animated_webp_decodes_every_frame_and_duration() {
         let mut encoder = AnimatedWebp::new(8, 6).unwrap();
