@@ -1,0 +1,19 @@
+[workspace]
+members = ["crates/viewer-core", "crates/viewer"]
+default-members = ["crates/viewer"]
+exclude = ["vendor/gpui-mobile"]
+resolver = "3"
+
+[profile.dev]
+debug = 1
+
+[profile.dev.package.brain-viewer-core]
+opt-level = 3
+
+[profile.dev.package.mcubes]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 8

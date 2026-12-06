@@ -1,0 +1,68 @@
+name: Deploy Rust viewer to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "data/**"
+      - "assets/Inter*"
+      - "web/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "Trunk.toml"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Trunk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: trunk@0.21.14
+      - name: Build the on-device DICOM viewer
+        env:
+          NO_COLOR: "true"
+        run: >-
+          trunk build --release --locked
+          --public-url "/${{ github.event.repository.name }}/"
+      - name: Disable Jekyll processing
+        run: touch dist/web/.nojekyll
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4

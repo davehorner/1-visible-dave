@@ -1,0 +1,15 @@
+/target/
+/dist/
+/android/app/src/main/jniLibs/
+/android/.gradle/
+/android/app/build/
+/android/local.properties
+/inspection/python-libs/
+/inspection/
+/exports/
+/__pycache__/
+/android/build/
+/assets/*.stl.gz
+/assets/models.json
+/vendor/forma/
+/vendor/ITKSkullStrip/

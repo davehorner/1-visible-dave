@@ -1,0 +1,257 @@
+use anyhow::{Context, Result, bail, ensure};
+use bytemuck::{Pod, Zeroable};
+use glam::Vec3;
+use std::{collections::HashMap, io::Read};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Model {
+    Tissue,
+    BrainMask,
+}
+impl Model {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Tissue => "MRI tissue surface",
+            Self::BrainMask => "Local brain mask",
+        }
+    }
+    pub fn load(self) -> Result<Mesh> {
+        self.reconstruct(28.)
+    }
+    pub fn reconstruct(self, threshold_percent: f32) -> Result<Mesh> {
+        crate::reconstruction::reconstruct(self, threshold_percent)
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct Vertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+}
+
+pub struct Mesh {
+    pub vertices: Vec<Vertex>,
+    pub indices: Vec<u32>,
+    pub dimensions_mm: [f32; 3],
+}
+
+impl Mesh {
+    /// Construct from physical patient coordinates; discard disconnected islands.
+    pub fn from_geometry(points: Vec<[f32; 3]>, faces: Vec<u32>) -> Result<Self> {
+        let mut vertices = Vec::<Vertex>::new();
+        let mut lookup = HashMap::new();
+        let mut remap = Vec::with_capacity(points.len());
+        for p in points {
+            let key = p.map(|v| (v * 10000.).round() as i32);
+            let i = *lookup.entry(key).or_insert_with(|| {
+                let i = vertices.len() as u32;
+                vertices.push(Vertex {
+                    position: p,
+                    normal: [0.; 3],
+                });
+                i
+            });
+            remap.push(i);
+        }
+        let mut indices = Vec::with_capacity(faces.len());
+        for f in faces.chunks_exact(3) {
+            let t = [
+                remap[f[0] as usize],
+                remap[f[1] as usize],
+                remap[f[2] as usize],
+            ];
+            let [a, b, c] = t.map(|i| Vec3::from_array(vertices[i as usize].position));
+            if (b - a).cross(c - a).length_squared() > 1e-14 {
+                indices.extend_from_slice(&t);
+            }
+        }
+        ensure!(!indices.is_empty(), "No tissue surface at this threshold");
+        let mut parent: Vec<usize> = (0..vertices.len()).collect();
+        let mut counts = vec![1usize; vertices.len()];
+        fn find(parent: &mut [usize], mut a: usize) -> usize {
+            while parent[a] != a {
+                parent[a] = parent[parent[a]];
+                a = parent[a];
+            }
+            a
+        }
+        for face in indices.chunks_exact(3) {
+            for b in [face[1], face[2]] {
+                let mut a = find(&mut parent, face[0] as usize);
+                let mut b = find(&mut parent, b as usize);
+                if a != b {
+                    if counts[a] < counts[b] {
+                        std::mem::swap(&mut a, &mut b);
+                    }
+                    parent[b] = a;
+                    counts[a] += counts[b];
+                }
+            }
+        }
+        let root = (0..vertices.len()).max_by_key(|&i| counts[i]).unwrap();
+        let mut kept = Vec::new();
+        let mut mapping = vec![u32::MAX; vertices.len()];
+        let mut output = Vec::new();
+        for face in indices.chunks_exact(3) {
+            if find(&mut parent, face[0] as usize) != root {
+                continue;
+            }
+            for &i in face {
+                let k = &mut mapping[i as usize];
+                if *k == u32::MAX {
+                    *k = kept.len() as u32;
+                    kept.push(vertices[i as usize]);
+                }
+                output.push(*k);
+            }
+        }
+        let mut low = Vec3::splat(f32::INFINITY);
+        let mut high = Vec3::splat(f32::NEG_INFINITY);
+        for face in output.chunks_exact(3) {
+            let [a, b, c] =
+                [face[0], face[1], face[2]].map(|i| Vec3::from_array(kept[i as usize].position));
+            let n = (b - a).cross(c - a);
+            for &i in face {
+                let v = &mut kept[i as usize];
+                v.normal = (Vec3::from_array(v.normal) + n).to_array();
+            }
+        }
+        for v in &kept {
+            let p = Vec3::from_array(v.position);
+            low = low.min(p);
+            high = high.max(p);
+        }
+        let center = (low + high) * 0.5;
+        for v in &mut kept {
+            let p = (Vec3::from_array(v.position) - center) / 100.;
+            let n = Vec3::from_array(v.normal).normalize_or_zero();
+            v.position = [p.x, p.z, -p.y];
+            v.normal = [n.x, n.z, -n.y];
+        }
+        Ok(Self {
+            vertices: kept,
+            indices: output,
+            dimensions_mm: (high - low).to_array(),
+        })
+    }
+
+    /// Serialize the currently calculated mesh as life-size binary STL in mm.
+    pub fn stl_bytes(&self) -> Vec<u8> {
+        let mut out = vec![0u8; 84];
+        let label = b"Locally reconstructed DICOM brain surface; units: millimeters";
+        out[..label.len()].copy_from_slice(label);
+        out[80..84].copy_from_slice(&((self.indices.len() / 3) as u32).to_le_bytes());
+        for face in self.indices.chunks_exact(3) {
+            let p: [Vec3; 3] = [face[0], face[1], face[2]].map(|i| {
+                let v = self.vertices[i as usize].position;
+                Vec3::new(
+                    v[0] * 100.,
+                    -v[2] * 100.,
+                    v[1] * 100. + self.dimensions_mm[2] / 2.,
+                )
+            });
+            let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+            for v in [n, p[0], p[1], p[2]] {
+                for c in v.to_array() {
+                    out.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            out.extend_from_slice(&0u16.to_le_bytes());
+        }
+        out
+    }
+    pub fn from_gzip(bytes: &[u8]) -> Result<Self> {
+        let mut data = Vec::new();
+        flate2::read::GzDecoder::new(bytes)
+            .take(512 * 1024 * 1024 + 1)
+            .read_to_end(&mut data)
+            .context("Cannot decompress model")?;
+        Self::from_stl(&data)
+    }
+
+    /// Strict binary STL parser. Vertex positions and face winding are preserved.
+    pub fn from_stl(bytes: &[u8]) -> Result<Self> {
+        ensure!(bytes.len() >= 84, "STL header is truncated");
+        let count = u32::from_le_bytes(bytes[80..84].try_into()?) as usize;
+        ensure!(
+            (1..=5_000_000).contains(&count),
+            "Unsupported STL triangle count"
+        );
+        ensure!(
+            84usize.checked_add(count.checked_mul(50).context("STL size overflow")?)
+                == Some(bytes.len()),
+            "STL length does not match triangle count"
+        );
+        let mut vertices = Vec::<Vertex>::new();
+        let mut indices = Vec::with_capacity(count * 3);
+        let mut lookup = HashMap::<[u32; 3], u32>::new();
+        let mut low = Vec3::splat(f32::INFINITY);
+        let mut high = Vec3::splat(f32::NEG_INFINITY);
+        for triangle in bytes[84..].chunks_exact(50) {
+            let mut face = [0; 3];
+            for (corner, index) in face.iter_mut().enumerate() {
+                let offset = 12 + corner * 12;
+                let mut p = [0.; 3];
+                for (axis, value) in p.iter_mut().enumerate() {
+                    *value = f32::from_le_bytes(
+                        triangle[offset + axis * 4..offset + axis * 4 + 4].try_into()?,
+                    );
+                    ensure!(
+                        value.is_finite() && value.abs() <= 1e7,
+                        "Invalid STL vertex"
+                    );
+                    if *value == 0. {
+                        *value = 0.;
+                    }
+                }
+                low = low.min(Vec3::from_array(p));
+                high = high.max(Vec3::from_array(p));
+                let key = p.map(f32::to_bits);
+                *index = *lookup.entry(key).or_insert_with(|| {
+                    let index = vertices.len() as u32;
+                    vertices.push(Vertex {
+                        position: p,
+                        normal: [0.; 3],
+                    });
+                    index
+                });
+            }
+            let [a, b, c] = face.map(|i| Vec3::from_array(vertices[i as usize].position));
+            let normal = (b - a).cross(c - a);
+            if normal.length_squared() <= 1e-16 {
+                bail!("STL contains a degenerate triangle");
+            }
+            for i in face {
+                let v = &mut vertices[i as usize];
+                v.normal = (Vec3::from_array(v.normal) + normal).to_array();
+            }
+            indices.extend_from_slice(&face);
+        }
+        let center = (low + high) * 0.5;
+        for vertex in &mut vertices {
+            let p = (Vec3::from_array(vertex.position) - center) / 100.;
+            let n = Vec3::from_array(vertex.normal).normalize_or_zero();
+            // DICOM XYZ -> viewer X/up/back, a rotation that preserves handedness.
+            vertex.position = [p.x, p.z, -p.y];
+            vertex.normal = [n.x, n.z, -n.y];
+        }
+        Ok(Self {
+            vertices,
+            indices,
+            dimensions_mm: (high - low).to_array(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_truncated_or_inconsistent_stl() {
+        assert!(Mesh::from_stl(&[]).is_err());
+        let mut b = vec![0; 84];
+        b[80..84].copy_from_slice(&1u32.to_le_bytes());
+        assert!(Mesh::from_stl(&b).is_err());
+    }
+}

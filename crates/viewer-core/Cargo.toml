@@ -1,0 +1,18 @@
+[package]
+name = "brain-viewer-core"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+bytemuck = { version = "1", features = ["derive"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+glam = "0.30"
+wgpu = "=30.0.2"
+futures-channel = "0.3"
+dicom-object = { version = "0.9", default-features = false }
+mcubes = "0.1.7"
+lin_alg = "1.3.5"
+
+[build-dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

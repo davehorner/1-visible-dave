@@ -1,0 +1,75 @@
+#![cfg_attr(
+    all(not(debug_assertions), target_os = "windows"),
+    windows_subsystem = "windows"
+)]
+
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+fn main() -> anyhow::Result<()> {
+    use brain_viewer_core::{Camera, Mesh, Model, Renderer};
+    let args: Vec<String> = std::env::args().collect();
+    let model = if args.iter().any(|a| a == "--mask") {
+        Model::BrainMask
+    } else {
+        Model::Tissue
+    };
+    let threshold = args
+        .iter()
+        .position(|a| a == "--threshold")
+        .map(|i| {
+            args.get(i + 1)
+                .ok_or_else(|| anyhow::anyhow!("Missing threshold"))?
+                .parse::<f32>()
+                .map_err(anyhow::Error::from)
+        })
+        .transpose()?
+        .unwrap_or(28.);
+    if args.get(1).map(String::as_str) == Some("--inspect") {
+        let path = args
+            .get(2)
+            .ok_or_else(|| anyhow::anyhow!("Usage: brain-viewer --inspect FILE.stl"))?;
+        let mesh = Mesh::from_stl(&std::fs::read(path)?)?;
+        println!(
+            "{} vertices; {} triangles; dimensions {:?} mm",
+            mesh.vertices.len(),
+            mesh.indices.len() / 3,
+            mesh.dimensions_mm
+        );
+    } else if args.get(1).map(String::as_str) == Some("--export") {
+        let path = args.get(2).ok_or_else(|| {
+            anyhow::anyhow!("Usage: visible-dave --export FILE.stl [--threshold 28] [--mask]")
+        })?;
+        let start = std::time::Instant::now();
+        let mesh = model.reconstruct(threshold)?;
+        std::fs::write(path, mesh.stl_bytes())?;
+        println!(
+            "Reconstructed from embedded DICOMs on this machine in {:.2}s: {} triangles; {:?} mm; saved {}",
+            start.elapsed().as_secs_f64(),
+            mesh.indices.len() / 3,
+            mesh.dimensions_mm,
+            path
+        );
+    } else if args.get(1).map(String::as_str) == Some("--render") {
+        let output = args.get(2).ok_or_else(|| {
+            anyhow::anyhow!("Usage: visible-dave --render OUTPUT.png [--mask] [--threshold 28]")
+        })?;
+        let mesh = model.reconstruct(threshold)?;
+        pollster::block_on(async {
+            let mut renderer = Renderer::new(&mesh).await?;
+            let rgba = renderer.render(Camera::default(), 1000, 760).await?;
+            image::save_buffer(output, &rgba, 1000, 760, image::ColorType::Rgba8)?;
+            println!(
+                "Rendered {} triangles with {} to {}",
+                mesh.indices.len() / 3,
+                renderer.adapter_name,
+                output
+            );
+            Ok::<_, anyhow::Error>(())
+        })?;
+    } else {
+        brain_viewer::run();
+    }
+    Ok(())
+}
+
+#[cfg(any(target_family = "wasm", target_os = "android"))]
+fn main() {}
