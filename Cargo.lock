@@ -677,6 +677,7 @@ dependencies = [
  "anyhow",
  "brain-viewer-core",
  "bytemuck",
+ "e_midi",
  "gpui-mobile",
  "gpui-pre",
  "gpui-pre-platform",
@@ -1404,6 +1405,18 @@ name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
+
+[[package]]
+name = "e_midi"
+version = "0.1.14"
+source = "git+https://github.com/davehorner/e_midi.git?rev=4857d140402ea6924b64c75d66964c63962bb719#4857d140402ea6924b64c75d66964c63962bb719"
+dependencies = [
+ "anyhow",
+ "js-sys",
+ "log",
+ "midly",
+ "wasm-bindgen",
+]
 
 [[package]]
 name = "either"
@@ -3363,6 +3376,12 @@ checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
 ]
+
+[[package]]
+name = "midly"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "207d755f4cb882d20c4da58d707ca9130a0c9bc5061f657a4f299b8e36362b7a"
 
 [[package]]
 name = "miniz_oxide"

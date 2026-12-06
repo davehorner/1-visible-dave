@@ -26,6 +26,7 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", default-fe
 pollster = "0.4"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
+e_midi = { git = "https://github.com/davehorner/e_midi.git", rev = "4857d140402ea6924b64c75d66964c63962bb719", default-features = false, features = ["web"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 serde_json = "1"

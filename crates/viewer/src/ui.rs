@@ -34,6 +34,10 @@ pub struct Viewer {
     export_after_load: bool,
     show_controls: bool,
     controls_visible: bool,
+    #[cfg(target_family = "wasm")]
+    music: e_midi::browser::Player,
+    #[cfg(target_family = "wasm")]
+    music_menu: bool,
     header_bottom: f32,
     #[cfg(target_family = "wasm")]
     last_snapshot: web_time::Instant,
@@ -106,6 +110,10 @@ impl Viewer {
             export_after_load: false,
             show_controls: false,
             controls_visible: false,
+            #[cfg(target_family = "wasm")]
+            music: e_midi::browser::Player::default(),
+            #[cfg(target_family = "wasm")]
+            music_menu: false,
             header_bottom: 200.,
             #[cfg(target_family = "wasm")]
             last_snapshot: web_time::Instant::now(),
@@ -134,6 +142,8 @@ impl Viewer {
                     .await;
                 if this
                     .update(cx, |this, cx| {
+                        #[cfg(target_family = "wasm")]
+                        if this.music.poll() { cx.notify(); }
                         if !this.busy && this.renderer.is_some() && !this.rendering {
                             for i in 0..this.view_count {
                                 if !this.animate[i] && this.animation_enabled[i]
@@ -830,7 +840,7 @@ impl Viewer {
         }
     }
     fn top_bar(&self, cx: &mut Context<Self>) -> Div {
-        div()
+        let bar = div()
             .flex()
             .flex_wrap()
             .gap_1()
@@ -856,7 +866,33 @@ impl Viewer {
                     this.controls_visible = !this.controls_visible;
                     cx.notify();
                 })),
-            )
+            );
+        #[cfg(target_family = "wasm")]
+        let bar = bar.when(self.controls_visible, |bar| bar.child(self.music_controls(cx)));
+        bar
+    }
+    #[cfg(target_family = "wasm")]
+    fn music_controls(&self, cx: &mut Context<Self>) -> Div {
+        let songs = e_midi::portable::embedded_songs();
+        div().w_full().flex().flex_col().gap_1().text_xs()
+            .child(div().flex().flex_wrap().gap_1().items_center()
+                .child(self.button("music-song", format!("Song: {}...", songs[self.music.selected].title), self.music_menu)
+                    .on_click(cx.listener(|this, _, _, cx| { this.music_menu = !this.music_menu; cx.notify(); })))
+                .child(self.button("music-play", if self.music.playing { "Pause" } else { "Play" }, self.music.playing)
+                    .on_click(cx.listener(|this, _, _, cx| { this.music.toggle(); cx.notify(); })))
+                .child(self.button("music-mute", if self.music.muted { "Unmute" } else { "Mute" }, self.music.muted)
+                    .on_click(cx.listener(|this, _, _, cx| { this.music.mute(); cx.notify(); })))
+                .child(self.button("music-quieter", "Vol −", false)
+                    .on_click(cx.listener(|this, _, _, cx| { this.music.change_volume(-10); cx.notify(); })))
+                .child(format!("{}%", self.music.volume))
+                .child(self.button("music-louder", "Vol +", false)
+                    .on_click(cx.listener(|this, _, _, cx| { this.music.change_volume(10); cx.notify(); })))
+                .child(self.music.status.clone()))
+            .when(self.music_menu, |view| view.child(div().id("music-song-list").max_h(px(150.)).overflow_y_scroll().flex().flex_col().gap_1()
+                .children(songs.iter().enumerate().map(|(i, song)| {
+                    self.button(("music-choice", i), song.title, self.music.selected == i)
+                        .on_click(cx.listener(move |this, _, _, cx| { this.music.select(i); this.music_menu = false; cx.notify(); }))
+                }))))
     }
     fn compact_header(&self, cx: &mut Context<Self>) -> Div {
         let details = self
@@ -1090,7 +1126,7 @@ impl Viewer {
     }
     fn button(
         &self,
-        id: &'static str,
+        id: impl Into<ElementId>,
         label: impl Into<SharedString>,
         active: bool,
     ) -> Stateful<Div> {

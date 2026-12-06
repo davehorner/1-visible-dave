@@ -14,6 +14,23 @@ The default view combines **skin, the MRI-segmented skull, and the detailed brai
 
 In **All layers (cutaway)**, **Download scene STL (mm)** exports skin, skull and brain together at the current cutaway setting, with closed cut surfaces. **Download detailed brain STL (mm)** remains available separately; from the coarse-mask view it switches to the detailed brain surface. The skin and skull views each offer their own full-surface STL download. It preserves every triangle without decimation, uses life-size millimeter coordinates, and names the file `brain-intensity-derived-threshold-28-life-size-mm.stl` (with the current threshold). The coarse mask is an extraction boundary, not the recommended print surface. Detail remains limited by the original 1 x 1 x 1.5 mm MRI sampling. A GitHub repository button opens the source from the viewer.
 
+## Browser music with e_midi
+
+Open **Show controls**, choose a song, and tap **Play**. **Pause**, **Mute / Unmute**,
+and **Vol − / Vol +** control playback independently of the camera animation.
+Audio is off initially and pauses when the browser tab is hidden.
+
+The WASM viewer uses [e_midi's Rust library](https://github.com/davehorner/e_midi/tree/codex/wasm-library-player),
+pinned to commit `4857d14`, with default features disabled and its `web` feature
+enabled. The embedded catalog contains three Joplin pieces and twelve short
+effects. MIDI parsing, timeline construction, transport and Web Audio synthesis
+live in e_midi. Its native CLI/library remains enabled by default.
+
+The browser player uses at most 32 oscillator voices, decodes only the selected
+song, and downloads no SoundFont or samples. Its simple synthesized timbres differ
+from General MIDI instruments. These audio controls currently appear in the WASM
+viewer; the desktop and native Android viewers do not yet expose them.
+
 ## Separate layer views
 
 | View | Browser link | Download |
