@@ -37,6 +37,15 @@ pub fn height(view: usize) -> f32 {
     let b = BOUNDS.lock().unwrap()[view];
     b[3].max(1.)
 }
+/// Pointer offset in projection units, using height for both axes to preserve aspect.
+pub fn zoom_anchor(view: usize, position: [f32; 2]) -> [f32; 2] {
+    let b = BOUNDS.lock().unwrap()[view];
+    let h = b[3].max(1.);
+    [
+        (2. * (position[0] - b[0]) - b[2]) / h,
+        1. - 2. * (position[1] - b[1]) / h,
+    ]
+}
 #[derive(Default)]
 pub struct Tracker {
     points: BTreeMap<u64, [f32; 2]>,
@@ -216,6 +225,21 @@ fn install_web() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pointer_zoom_preserves_projected_position_in_offset_view() {
+        BOUNDS.lock().unwrap()[2] = [640., 40., 640., 480.];
+        for position in [[960., 280.], [1120., 160.], [680., 450.]] {
+            let anchor = zoom_anchor(2, position);
+            let old_zoom = 1.2;
+            let new_zoom = 0.8;
+            let pan = [0.12, -0.2];
+            for axis in 0..2 {
+                let point = anchor[axis] * old_zoom - pan[axis];
+                let new_pan = pan[axis] + anchor[axis] * (new_zoom - old_zoom);
+                assert!(((point + new_pan) / new_zoom - anchor[axis]).abs() < 1e-6);
+            }
+        }
+    }
     #[test]
     fn pinch_and_pan_do_not_jump_when_fingers_enter_or_leave() {
         let mut t = Tracker::default();

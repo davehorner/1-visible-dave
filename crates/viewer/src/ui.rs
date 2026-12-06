@@ -541,14 +541,21 @@ impl Viewer {
                     .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
                         this.active_view = i;
                         let d = e.delta.pixel_delta(px(16.));
-                        if e.delta.precise() {
+                        if e.modifiers.shift {
                             let k = 2. * this.cameras[i].zoom / crate::touch::height(i);
                             this.cameras[i].pan[0] += f32::from(d.x) * k;
                             this.cameras[i].pan[1] -= f32::from(d.y) * k;
                         } else {
-                            this.cameras[i].zoom = (this.cameras[i].zoom
-                                * (-f32::from(d.y) * 0.002).exp())
-                            .clamp(0.25, 3.);
+                            // Browsers report mouse wheels as pixel deltas too. Precision
+                            // does not identify a pan gesture; wheel always zooms unless Shift is held.
+                            let anchor = crate::touch::zoom_anchor(
+                                i, [e.position.x.into(), e.position.y.into()],
+                            );
+                            let old = this.cameras[i].zoom;
+                            let new = (old * (-f32::from(d.y) * 0.002).exp()).clamp(0.25, 3.);
+                            this.cameras[i].pan[0] += anchor[0] * (new - old);
+                            this.cameras[i].pan[1] += anchor[1] * (new - old);
+                            this.cameras[i].zoom = new;
                         }
                         this.manual_change(cx);
                     }))

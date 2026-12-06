@@ -101,8 +101,8 @@ In the browser, export once and then use **Copy WebP** to copy the completed ani
 - One finger or left mouse drag: orbit.
 - Two fingers: pinch to zoom and move together to pan.
 - Shift-drag or right mouse drag: pan on desktop.
-- Trackpad pinch: zoom; two-finger trackpad scrolling: pan.
-- Mouse wheel or zoom buttons: zoom.
+- Trackpad pinch: zoom; Shift + scrolling: pan. Two-finger touch gestures pinch and pan.
+- Mouse wheel: zoom toward the pointer in the selected view. Zoom buttons zoom toward the center.
 
 On Android and WASM, a scene-only raw-touch bridge handles multiple contacts because the pinned GPUI portable recognizer does not implement pinch. Contacts on ordinary controls retain GPUI tap handling. The GPUI Mobile submodule is unchanged.
 
