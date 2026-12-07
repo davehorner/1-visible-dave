@@ -1,0 +1,341 @@
+--- a/iceoryx2-pal/posix/src/android/mman.rs
++++ b/iceoryx2-pal/posix/src/android/mman.rs
+@@ -13,7 +13,72 @@
+ #![allow(non_camel_case_types)]
+ #![allow(clippy::missing_safety_doc)]
+ 
+-use crate::posix::{Errno, closedir, opendir, readdir, types::*};
++use crate::posix::{Errno, types::*};
++use alloc::ffi::CString;
++use core::ffi::CStr;
++
++// Android has no POSIX shm namespace. Use named, MAP_SHARED-capable files in an
++// explicitly configured private directory. Set this before starting IPC threads.
++// Each participating process must use the same directory and Android UID.
++fn shm_directory() -> int {
++    let directory = match std::env::var("IOX2_ANDROID_SHM_DIRECTORY") {
++        Ok(value) if value.starts_with('/') => value,
++        _ => {
++            Errno::set(Errno::EINVAL);
++            return -1;
++        }
++    };
++    let Ok(directory) = CString::new(directory) else {
++        Errno::set(Errno::EINVAL);
++        return -1;
++    };
++    let fd = unsafe {
++        libc::open(
++            directory.as_ptr(),
++            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
++        )
++    };
++    if fd < 0 {
++        return fd;
++    }
++    let mut status = unsafe { core::mem::zeroed::<libc::stat>() };
++    if unsafe { libc::fstat(fd, &mut status) } != 0 {
++        close_preserving_errno(fd);
++        return -1;
++    }
++    if status.st_uid != unsafe { libc::geteuid() } || status.st_mode & 0o077 != 0 {
++        unsafe { libc::close(fd) };
++        Errno::set(Errno::EACCES);
++        return -1;
++    }
++    fd
++}
++
++fn close_preserving_errno(fd: int) {
++    let error = unsafe { *libc::__errno() };
++    unsafe {
++        libc::close(fd);
++        *libc::__errno() = error;
++    }
++}
++
++unsafe fn shm_name(name: *const c_char) -> Option<CString> {
++    if name.is_null() {
++        Errno::set(Errno::EINVAL);
++        return None;
++    }
++    let bytes = unsafe { CStr::from_ptr(name) }.to_bytes();
++    let bytes = bytes.strip_prefix(b"/").unwrap_or(bytes);
++    if bytes.is_empty() || bytes == b"." || bytes == b".." || bytes.contains(&b'/') {
++        Errno::set(Errno::EINVAL);
++        return None;
++    }
++    if bytes.len() > 255 {
++        Errno::set(Errno::ENAMETOOLONG);
++        return None;
++    }
++    Some(CString::new(bytes).expect("CStr contains no interior null"))
++}
+ 
+ pub unsafe fn mlock(addr: *const void, len: size_t) -> int {
+     unsafe { libc::mlock(addr, len) }
+@@ -31,27 +96,67 @@
+     unsafe { libc::munlockall() }
+ }
+ 
+-pub unsafe fn shm_open(_name: *const c_char, _oflag: int, _mode: mode_t) -> int {
+-    Errno::set(Errno::ENOSYS);
+-
+-    -1
+-}
+-
+-pub unsafe fn shm_unlink(_name: *const c_char) -> int {
+-    Errno::set(Errno::ENOSYS);
+-
+-    -1
++pub unsafe fn shm_open(name: *const c_char, oflag: int, mode: mode_t) -> int {
++    let Some(name) = (unsafe { shm_name(name) }) else {
++        return -1;
++    };
++    let directory = shm_directory();
++    if directory < 0 {
++        return -1;
++    }
++    let fd = unsafe {
++        libc::openat(
++            directory,
++            name.as_ptr(),
++            oflag | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
++            mode,
++        )
++    };
++    close_preserving_errno(directory);
++    if fd < 0 {
++        return fd;
++    }
++    let mut status = unsafe { core::mem::zeroed::<libc::stat>() };
++    if unsafe { libc::fstat(fd, &mut status) } != 0 {
++        close_preserving_errno(fd);
++        return -1;
++    }
++    if status.st_mode & libc::S_IFMT != libc::S_IFREG || status.st_uid != unsafe { libc::geteuid() }
++    {
++        unsafe { libc::close(fd) };
++        Errno::set(Errno::EACCES);
++        return -1;
++    }
++    fd
++}
++
++pub unsafe fn shm_unlink(name: *const c_char) -> int {
++    let Some(name) = (unsafe { shm_name(name) }) else {
++        return -1;
++    };
++    let directory = shm_directory();
++    if directory < 0 {
++        return -1;
++    }
++    let result = unsafe { libc::unlinkat(directory, name.as_ptr(), 0) };
++    close_preserving_errno(directory);
++    result
+ }
+ 
+ pub unsafe fn shm_list() -> Vec<[i8; 256]> {
+     let mut result = vec![];
+-    let dir = unsafe { opendir(c"/dev/shm/".as_ptr().cast()) };
++    let fd = shm_directory();
++    if fd < 0 {
++        return result;
++    }
++    let dir = unsafe { libc::fdopendir(fd) };
+     if dir.is_null() {
++        close_preserving_errno(fd);
+         return result;
+     }
+ 
+     loop {
+-        let entry = unsafe { readdir(dir) };
++        let entry = unsafe { libc::readdir(dir) };
+         if entry.is_null() {
+             break;
+         }
+@@ -78,7 +183,7 @@
+         result.push(temp);
+     }
+     unsafe {
+-        closedir(dir);
++        libc::closedir(dir);
+     }
+ 
+     result
+--- a/iceoryx2-pal/posix/Cargo.toml
++++ b/iceoryx2-pal/posix/Cargo.toml
+@@ -12,6 +12,11 @@
+ 
+ [lints]
+ workspace = true
++
++[[test]]
++name = "android_shared_memory_tests"
++path = "tests/android_shared_memory_tests.rs"
++harness = false
+ 
+ [features]
+ std = [
+--- /dev/null
++++ b/iceoryx2-pal/posix/tests/android_shared_memory_tests.rs
+@@ -0,0 +1,159 @@
++// Copyright (c) 2026 Contributors to the Eclipse Foundation
++//
++// See the NOTICE file(s) distributed with this work for additional
++// information regarding copyright ownership.
++//
++// This program and the accompanying materials are made available under the
++// terms of the Apache Software License 2.0 which is available at
++// https://www.apache.org/licenses/LICENSE-2.0, or the MIT license
++// which is available at https://opensource.org/licenses/MIT.
++//
++// SPDX-License-Identifier: Apache-2.0 OR MIT
++
++#[cfg(target_os = "android")]
++pub mod android {
++    type Result<T> = core::result::Result<T, Box<dyn core::error::Error>>;
++    macro_rules! ensure { ($condition:expr, $($message:tt)*) => { if !$condition { return Err(format!($($message)*).into()); } }; }
++    use iceoryx2_pal_posix::posix::{shm_list, shm_open, shm_unlink};
++    use std::ffi::CString;
++
++    pub fn run(args: &[String]) -> Result<()> {
++        let name = CString::new(format!("/emidi_shm_test_{}", std::process::id()))?;
++        if args[1] == "shm-reject-root" {
++            unsafe {
++                ensure!(
++                    shm_open(name.as_ptr(), libc::O_CREAT | libc::O_RDWR, 0o600) == -1
++                        && *libc::__errno() == libc::EACCES,
++                    "nonprivate directory rejected"
++                );
++            }
++            return Ok(());
++        }
++        if args[1] == "shm-child" {
++            let name = CString::new(args[2].as_str())?;
++            unsafe {
++                let fd = shm_open(name.as_ptr(), libc::O_RDWR, 0);
++                ensure!(fd >= 0, "child open: {}", std::io::Error::last_os_error());
++                let map = libc::mmap(
++                    std::ptr::null_mut(),
++                    4096,
++                    libc::PROT_READ | libc::PROT_WRITE,
++                    libc::MAP_SHARED,
++                    fd,
++                    0,
++                );
++                ensure!(map != libc::MAP_FAILED, "child mmap");
++                ensure!(*(map as *const u64) == 42, "child sees parent write");
++                *(map as *mut u64) = 99;
++                libc::munmap(map, 4096);
++                libc::close(fd);
++            }
++            return Ok(());
++        }
++        ensure!(args[1] == "shm-test", "unknown shm test mode");
++        {
++            use std::os::unix::fs::PermissionsExt;
++            let insecure = std::path::PathBuf::from(std::env::var("IOX2_ANDROID_SHM_DIRECTORY")?)
++                .join(format!("insecure_{}", std::process::id()));
++            std::fs::create_dir(&insecure)?;
++            std::fs::set_permissions(&insecure, std::fs::Permissions::from_mode(0o755))?;
++            let status = std::process::Command::new(std::env::current_exe()?)
++                .arg("shm-reject-root")
++                .env("IOX2_ANDROID_SHM_DIRECTORY", &insecure)
++                .status()?;
++            std::fs::remove_dir(&insecure)?;
++            ensure!(status.success(), "directory permissions checked");
++        }
++        unsafe {
++            let fd = shm_open(
++                name.as_ptr(),
++                libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
++                0o600,
++            );
++            ensure!(fd >= 0, "create: {}", std::io::Error::last_os_error());
++            ensure!(
++                libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC != 0,
++                "close on exec"
++            );
++            ensure!(
++                shm_open(
++                    name.as_ptr(),
++                    libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
++                    0o600
++                ) == -1
++                    && *libc::__errno() == libc::EEXIST,
++                "exclusive create"
++            );
++            ensure!(libc::ftruncate(fd, 4096) == 0, "truncate");
++            let map = libc::mmap(
++                std::ptr::null_mut(),
++                4096,
++                libc::PROT_READ | libc::PROT_WRITE,
++                libc::MAP_SHARED,
++                fd,
++                0,
++            );
++            ensure!(map != libc::MAP_FAILED, "parent mmap");
++            *(map as *mut u64) = 42;
++            ensure!(
++                std::process::Command::new(std::env::current_exe()?)
++                    .arg("shm-child")
++                    .arg(name.to_str()?)
++                    .status()?
++                    .success(),
++                "child process"
++            );
++            ensure!(*(map as *const u64) == 99, "parent sees child write");
++            let listed = shm_list().iter().any(|entry| {
++                std::ffi::CStr::from_ptr(entry.as_ptr().cast()).to_bytes() == &name.as_bytes()[1..]
++            });
++            ensure!(listed, "shared-memory enumeration");
++            for invalid in ["", "/", "..", "/../escape", "a/b", "//escape"] {
++                let invalid = CString::new(invalid)?;
++                ensure!(
++                    shm_open(invalid.as_ptr(), libc::O_CREAT | libc::O_RDWR, 0o600) == -1
++                        && *libc::__errno() == libc::EINVAL,
++                    "invalid name rejected"
++                );
++            }
++            let directory = std::env::var("IOX2_ANDROID_SHM_DIRECTORY")?;
++            let link = format!("{directory}/emidi_link_{}", std::process::id());
++            std::os::unix::fs::symlink("/dev/null", &link)?;
++            let link_name = CString::new(format!("/emidi_link_{}", std::process::id()))?;
++            ensure!(
++                shm_open(link_name.as_ptr(), libc::O_RDWR, 0) == -1
++                    && *libc::__errno() == libc::ELOOP,
++                "symlink rejected"
++            );
++            std::fs::remove_file(link)?;
++            ensure!(shm_unlink(name.as_ptr()) == 0, "unlink");
++            ensure!(
++                shm_open(name.as_ptr(), libc::O_RDWR, 0) == -1 && *libc::__errno() == libc::ENOENT,
++                "unlinked name unavailable"
++            );
++            ensure!(*(map as *const u64) == 99, "mapping survives unlink");
++            ensure!(
++                shm_unlink(name.as_ptr()) == -1 && *libc::__errno() == libc::ENOENT,
++                "unlink errno preserved"
++            );
++            libc::munmap(map, 4096);
++            libc::close(fd);
++        }
++        println!(
++            "PASS Android shared memory: cross-process mapping, exclusive create, enumeration, unlink lifetime, invalid names, symlink rejection, CLOEXEC"
++        );
++        Ok(())
++    }
++}
++
++fn main() -> core::result::Result<(), Box<dyn core::error::Error>> {
++    #[cfg(target_os = "android")]
++    {
++        let mut args: Vec<String> = std::env::args().collect();
++        if args.len() == 1 {
++            args.push("shm-test".into());
++        }
++        android::run(&args)?;
++    }
++    Ok(())
++}

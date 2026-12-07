@@ -3,9 +3,17 @@ name = "brain-viewer"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+experimental-iox-tunnel = ["e_midi/audio-ipc", "dep:iceoryx2", "dep:iceoryx2-bb-system-types", "dep:iceoryx2-link", "dep:iceoryx2-link-tunnel", "dep:iceoryx2-integrations-zenoh-link-carrier", "dep:zenoh", "dep:serde_json"]
+
 [[bin]]
 name = "visible-dave"
 path = "src/main.rs"
+
+[[bin]]
+name = "visible-dave-tunnel"
+path = "src/tunnel_main.rs"
+required-features = ["experimental-iox-tunnel"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -21,6 +29,15 @@ web-time = "1"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "x11", "wayland"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+iceoryx2 = { version = "=0.10.1", optional = true }
+iceoryx2-bb-system-types = { version = "=0.10.1", optional = true }
+iceoryx2-link = { version = "=0.10.1", optional = true }
+iceoryx2-link-tunnel = { version = "=0.10.1", optional = true }
+iceoryx2-integrations-zenoh-link-carrier = { version = "=0.10.1", optional = true }
+zenoh = { version = "=1.10.2", default-features = false, features = ["transport_tcp"], optional = true }
+serde_json = { version = "1", optional = true }
 
 [target.'cfg(not(any(target_os = "android", target_family = "wasm")))'.dependencies]
 e_midi = { version = "=0.2.0", default-features = false, features = ["audio-ipc", "zeroconf-discovery"] }

@@ -1,5 +1,7 @@
 pub mod animation;
 mod music;
+#[cfg(all(feature = "experimental-iox-tunnel", not(target_family = "wasm")))]
+mod experimental_tunnel;
 #[cfg(not(target_family = "wasm"))]
 mod native_mesh;
 mod export;

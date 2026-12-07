@@ -3,3 +3,5 @@
 *.dcm binary
 *.ttf binary
 *.jar binary
+# Unified diff context represents an empty line with a single space.
+patches/*.patch whitespace=-blank-at-eol

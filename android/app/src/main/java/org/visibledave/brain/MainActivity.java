@@ -8,6 +8,18 @@ public final class MainActivity extends android.app.NativeActivity {
     private static native void networkTestCommand(int action);
 
     @Override public void onCreate(android.os.Bundle state) {
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+            && getIntent().getBooleanExtra("emidi-tunnel", false)) {
+            try {
+                java.io.File root = new java.io.File(getFilesDir(), "iceoryx2");
+                java.io.File shm = new java.io.File(root, "shm");
+                if (!shm.isDirectory() && !shm.mkdirs()) throw new java.io.IOException("Cannot create IPC directory");
+                android.system.Os.chmod(shm.getAbsolutePath(), 0700);
+                android.system.Os.setenv("IOX2_ANDROID_SHM_DIRECTORY", shm.getAbsolutePath(), true);
+                android.system.Os.setenv("VISIBLE_DAVE_IPC_ROOT", root.getAbsolutePath(), true);
+                android.system.Os.setenv("VISIBLE_DAVE_TUNNEL", "host", true);
+            } catch (Exception error) { android.util.Log.e("BrainViewer", "Experimental IPC setup failed", error); }
+        }
         super.onCreate(state);
         org.zeroconf.android.NsdBridge.initialize(getApplicationContext());
         testAction(getIntent());

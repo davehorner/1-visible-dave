@@ -1,5 +1,6 @@
-param([switch]$CheckOnly, [switch]$DebugBuild, [switch]$ReleaseApk)
+param([switch]$CheckOnly, [switch]$DebugBuild, [switch]$ReleaseApk, [switch]$TunnelTest)
 $ErrorActionPreference = 'Stop'
+if ($ReleaseApk -and $TunnelTest) { throw 'TunnelTest is an opt-in development APK experiment' }
 if ($ReleaseApk -and $DebugBuild) { throw 'ReleaseApk requires the optimized Rust build' }
 if ($ReleaseApk) {
     foreach ($name in @('ANDROID_KEYSTORE_PATH','ANDROID_KEYSTORE_PASSWORD','ANDROID_KEY_ALIAS','ANDROID_KEY_PASSWORD')) {
@@ -30,12 +31,15 @@ if (!$env:JAVA_HOME) {
 Push-Location $projectRoot
 try {
     if ($CheckOnly) {
-        cargo check -p brain-viewer --lib --target aarch64-linux-android
+        $checkArgs = @('check','--locked','-p','brain-viewer','--lib','--target','aarch64-linux-android')
+        if ($TunnelTest) { $checkArgs += @('--features','experimental-iox-tunnel') }
+        & cargo @checkArgs
         if ($LASTEXITCODE) { throw 'Android check failed' }
         return
     }
     $profile = if ($DebugBuild) { 'debug' } else { 'release' }
     $cargoArgs = @('build','--locked','-p','brain-viewer','--lib','--target','aarch64-linux-android')
+    if ($TunnelTest) { $cargoArgs += @('--features','experimental-iox-tunnel') }
     if (!$DebugBuild) { $cargoArgs += '--release' }
     & cargo @cargoArgs
     if ($LASTEXITCODE) { throw 'Android Rust build failed' }

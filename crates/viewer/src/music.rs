@@ -4,10 +4,14 @@ pub use e_midi::audio::Player;
 pub use e_midi::browser::Player;
 
 pub fn player() -> Player {
+    #[cfg(all(feature = "experimental-iox-tunnel", not(any(target_family = "wasm", target_os = "android"))))]
+    if let Err(error) = crate::experimental_tunnel::configure() { log::error!("Tunnel setup: {error}"); }
     #[allow(unused_mut)]
     let mut player = Player::default();
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     player.enable_ipc();
+    #[cfg(all(feature = "experimental-iox-tunnel", not(any(target_family = "wasm", target_os = "android"))))]
+    crate::experimental_tunnel::start();
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     if let Ok(role) = std::env::var("VISIBLE_DAVE_NETWORK") {
         match role.as_str() {
@@ -36,7 +40,22 @@ static ANDROID_PLAYER: std::sync::OnceLock<std::sync::Mutex<e_midi::audio::Playe
 
 #[cfg(target_os = "android")]
 fn android_player() -> &'static std::sync::Mutex<e_midi::audio::Player> {
-    ANDROID_PLAYER.get_or_init(Default::default)
+    ANDROID_PLAYER.get_or_init(|| {
+        #[allow(unused_mut)]
+        let mut player = e_midi::audio::Player::default();
+        #[cfg(feature = "experimental-iox-tunnel")]
+        if crate::experimental_tunnel::enabled() {
+            match crate::experimental_tunnel::configure() {
+                Ok(()) => {
+                    player.enable_ipc();
+                    crate::experimental_tunnel::start();
+                    log::info!("Visible Dave Android player: experimental IPC enabled");
+                }
+                Err(error) => log::error!("Tunnel setup: {error}"),
+            }
+        }
+        std::sync::Mutex::new(player)
+    })
 }
 
 /// Android windows can be recreated while the process-scoped audio player lives on.

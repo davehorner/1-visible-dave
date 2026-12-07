@@ -1,0 +1,24 @@
+[package]
+name = "emidi-tunnel-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[patch.crates-io]
+iceoryx2-pal-posix = { path = "../../vendor/iceoryx2-pal-posix" }
+
+[dependencies]
+anyhow = "1"
+e_midi_shared = "=0.2.0"
+iceoryx2 = "=0.10.1"
+iceoryx2-bb-system-types = "=0.10.1"
+iceoryx2-log = "=0.10.1"
+iceoryx2-pal-posix = "=0.10.1"
+libc = "0.2"
+iceoryx2-link = "=0.10.1"
+iceoryx2-link-tunnel = "=0.10.1"
+iceoryx2-integrations-zenoh-link-carrier = "=0.10.1"
+serde_json = "1"
+zenoh = { version = "=1.10.2", default-features = false, features = ["transport_tcp"] }

@@ -1,0 +1,38 @@
+[package]
+name = "iceoryx2-pal-posix"
+description = "iceoryx2: [internal] A posix layer that ensures uniform posix behavior on all platforms according to https://posix.opengroup.org"
+categories = { workspace = true }
+edition = { workspace = true }
+homepage = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "android_shared_memory_tests"
+path = "tests/android_shared_memory_tests.rs"
+harness = false
+
+[features]
+std = [
+  "iceoryx2-pal-concurrency-sync/std",
+  "libc/std"
+]
+
+[build-dependencies]
+cc = { version = "1.0.98" }
+bindgen = { version = "0.72.1" }
+
+[dependencies]
+iceoryx2-pal-concurrency-sync = { workspace = true }
+iceoryx2-pal-configuration = { workspace = true }
+
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }

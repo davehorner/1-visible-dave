@@ -141,7 +141,13 @@ impl Viewer {
                     .await;
                 if this
                     .update(cx, |this, cx| {
-                        if this.music.poll() { cx.notify(); }
+                        if this.music.poll() {
+                            #[cfg(all(feature = "experimental-iox-tunnel", not(target_family = "wasm")))]
+                            if crate::experimental_tunnel::enabled() {
+                                log::info!("Visible Dave tunnel player: playing={} selected={} status={}", this.music.playing, this.music.selected, this.music.status);
+                            }
+                            cx.notify();
+                        }
                         if !this.busy && this.renderer.is_some() && !this.rendering {
                             for i in 0..this.view_count {
                                 if !this.animate[i] && this.animation_enabled[i]

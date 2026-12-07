@@ -1,11 +1,12 @@
 [workspace]
 members = ["crates/viewer-core", "crates/viewer", "crates/reconstruction-worker"]
 default-members = ["crates/viewer"]
-exclude = ["vendor/gpui-mobile", "vendor/zeroconf", "vendor/e-midi"]
+exclude = ["vendor/gpui-mobile", "vendor/zeroconf", "vendor/e-midi", "vendor/iceoryx2-pal-posix"]
 resolver = "3"
 
 [patch.crates-io]
 zeroconf = { path = "vendor/zeroconf" }
+iceoryx2-pal-posix = { path = "vendor/iceoryx2-pal-posix" }
 
 [profile.dev]
 debug = 1
