@@ -118,7 +118,7 @@ impl Viewer {
             last_snapshot: web_time::Instant::now(),
             #[cfg(target_os = "android")]
             last_export: crate::export::latest_android_export(),
-            webp_size: 0,
+            webp_size: 3,
             #[cfg(target_family = "wasm")]
             clipboard_export: None,
         };
@@ -132,7 +132,7 @@ impl Viewer {
             viewer.active_view = active.min(2);
             viewer.controls_visible = controls;
             viewer.threshold_percent = threshold.clamp(5., 80.);
-            viewer.webp_size = webp_size.min(2);
+            viewer.webp_size = webp_size.min(3);
         }
         cx.spawn(async move |this, cx| {
             loop {
@@ -669,7 +669,8 @@ impl Viewer {
         let (width, height) = match self.webp_size {
             0 => (1080, 1350),
             1 => (1080, 1080),
-            _ => (640, 480),
+            2 => (640, 480),
+            _ => (320, 240),
         };
         let base = self.cameras[i];
         let elapsed = self.animation_started.map(|t| t.elapsed());
@@ -1536,12 +1537,13 @@ impl Render for Viewer {
                         match self.webp_size {
                             0 => "WebP: 1080×1350",
                             1 => "WebP: 1080×1080",
-                            _ => "WebP: 640×480",
+                            2 => "WebP: 640×480",
+                            _ => "WebP: 320×240",
                         },
                         false,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.webp_size = (this.webp_size + 1) % 3;
+                        this.webp_size = (this.webp_size + 1) % 4;
                         cx.notify();
                     })),
                 )

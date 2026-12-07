@@ -3,8 +3,8 @@ use image::{ExtendedColorType, ImageEncoder};
 
 pub const TOUR_SECONDS: f32 = 12.;
 pub const WEBP_FRAMES: u32 = 120;
-pub const WEBP_WIDTH: u32 = 640;
-pub const WEBP_HEIGHT: u32 = 480;
+pub const WEBP_WIDTH: u32 = 320;
+pub const WEBP_HEIGHT: u32 = 240;
 
 /// Ease from a manually framed camera into the fitted tour without a framing jump.
 pub fn resume_camera(base: Camera, mut target: Camera, seconds: f32) -> Camera {

@@ -92,10 +92,11 @@ fn main() -> anyhow::Result<()> {
                 },
                 ..Camera::default()
             };
-            let mut encoder = brain_viewer::animation::AnimatedWebp::new(640, 480)?;
+            let (width, height) = (brain_viewer::animation::WEBP_WIDTH, brain_viewer::animation::WEBP_HEIGHT);
+            let mut encoder = brain_viewer::animation::AnimatedWebp::new(width, height)?;
             for frame in 0..120 {
                 let camera = brain_viewer::animation::tour(base, frame as f32 / 120., 0);
-                let rgba = renderer.render(camera, 640, 480).await?;
+                let rgba = renderer.render(camera, width, height).await?;
                 encoder.push(&rgba, 100)?;
                 if frame % 20 == 0 {
                     println!("WebP frame {}/120", frame + 1);
