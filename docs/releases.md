@@ -24,7 +24,8 @@ Run on Windows with PowerShell 7, a JDK (`JAVA_HOME`) and authenticated GitHub C
 This generates a persistent Android release keystore and uploads four encrypted
 repository secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
 `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. It never prints private key or
-password contents. Reruns reuse the same key. `-SkipUpload` prepares only local
+password contents. Reruns reuse the same key; setup refuses to replace an existing
+repository signing key when the matching local key is missing. `-SkipUpload` prepares only local
 files; `-Directory PATH` chooses their location.
 
 The default backup directory is `%LOCALAPPDATA%/VisibleDave/release-signing`.

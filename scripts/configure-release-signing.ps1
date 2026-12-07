@@ -15,6 +15,13 @@ $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
 if ($LASTEXITCODE) { throw 'Could not protect the signing directory' }
 $keyPath = Join-Path $Directory 'visible-dave-release.p12'
 $backupPath = Join-Path $Directory 'credentials.clixml'
+if (!$SkipUpload -and !(Test-Path -LiteralPath $keyPath)) {
+    $existing = (& gh secret list --repo $Repository --json name) | ConvertFrom-Json
+    if ($LASTEXITCODE) { throw 'Could not check existing signing secrets' }
+    if (@($existing.name) -contains 'ANDROID_KEYSTORE_BASE64') {
+        throw 'Repository already has an Android signing key. Restore the matching local key instead of generating a replacement.'
+    }
+}
 if (Test-Path -LiteralPath $backupPath) {
     if (!(Test-Path -LiteralPath $keyPath)) { throw 'Password backup exists but the signing key is missing. Restore it; do not replace the release key.' }
     $credentials = Import-Clixml -LiteralPath $backupPath
