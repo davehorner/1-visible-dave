@@ -10,7 +10,7 @@ on:
         required: true
         type: string
       source_ref:
-        description: Branch or commit for a rehearsal (publishing always builds the tag)
+        description: Branch or full commit SHA for a rehearsal (publishing builds the tag)
         type: string
         default: main
       publish:

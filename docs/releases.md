@@ -55,7 +55,7 @@ prereleases. Android `versionName` follows the tag; its increasing `versionCode`
 is derived from the workflow run number/attempt.
 
 For a rehearsal, manually run the workflow with a version label such as
-`v0.2.0-ci.1`, **source_ref** set to `main` (or a commit), and **publish** off.
+`v0.2.0-ci.1`, **source_ref** set to `main` (or a full commit SHA), and **publish** off.
 No tag is required or created. It still builds and signs real binaries, saving them as the
 `signed-release` workflow artifact, but does not create a GitHub release. Missing
 Android secrets fail early. Selecting **publish** requires an existing tag and
