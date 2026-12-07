@@ -8,6 +8,13 @@ public final class MainActivity extends android.app.NativeActivity {
     private static native void networkTestCommand(int action);
 
     @Override public void onCreate(android.os.Bundle state) {
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            String benchmark = getIntent().getStringExtra("emidi-benchmark");
+            if ("direct".equals(benchmark) || "tunnel".equals(benchmark)) {
+                try { android.system.Os.setenv("VISIBLE_DAVE_BENCH", benchmark, true); }
+                catch (Exception error) { android.util.Log.e("BrainViewer", "Benchmark setup failed", error); }
+            }
+        }
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
             && getIntent().getBooleanExtra("emidi-tunnel", false)) {
             try {

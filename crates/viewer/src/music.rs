@@ -15,8 +15,10 @@ pub fn player() -> Player {
     #[cfg(all(feature = "experimental-iox-tunnel", not(any(target_family = "wasm", target_os = "android"))))]
     if crate::experimental_tunnel::enabled() {
         player.use_ipc_network(true);
-        player.start_network(host_options());
+        player.start_network(if benchmark_mode().is_some() { join_options() } else { host_options() });
     }
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    if benchmark_mode().as_deref() == Some("direct") { player.start_network(join_options()); }
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     if let Ok(role) = std::env::var("VISIBLE_DAVE_NETWORK") {
         match role.as_str() {
@@ -55,20 +57,29 @@ fn android_player() -> &'static std::sync::Mutex<e_midi::audio::Player> {
                     player.enable_ipc();
                     player.use_ipc_network(true);
                     crate::experimental_tunnel::start();
-                    player.start_network(join_options());
+                    player.start_network(if benchmark_mode().is_some() { host_options() } else { join_options() });
                     log::info!("Visible Dave Android player: experimental IPC enabled");
                 }
                 Err(error) => log::error!("Tunnel setup: {error}"),
             }
         }
+        if benchmark_mode().as_deref() == Some("direct") { player.start_network(host_options()); }
         std::sync::Mutex::new(player)
     })
+}
+
+pub fn benchmark_mode() -> Option<String> {
+    #[cfg(feature="transport-benchmark")]
+    { std::env::var("VISIBLE_DAVE_BENCH").ok().filter(|s| s == "direct" || s == "tunnel") }
+    #[cfg(not(feature="transport-benchmark"))]
+    { None }
 }
 
 #[cfg(not(target_family = "wasm"))]
 pub fn host_options() -> e_midi::network::Options {
     #[allow(unused_mut)]
     let mut options = e_midi::network::Options::host();
+    if benchmark_mode().as_deref() == Some("direct") { options.port=7477; options.advertise=false; }
     #[cfg(feature="experimental-iox-tunnel")]
     if crate::experimental_tunnel::enabled() { options.port=7467; options.advertise=false; }
     options
@@ -77,6 +88,10 @@ pub fn host_options() -> e_midi::network::Options {
 pub fn join_options() -> e_midi::network::Options {
     #[allow(unused_mut)]
     let mut options = e_midi::network::Options::join(None);
+    if benchmark_mode().as_deref() == Some("direct") {
+        options.port=7477;
+        options.endpoint=std::env::var("VISIBLE_DAVE_BENCH_DIRECT_ENDPOINT").ok();
+    }
     #[cfg(feature="experimental-iox-tunnel")]
     if crate::experimental_tunnel::enabled() { options.port=7467; }
     options

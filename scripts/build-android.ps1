@@ -1,6 +1,7 @@
-param([switch]$CheckOnly, [switch]$DebugBuild, [switch]$ReleaseApk, [switch]$TunnelTest)
+param([switch]$CheckOnly, [switch]$DebugBuild, [switch]$ReleaseApk, [switch]$TunnelTest, [switch]$Benchmark)
 $ErrorActionPreference = 'Stop'
 if ($ReleaseApk -and $TunnelTest) { throw 'TunnelTest is an opt-in development APK experiment' }
+if ($ReleaseApk -and $Benchmark) { throw 'Benchmark is a development APK only option' }
 if ($ReleaseApk -and $DebugBuild) { throw 'ReleaseApk requires the optimized Rust build' }
 if ($ReleaseApk) {
     foreach ($name in @('ANDROID_KEYSTORE_PATH','ANDROID_KEYSTORE_PASSWORD','ANDROID_KEY_ALIAS','ANDROID_KEY_PASSWORD')) {
@@ -33,6 +34,7 @@ try {
     if ($CheckOnly) {
         $checkArgs = @('check','--locked','-p','brain-viewer','--lib','--target','aarch64-linux-android')
         if ($TunnelTest) { $checkArgs += @('--features','experimental-iox-tunnel') }
+        if ($Benchmark) { $checkArgs += @('--features','transport-benchmark') }
         & cargo @checkArgs
         if ($LASTEXITCODE) { throw 'Android check failed' }
         return
@@ -40,6 +42,7 @@ try {
     $profile = if ($DebugBuild) { 'debug' } else { 'release' }
     $cargoArgs = @('build','--locked','-p','brain-viewer','--lib','--target','aarch64-linux-android')
     if ($TunnelTest) { $cargoArgs += @('--features','experimental-iox-tunnel') }
+    if ($Benchmark) { $cargoArgs += @('--features','transport-benchmark') }
     if (!$DebugBuild) { $cargoArgs += '--release' }
     & cargo @cargoArgs
     if ($LASTEXITCODE) { throw 'Android Rust build failed' }

@@ -11,7 +11,7 @@ pub fn enabled() -> bool {
 }
 
 pub fn configure() -> Result<()> {
-    if !enabled() {
+    if !enabled() && crate::music::benchmark_mode().is_none() {
         return Ok(());
     }
     if let Ok(root) = std::env::var("VISIBLE_DAVE_IPC_ROOT") {

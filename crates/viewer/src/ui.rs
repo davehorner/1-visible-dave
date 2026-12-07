@@ -84,8 +84,8 @@ impl Viewer {
             vertical_views: false,
             panel_extent: 120.,
             render_size: [1000, 720],
-            animate: [true; 3],
-            animation_enabled: [true; 3],
+            animate: [crate::music::benchmark_mode().is_none(); 3],
+            animation_enabled: [crate::music::benchmark_mode().is_none(); 3],
             last_interaction: [None; 3],
             resuming: [false; 3],
             animation_bases: cameras,
@@ -143,7 +143,7 @@ impl Viewer {
                     .update(cx, |this, cx| {
                         if this.music.poll() {
                             #[cfg(all(feature = "experimental-iox-tunnel", not(target_family = "wasm")))]
-                            if crate::experimental_tunnel::enabled() {
+                            if crate::experimental_tunnel::enabled() || crate::music::benchmark_mode().is_some() {
                                 log::info!("Visible Dave tunnel player: playing={} selected={} status={}", this.music.playing, this.music.selected, this.music.status);
                             }
                             cx.notify();
