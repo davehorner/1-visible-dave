@@ -74,17 +74,40 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: signed-release-windows
-      - name: Build standalone Windows GUI
+      - name: Build Windows GUI with static MSVC runtime
         run: cargo build --locked --release --target x86_64-pc-windows-msvc -p brain-viewer --bin visible-dave
+      - name: Install Bonjour runtime for startup test
+        shell: pwsh
+        run: |
+          if (!(Test-Path "$env:WINDIR/System32/dnssd.dll")) {
+            choco install bonjour --yes --no-progress
+            if ($LASTEXITCODE -notin @(0,3010)) { throw 'Bonjour installation failed' }
+          }
+      - name: Smoke test release EXE without requiring a GPU
+        shell: pwsh
+        run: ./scripts/test-windows-release.ps1 -ExePath target/x86_64-pc-windows-msvc/release/visible-dave.exe
       - name: Collect EXE
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force release | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/visible-dave.exe "release/visible-dave-$env:VERSION-windows-x86_64.exe"
+          @'
+          Visible Dave - Windows x86-64
+
+          Requires Windows 10/11 and the 64-bit Bonjour runtime (dnssd.dll).
+          Bonjour is the zeroconf Windows discovery backend and is required for EXE startup.
+          This release does not redistribute Apple's Bonjour DLLs or installer.
+          Obtain and install Bonjour separately under Apple's applicable terms.
+          See https://github.com/windy1/zeroconf-rs#prerequisites for the Windows requirement.
+          The MSVC runtime is statically linked; no separate Visual C++ runtime is needed.
+          Sigstore signatures verify these downloads; this EXE is not Authenticode-signed.
+          '@ | Set-Content release/README-WINDOWS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: native-windows
-          path: release/*.exe
+          path: |
+            release/visible-dave-${{ needs.version.outputs.version }}-windows-x86_64.exe
+            release/README-WINDOWS.txt
           if-no-files-found: error
 
   android:
@@ -184,8 +207,8 @@ jobs:
           set -euo pipefail
           cd release
           printf 'Version label: %s\nCommit: %s\nWorkflow: https://github.com/%s\nRun: https://github.com/%s/actions/runs/%s\n' "$TAG" "$COMMIT" "$GITHUB_WORKFLOW_REF" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > BUILD-INFO.txt
-          sha256sum -- *.apk *.exe BUILD-INFO.txt > SHA256SUMS
-          for file in *.apk *.exe BUILD-INFO.txt SHA256SUMS; do
+          sha256sum -- *.apk *.exe *.txt > SHA256SUMS
+          for file in *.apk *.exe *.txt SHA256SUMS; do
             cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
             cosign verify-blob --bundle "$file.sigstore.json" --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' "$file"
           done

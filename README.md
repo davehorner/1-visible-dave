@@ -12,6 +12,8 @@ Screenshots from the current published WASM viewer (December 6, 2026), showing i
 
 The [native release workflow](docs/releases.md) builds Android APK and Windows EXE downloads with checksums and Sigstore signatures. Android release signing uses a persistent key configured once through the setup script.
 
+Windows requires Bonjour (`dnssd.dll`) installed separately. Our downloads do not redistribute Apple's Bonjour DLLs or installer; see the [Windows runtime notes](docs/releases.md) and [Apple's Bonjour information](https://developer.apple.com/licensing-trademarks/bonjour/).
+
 The default view combines **skin, the MRI-segmented skull, and the detailed brain surface** in a registered cutaway. The skin is brown, the skull is gold, and the brain is white. **Coarse extraction mask** shows the locally computed extraction boundary. The masking pipeline uses intensity thresholds, physical-distance morphology, connected components, Gaussian filtering and hole filling. This is an approximate atlas-free method; it does not run ITKSkullStrip. The earlier Python/ITK outputs remain in `exports/` as references.
 
 In **All layers (cutaway)**, **Download scene STL (mm)** exports skin, skull and brain together at the current cutaway setting, with closed cut surfaces. **Download detailed brain STL (mm)** remains available separately; from the coarse-mask view it switches to the detailed brain surface. The skin and skull views each offer their own full-surface STL download. It preserves every triangle without decimation, uses life-size millimeter coordinates, and names the file `brain-intensity-derived-threshold-28-life-size-mm.stl` (with the current threshold). The coarse mask is an extraction boundary, not the recommended print surface. Detail remains limited by the original 1 x 1 x 1.5 mm MRI sampling. A GitHub repository button opens the source from the viewer.
@@ -222,7 +224,7 @@ In WASM, loss of either the scene or GPUI display GPU device shows a recovery no
 
 The build script compresses DICOM bytes only; it does not calculate masks or meshes. Decoding, masking, marching cubes and STL serialization execute at runtime on desktop, Android or in the browser. Native reconstruction runs on GPUI's background executor. Masking uses a 2 mm in-plane working grid; tissue meshing samples the native 256 × 256 × 124 MRI pixels at 1 × 1 × 1.5 mm. The largest connected surface is retained and coincident generated vertices are welded using a 0.0001 mm grid and neighboring-cell checks to avoid numerical cracks. The embedded series is uncompressed, implicit-VR little-endian, single-channel 16-bit MRI; this is not a general DICOM import application.
 
-GPUI is pinned to the `gpui-pre` 0.3.12 snapshot to match the mobile backend. GPUI Mobile is vendored at commit `5f6afdb570ac2d14f239c8b1e81e483392e9afdd` from <https://github.com/itsbalamurali/gpui-mobile>. `Cargo.lock` pins the dependency graph. The Inter font is distributed with its SIL Open Font License in `assets/Inter-OFL.txt`.
+GPUI is pinned to the `gpui-pre` 0.3.16 snapshot to match the mobile backend. GPUI Mobile is a submodule at commit `3352d2c` from <https://github.com/davehorner/gpui-mobile>, carrying our mobile adaptations of the upstream project. `Cargo.lock` pins the dependency graph. The Inter font is distributed with its SIL Open Font License in `assets/Inter-OFL.txt`.
 
 ## Skull segmentation in Rust
 

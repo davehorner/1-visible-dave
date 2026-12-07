@@ -7,12 +7,28 @@ publishing, or a selected source ref for an unpublished rehearsal). It uploads:
 - `visible-dave-VERSION-windows-x86_64.exe` (GUI executable with static MSVC runtime)
 - `visible-dave-VERSION-android-arm64.apk` (Android release-key signed APK)
 - `SHA256SUMS` and `BUILD-INFO.txt`
+- `README-WINDOWS.txt` with runtime prerequisites
 - A `.sigstore.json` signature bundle for each of those files
 
 Every bundle is signed with GitHub Actions OIDC through Sigstore and verified
 before publishing. This requires no Windows certificate or stored Sigstore key.
 The EXE has a verifiable release signature, but no Authenticode publisher signature;
 Sigstore does not remove Windows SmartScreen prompts.
+
+The Windows EXE requires the **64-bit Bonjour runtime** (`dnssd.dll`) even before
+LAN discovery is selected, because zeroconf links its Windows backend at startup.
+See [zeroconf's Windows prerequisites](https://github.com/windy1/zeroconf-rs#prerequisites).
+The EXE is not fully self-contained; its MSVC runtime is static, but Bonjour must
+be installed. CI installs Bonjour and runs a headless CLI startup smoke test.
+Our downloads **do not redistribute Apple's Bonjour DLLs or installer**. Obtain
+Bonjour separately under Apple's applicable terms. The workflow uploads only our
+named EXE and Windows instructions from the Windows build; installing Bonjour on
+a CI runner does not add its binaries to the download.
+
+The vendored zeroconf README points to [Apple's Bonjour information and
+licensing resources](https://developer.apple.com/licensing-trademarks/bonjour/).
+Apple describes the open-source implementation as Apache 2.0; that is distinct
+from asserting redistribution rights for an Apple-supplied Windows binary package.
 
 ## One-time Android key setup
 
