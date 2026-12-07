@@ -71,9 +71,12 @@ and launch it normally; the environment is set only for the test process.
 
 The patch and upstream regression test are on
 [davehorner/iceoryx2, android-named-shared-memory](https://github.com/davehorner/iceoryx2/tree/android-named-shared-memory).
-No upstream PR has been opened. Upstream contribution conventions require an
-issue-linked branch/commit and the contributor's Eclipse Contributor Agreement
-before submission.
+The Android patch is submitted for design review in
+[upstream draft PR #2320](https://github.com/eclipse-iceoryx/iceoryx2/pull/2320),
+tracking [issue #2319](https://github.com/eclipse-iceoryx/iceoryx2/issues/2319),
+from the fork's `iox2-2319-android-named-shared-memory` branch. The draft links
+the isolated viewer experiment branch and controlled comparison results.
+Contributor ECA/email association remains unverified and is noted in the PR.
 
 ## Isolated transport test
 
