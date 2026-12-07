@@ -1,0 +1,79 @@
+# Signed APK and EXE releases
+
+The **Signed APK and EXE release** workflow builds Windows x86-64 and Android
+arm64 release binaries from the same immutable Git tag/commit. It uploads:
+
+- `visible-dave-VERSION-windows-x86_64.exe` (GUI executable with static MSVC runtime)
+- `visible-dave-VERSION-android-arm64.apk` (Android release-key signed APK)
+- `SHA256SUMS` and `BUILD-INFO.txt`
+- A `.sigstore.json` signature bundle for each of those files
+
+Every bundle is signed with GitHub Actions OIDC through Sigstore and verified
+before publishing. This requires no Windows certificate or stored Sigstore key.
+The EXE has a verifiable release signature, but no Authenticode publisher signature;
+Sigstore does not remove Windows SmartScreen prompts.
+
+## One-time Android key setup
+
+Run on Windows with PowerShell 7, a JDK (`JAVA_HOME`) and authenticated GitHub CLI:
+
+```powershell
+./scripts/configure-release-signing.ps1
+```
+
+This generates a persistent Android release keystore and uploads four encrypted
+repository secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+`ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. It never prints private key or
+password contents. Reruns reuse the same key. `-SkipUpload` prepares only local
+files; `-Directory PATH` chooses their location.
+
+The default backup directory is `%LOCALAPPDATA%/VisibleDave/release-signing`.
+Its ACL is restricted to the current Windows user. The password backup uses
+Windows DPAPI, bound to that user/machine; it is not a portable password-manager
+backup. Preserve the keystore and arrange independent recovery of its password
+before retiring that Windows account/machine. Losing or rotating the signing key
+prevents normal updates to existing APK installations.
+
+The existing development APK uses a different debug key. Switching an existing
+phone from a debug install to this release key may require removing the debug app
+first; the workflow does not uninstall anything or alter connected phones.
+
+## Trigger a release
+
+Commit/push the tested source, workflow and mobile submodule pointer first, then:
+
+```powershell
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+Tag pushes build, sign and publish a GitHub release. Tags must have the form
+`vMAJOR.MINOR.PATCH` with an optional prerelease suffix. Hyphenated tags create
+prereleases. Android `versionName` follows the tag; its increasing `versionCode`
+is derived from the workflow run number/attempt.
+
+For a rehearsal, manually run the workflow with an **existing tag** and leave
+**publish** off. It still builds and signs real binaries, saving them as the
+`signed-release` workflow artifact, but does not create a GitHub release. Missing
+Android secrets fail early. Existing releases are not silently overwritten.
+
+## Verify a download
+
+Install Cosign, download the file and its signature bundle, and use the expected
+release tag (replace `v0.2.0` with the tag you downloaded):
+
+```sh
+cosign verify-blob visible-dave-0.2.0-windows-x86_64.exe \
+  --bundle visible-dave-0.2.0-windows-x86_64.exe.sigstore.json \
+  --certificate-identity 'https://github.com/davehorner/1-visible-dave/.github/workflows/release.yml@refs/tags/v0.2.0' \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com'
+```
+
+The same command works for APKs and `SHA256SUMS`. After verifying the checksum
+manifest's signature, `sha256sum -c SHA256SUMS` verifies the downloaded binaries
+and build information. Manual runs use the workflow branch's identity (for
+example `@refs/heads/main`) rather than the built tag; choose that expected
+identity explicitly. `BUILD-INFO.txt` records both the source commit and workflow.
+
+Official references: [Android app signing](https://developer.android.com/studio/publish/app-signing)
+and [Sigstore blob signing](https://docs.sigstore.dev/cosign/signing/signing_with_blobs/).

@@ -1,0 +1,203 @@
+name: Signed APK and EXE release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to build (for example v0.2.0)
+        required: true
+        type: string
+      publish:
+        description: Publish a GitHub release (otherwise keep workflow artifacts only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+concurrency:
+  group: native-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      code: ${{ steps.version.outputs.code }}
+      commit: ${{ steps.version.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - id: version
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          BUILD_ATTEMPT: ${{ github.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo 'Expected a vMAJOR.MINOR.PATCH[-prerelease] tag'; exit 1; }
+          ((BUILD_ATTEMPT < 100))
+          code=$((BUILD_NUMBER * 100 + BUILD_ATTEMPT))
+          ((code > 1 && code <= 2100000000))
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: 2
+      RUSTFLAGS: -C target-feature=+crt-static
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: signed-release-windows
+      - name: Build standalone Windows GUI
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc -p brain-viewer --bin visible-dave
+      - name: Collect EXE
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/visible-dave.exe "release/visible-dave-$env:VERSION-windows-x86_64.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-windows
+          path: release/*.exe
+          if-no-files-found: error
+
+  android:
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: 2
+      VISIBLE_DAVE_VERSION: ${{ needs.version.outputs.version }}
+      VISIBLE_DAVE_VERSION_CODE: ${{ needs.version.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Restore Android release key
+        shell: pwsh
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          foreach ($name in @('KEYSTORE_BASE64','ANDROID_KEYSTORE_PASSWORD','ANDROID_KEY_ALIAS','ANDROID_KEY_PASSWORD')) {
+            if (![Environment]::GetEnvironmentVariable($name)) { throw "Missing repository secret $name. Run scripts/configure-release-signing.ps1 first." }
+          }
+          $keyPath = Join-Path $env:RUNNER_TEMP 'visible-dave-release.p12'
+          [IO.File]::WriteAllBytes($keyPath, [Convert]::FromBase64String($env:KEYSTORE_BASE64))
+          "ANDROID_KEYSTORE_PATH=$keyPath" >> $env:GITHUB_ENV
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install pinned Android toolchain
+        shell: pwsh
+        run: |
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358'
+          if ($LASTEXITCODE) { throw 'Android SDK installation failed' }
+          "ANDROID_NDK_HOME=$env:ANDROID_HOME/ndk/28.2.13676358" >> $env:GITHUB_ENV
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: signed-release-android
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build signed release APK
+        shell: pwsh
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./scripts/build-android.ps1 -ReleaseApk
+      - name: Verify and collect APK
+        shell: pwsh
+        run: |
+          & "$env:ANDROID_HOME/build-tools/35.0.0/apksigner.bat" verify --verbose --print-certs android/app/build/outputs/apk/release/app-release.apk
+          if ($LASTEXITCODE) { throw 'APK signature verification failed' }
+          New-Item -ItemType Directory -Force release | Out-Null
+          Copy-Item android/app/build/outputs/apk/release/app-release.apk "release/visible-dave-$env:VISIBLE_DAVE_VERSION-android-arm64.apk"
+      - name: Remove runner signing key
+        if: always()
+        shell: pwsh
+        run: |
+          $keyPath = Join-Path $env:RUNNER_TEMP 'visible-dave-release.p12'
+          if (Test-Path -LiteralPath $keyPath) { Remove-Item -LiteralPath $keyPath -Force }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-android
+          path: release/*.apk
+          if-no-files-found: error
+
+  sign-and-release:
+    needs: [version, windows, android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          merge-multiple: true
+          path: release
+      - uses: sigstore/cosign-installer@v4.1.0
+      - name: Hash, sign and verify downloads
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+          COMMIT: ${{ needs.version.outputs.commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release
+          printf 'Tag: %s\nCommit: %s\nWorkflow: https://github.com/%s\nRun: https://github.com/%s/actions/runs/%s\n' "$TAG" "$COMMIT" "$GITHUB_WORKFLOW_REF" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > BUILD-INFO.txt
+          sha256sum -- *.apk *.exe BUILD-INFO.txt > SHA256SUMS
+          for file in *.apk *.exe BUILD-INFO.txt SHA256SUMS; do
+            cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
+            cosign verify-blob --bundle "$file.sigstore.json" --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' "$file"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-release
+          path: release/*
+          if-no-files-found: error
+      - name: Publish complete GitHub release
+        if: github.event_name == 'push' || inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--repo "$GITHUB_REPOSITORY" --verify-tag --title "Visible Dave $TAG" --generate-notes)
+          if [[ "$TAG" == *-* ]]; then args+=(--prerelease); fi
+          gh release create "$TAG" release/* "${args[@]}"

@@ -21,3 +21,7 @@
 /assets/models.json
 /vendor/forma/
 /vendor/ITKSkullStrip/
+*.jks
+*.keystore
+*.p12
+*.pfx

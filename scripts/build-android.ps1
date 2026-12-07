@@ -1,5 +1,11 @@
-param([switch]$CheckOnly, [switch]$DebugBuild)
+param([switch]$CheckOnly, [switch]$DebugBuild, [switch]$ReleaseApk)
 $ErrorActionPreference = 'Stop'
+if ($ReleaseApk -and $DebugBuild) { throw 'ReleaseApk requires the optimized Rust build' }
+if ($ReleaseApk) {
+    foreach ($name in @('ANDROID_KEYSTORE_PATH','ANDROID_KEYSTORE_PASSWORD','ANDROID_KEY_ALIAS','ANDROID_KEY_PASSWORD')) {
+        if (![Environment]::GetEnvironmentVariable($name)) { throw "Missing release signing variable: $name" }
+    }
+}
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $sdkPath = $env:ANDROID_HOME
 if (!$sdkPath) { $sdkPath = Join-Path $env:LOCALAPPDATA 'Android/Sdk' }
@@ -29,7 +35,7 @@ try {
         return
     }
     $profile = if ($DebugBuild) { 'debug' } else { 'release' }
-    $cargoArgs = @('build','-p','brain-viewer','--lib','--target','aarch64-linux-android')
+    $cargoArgs = @('build','--locked','-p','brain-viewer','--lib','--target','aarch64-linux-android')
     if (!$DebugBuild) { $cargoArgs += '--release' }
     & cargo @cargoArgs
     if ($LASTEXITCODE) { throw 'Android Rust build failed' }
@@ -38,7 +44,8 @@ try {
     Copy-Item -LiteralPath "target/aarch64-linux-android/$profile/libbrain_viewer.so" -Destination $destination
     Push-Location (Join-Path $projectRoot 'android')
     try {
-        & .\gradlew.bat assembleDebug
+        $gradleTask = if ($ReleaseApk) { 'assembleRelease' } else { 'assembleDebug' }
+        & .\gradlew.bat --no-daemon $gradleTask
         if ($LASTEXITCODE) { throw 'APK packaging failed' }
     } finally { Pop-Location }
 } finally { Pop-Location }
