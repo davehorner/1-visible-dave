@@ -159,7 +159,7 @@ class Trial:
         at = time.monotonic()
         if int(adb("shell", "pidof", APP).strip()) != self.phone_pid:
             raise RuntimeError("phone process died or restarted")
-        output = adb("shell", f"run-as {APP} sh -c 'cat /proc/{self.phone_pid}/stat; cat /proc/{self.phone_pid}/smaps_rollup'")
+        output = adb("shell", f"run-as {APP} sh -c 'cat /proc/{self.phone_pid}/stat; cat /proc/{self.phone_pid}/smaps_rollup; cat /proc/meminfo'")
         lines = output.splitlines()
         fields = lines[0].rsplit(")", 1)[1].split()
         ticks = int(fields[11]) + int(fields[12])
@@ -172,6 +172,7 @@ class Trial:
                "desktop_pid": self.desktop.pid, "phone_pss_kb": rollup["Pss"],
                "phone_swap_pss_kb": rollup["SwapPss"], "phone_rss_kb": rollup["Rss"],
                "phone_shmem_pss_kb": rollup.get("Pss_Shmem"),
+               "phone_system_mem_available_kb": rollup.get("MemAvailable"),
                "desktop_rss_bytes": memory.rss, "desktop_private_bytes": memory.private,
                "desktop_system_cpu_percent": psutil.cpu_percent(),
                "desktop_status": self.desktop_logs[-1].snapshot(), "phone_status": self.phone_log.snapshot()}
@@ -256,6 +257,7 @@ def main():
                           "native_uncompressed_bytes": native.file_size, "native_zip_bytes": native.compress_size}
     assert adb("shell", "getconf", "CLK_TCK").strip() == "100", "update CPU tick conversion for this phone"
     metadata = {"apk_sizes": apks, "runtime_apk": apks["tunnel"], "exe_sha256": sha(EXE),
+                "sampler_sha256": sha(Path(__file__)),
                 "order": ["direct", "tunnel", "tunnel", "direct"], "foreground_s": 40,
                 "groups_s": 40, "background_s": 60, "warmup_min_s": 35,
                 "sample_interval_s": 5, "cpu_unit": "100% = one fully occupied CPU core",
