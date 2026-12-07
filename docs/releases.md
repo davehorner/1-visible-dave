@@ -1,7 +1,8 @@
 # Signed APK and EXE releases
 
 The **Signed APK and EXE release** workflow builds Windows x86-64 and Android
-arm64 release binaries from the same immutable Git tag/commit. It uploads:
+arm64 release binaries from the same immutable commit (the version tag when
+publishing, or a selected source ref for an unpublished rehearsal). It uploads:
 
 - `visible-dave-VERSION-windows-x86_64.exe` (GUI executable with static MSVC runtime)
 - `visible-dave-VERSION-android-arm64.apk` (Android release-key signed APK)
@@ -53,10 +54,12 @@ Tag pushes build, sign and publish a GitHub release. Tags must have the form
 prereleases. Android `versionName` follows the tag; its increasing `versionCode`
 is derived from the workflow run number/attempt.
 
-For a rehearsal, manually run the workflow with an **existing tag** and leave
-**publish** off. It still builds and signs real binaries, saving them as the
+For a rehearsal, manually run the workflow with a version label such as
+`v0.2.0-ci.1`, **source_ref** set to `main` (or a commit), and **publish** off.
+No tag is required or created. It still builds and signs real binaries, saving them as the
 `signed-release` workflow artifact, but does not create a GitHub release. Missing
-Android secrets fail early. Existing releases are not silently overwritten.
+Android secrets fail early. Selecting **publish** requires an existing tag and
+builds that tag, ignoring **source_ref**. Existing releases are not silently overwritten.
 
 ## Verify a download
 
