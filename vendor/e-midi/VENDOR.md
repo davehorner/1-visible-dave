@@ -1,3 +1,5 @@
+This snapshot is retained for regression checks and reference. Viewer builds use published e_midi/e_midi_shared 0.2.0 from crates.io, not this directory.
+
 # e_midi development snapshot
 
 Based on davehorner/e_midi commit
