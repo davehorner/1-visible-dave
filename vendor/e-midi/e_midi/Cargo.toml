@@ -11,6 +11,65 @@ repository = "https://github.com/davehorner/e_midi/"
 keywords = ["midi", "music", "audio", "player", "interactive"]
 categories = ["multimedia::audio", "command-line-utilities"]
 rust-version = "1.89"
+# Keep local experiments and media out of published crates.
+include = [
+  "CHANGELOG.md",
+  "Cargo.toml",
+  "LAST_RELEASE",
+  "README.md",
+  "build.rs",
+  "build_native.rs",
+  "examples/demo_focus_resize_move_play_resume.rs",
+  "examples/inspect_score.rs",
+  "examples/musicxml_to_timeline.rs",
+  "examples/network_session.rs",
+  "examples/simple.rs",
+  "midi/0-song-entertainer.mid",
+  "midi/1-song-maple.mid",
+  "midi/2-song-winners.mid",
+  "midi/README.MIDI.md",
+  "midi/alert.mid",
+  "midi/coin.mid",
+  "midi/confirm.mid",
+  "midi/error.mid",
+  "midi/error_2.mid",
+  "midi/notice.mid",
+  "midi/panic.mid",
+  "midi/panic_2.mid",
+  "midi/powerup.mid",
+  "midi/success.mid",
+  "midi/success_2.mid",
+  "midi/warning.mid",
+  "src/arrangement.rs",
+  "src/audio.rs",
+  "src/audio_ipc.rs",
+  "src/bin/e_midi_demo01.rs",
+  "src/bin/e_midi_demo02.rs",
+  "src/bin/e_midi_ipc_player.rs",
+  "src/browser.rs",
+  "src/browser_audio.js",
+  "src/browser_gateway.rs",
+  "src/browser_session.rs",
+  "src/cli.rs",
+  "src/ipc/events.rs",
+  "src/ipc/mod.rs",
+  "src/ipc/music_sync_publisher.rs",
+  "src/ipc/music_sync_subscriber.rs",
+  "src/ipc/publisher.rs",
+  "src/ipc/service.rs",
+  "src/ipc/subscriber.rs",
+  "src/ipc/types.rs",
+  "src/lib.rs",
+  "src/main.rs",
+  "src/native.rs",
+  "src/network.rs",
+  "src/session_transport.rs",
+  "src/portable.rs",
+  "src/session.rs",
+  "src/tui.rs",
+  "src/types.rs",
+  "tests/browser-audio.test.mjs"
+]
 
 autobins = false
 
@@ -22,6 +81,7 @@ web-network = ["web", "dep:web-sys", "dep:serde", "dep:serde_json", "dep:sha2"]
 audio = ["dep:cpal"]
 audio-ipc = ["audio", "dep:e_midi_shared", "dep:iceoryx2", "dep:serde_json"]
 network = ["audio", "dep:tungstenite", "dep:getrandom", "dep:zenoh", "dep:serde", "dep:serde_json", "dep:sha2"]
+network-iox = ["network", "dep:iceoryx2"]
 zeroconf-discovery = ["network", "dep:zeroconf"]
 uses_gstreamer = ["native", "dep:gstreamer", "dep:gstreamer-player", "dep:glib"]
 uses_rodio = ["native", "dep:rodio"]
@@ -96,3 +156,7 @@ required-features = ["native"]
 name = "e_midi_ipc_player"
 path = "src/bin/e_midi_ipc_player.rs"
 required-features = ["native"]
+
+[[example]]
+name = "network_session"
+required-features = ["network"]

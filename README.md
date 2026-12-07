@@ -33,7 +33,9 @@ Native Android continues music in the background with a media notification and
 a Pause action. Its process-wide player and single-mesh cache preserve playback
 and the loaded surface when the viewer activity is recreated.
 
-The viewers use the published [e_midi 0.2.0 crate](https://crates.io/crates/e_midi/0.2.0)
+The viewers patch [e_midi 0.2.0](https://crates.io/crates/e_midi/0.2.0) with a
+[development copy](vendor/e-midi/VENDOR.md) adding opt-in iceoryx2 session transport.
+The same library changes live in `C:\w\e_midi`. Builds use it
 with default features disabled: WASM enables `web-network`, desktop enables `audio-ipc`
 and `zeroconf-discovery`, and Android enables `zeroconf-discovery`. The catalog
 contains three Joplin pieces and twelve short effects. Parsing, synthesis and

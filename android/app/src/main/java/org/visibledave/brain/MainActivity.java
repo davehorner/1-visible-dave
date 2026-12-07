@@ -11,7 +11,7 @@ public final class MainActivity extends android.app.NativeActivity {
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
             && getIntent().getBooleanExtra("emidi-tunnel", false)) {
             try {
-                java.io.File root = new java.io.File(getFilesDir(), "iceoryx2");
+                java.io.File root = new java.io.File(getFilesDir(), "iceoryx2-sync-v1");
                 java.io.File shm = new java.io.File(root, "shm");
                 if (!shm.isDirectory() && !shm.mkdirs()) throw new java.io.IOException("Cannot create IPC directory");
                 android.system.Os.chmod(shm.getAbsolutePath(), 0700);

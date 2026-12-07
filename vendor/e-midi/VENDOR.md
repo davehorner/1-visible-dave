@@ -1,37 +1,26 @@
-This snapshot is retained for regression checks and reference. Viewer builds use published e_midi/e_midi_shared 0.2.0 from crates.io, not this directory.
+# e_midi development copy
 
-# e_midi development snapshot
+Based on published e_midi/e_midi_shared 0.2.0 source from davehorner/e_midi
+develop (9cc2f11), with unreleased network-iox changes mirrored in C:\w\e_midi.
+The viewer selects this copy through its crates.io patch until that feature is
+released. The MIT license is preserved. Only tracked upstream songs and source
+were copied; unrelated local media and experiments are excluded.
 
-Based on davehorner/e_midi commit
-`9b780ecf880f0ddf8679863215e8d80c0a976974` (published e_midi 0.1.15), with
-development versions e_midi/e_midi_shared 0.2.0. These versions are not published.
-The upstream MIT license is preserved in LICENSE. Only tracked upstream MIDI
-assets were copied; unrelated local media from the author's checkout is excluded.
+The tested library transport is committed in the standalone repository as
+`b8ed611` (develop); it has not been published as a new crate version.
 
-Changes live inside the actual e_midi library, not a parallel viewer player:
+The transport and gateway adapter live inside the actual e_midi library.
+Player::use_ipc_network(true) makes normal network controls use the bounded
+e_midi_sync_v1 iceoryx2 service. A managed iceoryx2/Zenoh tunnel extends it across
+machines. The same scheduler owns clock estimation, scheduled starts, catch-up,
+parts and group gates. The browser gateway shares the bus and retains the same
+WebSocket protocol. Direct Zenoh remains the default without this option.
 
-- iceoryx2 0.10.1 and a versioned JSON service, e_midi_events_v010. Both ends
-  must migrate; old 0.7 shared-memory descriptors are not compatible.
-- Optional `network` and `zeroconf-discovery` features with TCP-only Zenoh
-  1.10.2 and zeroconf 0.18.0, including the vendored Android backend.
-- Catalog hashing, periodic clock estimates, two-second scheduled transport,
-  bounded queues, telemetry and session cleanup.
-- Score-derived bar starts honoring MIDI tempo/meter changes, plus alternating
-  host/guest output with short ramps and sustained-note continuity.
-- Original note track IDs and score-part metadata, plus explicit multi-group
-  call/response/unison arrangements. A/B part and cue-length controls live in
-  the viewer; the arrangement and audio scheduling live inside e_midi.
-- Shared JSON subscriber accepts zero-padded payloads from its publisher.
+The viewer's experimental-iox-tunnel feature enables the new native path.
+Native tunnel dependencies do not enter WASM. Android needs the consumer-side
+shared-memory patch in vendor/iceoryx2-pal-posix; its zeroconf NSD patch also stays
+in the viewer. CPAL 0.18.2 is unpatched crates.io. The standalone e_midi repository
+contains neither vendored dependency.
 
-The final application workspace patches zeroconf for Android NSD support. CPAL 0.18.2 is consumed directly from crates.io and includes upstream Android timestamp fixes. No CPAL vendor patch is needed. This standalone workspace applies the zeroconf patch for library tests. Applications use normal Player methods: start_network(Options),
-network_status(), play_together(), trade_bars(), pause_together(), leave_network().
-No network session starts by default. WASM enables `web-network`, using the
-shared Rust session protocol and arrangement engine over WebSocket. Native
-network sessions expose a bounded, token-paired WebSocket gateway on port+1.
-Browser audio uses scheduled Web Audio starts, output-clock estimates, part
-filtering and group gain ramps, with no Zenoh or CPAL dependency in WASM.
-
-See ../../docs/network-music.md for usage, live-test results and limitations.
-The network_session example provides a reproducible desktop audio/LAN smoke test.
-
-The dependency refresh mirrors davehorner/e_midi branch `deps/cpal018-and-refresh` at `7ac8334`, including CPAL 0.18.2, the coordinated Rodio/Midir upgrade, modern native/browser dependencies and the MusicXML/hash regression tests. The lightweight vendor workspace and its Android zeroconf override remain local application integration.
+See ../../docs/tunnel-synchronized-playback.md for live application results,
+matching mirror capacities, build settings and software drift measurements.

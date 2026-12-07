@@ -1,5 +1,9 @@
 # iceoryx2 / Zenoh tunnel experiment
 
+The scheduled-session integration is now implemented and tested in the actual
+desktop, Android and WASM viewers. See [current synchronized tunnel results](tunnel-synchronized-playback.md).
+The sections below retain the earlier shared-memory and immediate-command experiments.
+
 Tested December 7, 2026 with released iceoryx2 and link/carrier crates **0.10.1**,
 Zenoh **1.10.2**, and crates.io **e_midi_shared 0.2.0**.
 

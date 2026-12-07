@@ -1,10 +1,10 @@
 //! Bounded follower-only WebSocket adapter to the existing Zenoh session.
-use crate::{network::TOPIC, session::Packet};
+use crate::{session::Packet, session_transport::Bus};
 use std::{
     net::{TcpListener, TcpStream},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc, Arc,
+        Arc,
     },
     time::Duration,
 };
@@ -13,7 +13,6 @@ use tungstenite::{
     protocol::WebSocketConfig,
     Message,
 };
-use zenoh::Wait;
 
 fn origin_allowed(origin: &str) -> bool {
     if origin == "https://dave.thehorners.com" {
@@ -32,11 +31,7 @@ fn origin_allowed(origin: &str) -> bool {
             .is_ok_and(|ip| ip.is_private() || ip.is_loopback())
         || authority.starts_with("[::1]")
 }
-pub(crate) fn start(
-    session: zenoh::Session,
-    port: u16,
-    stop: Arc<AtomicBool>,
-) -> anyhow::Result<String> {
+pub(crate) fn start(session: Bus, port: u16, stop: Arc<AtomicBool>) -> anyhow::Result<String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
     let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
@@ -75,7 +70,7 @@ pub(crate) fn start(
 }
 fn client(
     stream: TcpStream,
-    session: zenoh::Session,
+    session: Bus,
     stop: Arc<AtomicBool>,
     token: &str,
 ) -> anyhow::Result<()> {
@@ -113,16 +108,8 @@ fn client(
     let mut ws = tungstenite::accept_hdr_with_config(stream, check, Some(config))?;
     ws.get_mut()
         .set_read_timeout(Some(Duration::from_millis(10)))?;
-    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(32);
-    let _subscriber = session
-        .declare_subscriber(TOPIC)
-        .callback(move |s| {
-            if s.payload().len() <= 4096 {
-                let _ = tx.try_send(s.payload().to_bytes().into_owned());
-            }
-        })
-        .wait()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let subscription = session.subscribe(32)?;
+    let rx = &subscription.rx;
     let mut identity = None;
     let result = (|| -> anyhow::Result<()> {
         while !stop.load(Ordering::Relaxed) {
@@ -147,10 +134,7 @@ fn client(
                         _ => false,
                     };
                     if permitted {
-                        session
-                            .put(TOPIC, text.as_bytes())
-                            .wait()
-                            .map_err(|e| anyhow::anyhow!("{e}"))?;
+                        session.send(text.as_bytes())?;
                     }
                 }
                 Ok(Message::Close(_)) => break,
@@ -167,7 +151,7 @@ fn client(
     })();
     if let Some((node, host)) = identity {
         let bytes = serde_json::to_vec(&Packet::Leave { node, host })?;
-        let _ = session.put(TOPIC, bytes).wait();
+        let _ = session.send(&bytes);
     }
     let _ = ws.close(None);
     result
@@ -175,6 +159,9 @@ fn client(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::network::TOPIC;
+    use std::sync::mpsc;
+    use zenoh::Wait;
     #[test]
     fn browser_origin_is_scoped_to_viewer_and_local_pages() {
         assert!(origin_allowed("https://dave.thehorners.com"));
@@ -195,7 +182,12 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         drop(listener);
         let stop = Arc::new(AtomicBool::new(false));
-        let endpoint = start(session.clone(), port, stop.clone()).unwrap();
+        let endpoint = start(
+            Bus::zenoh(session.clone(), stop.clone()),
+            port,
+            stop.clone(),
+        )
+        .unwrap();
         let (tx, rx) = mpsc::sync_channel(16);
         let _sub = session
             .declare_subscriber(TOPIC)

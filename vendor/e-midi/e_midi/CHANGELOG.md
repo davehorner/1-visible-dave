@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Optional network-iox session bus for synchronized playback, groups and catch-up over local iceoryx2 or an external Zenoh tunnel; the browser gateway shares the transport.
+
+## [0.2.0] - 2026-12-07
+
+### Added
+
+- Synchronized native and browser LAN playback, score-derived bars, parts, group arrangements, and late-join catch-up.
+- Optional Zenoh networking and zeroconf discovery. Android NSD support requires the consumer-side zeroconf patch documented in support/NETWORK_PLAYBACK.md.
+
+### Changed
+
+- Upgrade released CPAL to 0.18.2 (upstream Android timing fix), Rodio to 0.23, Midir to 0.11.2, and refresh direct dependencies within the declared Rust-version limit.
+
+- Upgrade iceoryx2 to 0.10.1 and isolate the incompatible JSON event bus as `e_midi_events_v010`. Both IPC peers must upgrade.
+
+### Fixed
+
+- Windows delayed WebSocket handshakes and padded IPC payload decoding.
+
 ## [0.1.15](https://github.com/davehorner/e_midi/compare/e_midi-v0.1.14...e_midi-v0.1.15) - 2026-12-06
 
 ### Added

@@ -18,6 +18,8 @@ pub use native::*;
 
 #[cfg(all(feature = "network", not(target_family = "wasm")))]
 mod browser_gateway;
+#[cfg(all(feature = "network", not(target_family = "wasm")))]
+mod session_transport;
 #[cfg(all(feature = "web-network", target_family = "wasm"))]
 mod browser_session;
 #[cfg(any(feature = "network", feature = "web-network"))]

@@ -19,7 +19,7 @@ pub fn configure() -> Result<()> {
         let config_path = std::path::Path::new(&root).join("iceoryx2.toml");
         std::fs::write(
             &config_path,
-            format!("[global]\nroot-path = {}\n", serde_json::to_string(&root)?),
+            format!("[global]\nroot-path = {}\n[defaults.publish-subscribe]\nmax-publishers = 16\nmax-subscribers = 16\nsubscriber-max-buffer-size = 32\n", serde_json::to_string(&root)?),
         )?;
         let path = iceoryx2_bb_system_types::file_path::FilePath::new(
             config_path
@@ -77,8 +77,8 @@ fn run() -> Result<()> {
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let carrier = ZenohCarrier::create(config).map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let mut link = Link::new(node, Tunnel::new(carrier, ipc_config))
-        .with_filter(|name: &ServiceName| name.as_str() == "e_midi_events_v010");
-    log::info!("Visible Dave experimental tunnel ready; service=e_midi_events_v010");
+        .with_filter(|name: &ServiceName| matches!(name.as_str(), "e_midi_events_v010" | "e_midi_sync_v1"));
+    log::info!("Visible Dave experimental tunnel ready; services=e_midi_events_v010,e_midi_sync_v1");
     loop {
         link.discover().map_err(|e| anyhow::anyhow!("{e:?}"))?;
         link.propagate().map_err(|e| anyhow::anyhow!("{e:?}"))?;

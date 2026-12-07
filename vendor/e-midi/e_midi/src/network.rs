@@ -1,5 +1,6 @@
 //! Opt-in LAN music sessions: Zenoh transport, clock estimates and scheduled PCM.
 use crate::session::{catalog, hash, Estimate, Packet, TransportRequest};
+use crate::session_transport::Bus;
 use crate::{audio::Engine, portable::embedded_songs};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -95,6 +96,13 @@ impl Handle {
         let _ = self.tx.try_send(Command::Request(command));
     }
     pub(crate) fn start(engine: Weak<Mutex<Engine>>, options: Options) -> Self {
+        Self::start_transport(engine, options, false)
+    }
+    pub(crate) fn start_transport(
+        engine: Weak<Mutex<Engine>>,
+        options: Options,
+        ipc: bool,
+    ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let status = Arc::new(Mutex::new(Status {
             active: true,
@@ -108,7 +116,7 @@ impl Handle {
         let stopping = stop.clone();
         let audio = engine.clone();
         std::thread::spawn(move || {
-            if let Err(e) = run(audio, options, rx, &stopping, &shared) {
+            if let Err(e) = run(audio, options, rx, &stopping, &shared, ipc) {
                 let mut s = shared.lock().unwrap();
                 s.message = format!("Network: {e}");
                 s.active = false;
@@ -163,12 +171,9 @@ impl Clock {
         self.start + Duration::from_secs_f64(((local_ms - self.epoch) / 1000.).max(0.))
     }
 }
-fn send(session: &zenoh::Session, packet: &Packet) -> anyhow::Result<()> {
+fn send(session: &Bus, packet: &Packet) -> anyhow::Result<()> {
     let bytes = serde_json::to_vec(packet)?;
-    session
-        .put(TOPIC, bytes)
-        .wait()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    session.send(&bytes)?;
     Ok(())
 }
 
@@ -178,6 +183,7 @@ fn run(
     commands: mpsc::Receiver<Command>,
     stop: &Arc<AtomicBool>,
     status: &Arc<Mutex<Status>>,
+    ipc: bool,
 ) -> anyhow::Result<()> {
     let id = format!(
         "{:x}-{}",
@@ -186,42 +192,57 @@ fn run(
     );
     let clock = Clock::new();
     let catalog = catalog();
-    let mut config = zenoh::Config::default();
-    config
-        .insert_json5("mode", "\"peer\"")
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    config
-        .insert_json5("scouting/multicast/enabled", "false")
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let endpoint = if options.host {
-        None
-    } else if let Some(endpoint) = options.endpoint.clone() {
-        Some(endpoint)
+    let (session, endpoint) = if ipc {
+        #[cfg(feature = "network-iox")]
+        {
+            (
+                Bus::ipc(stop.clone())?,
+                Some("iceoryx2/e_midi_sync_v1".to_owned()),
+            )
+        }
+        #[cfg(not(feature = "network-iox"))]
+        {
+            anyhow::bail!("network-iox feature is required");
+        }
     } else {
-        status.lock().unwrap().message = "Discovering _e-midi._tcp with Zeroconf".into();
-        Some(discover(stop)?)
+        let mut config = zenoh::Config::default();
+        config
+            .insert_json5("mode", "\"peer\"")
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        config
+            .insert_json5("scouting/multicast/enabled", "false")
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let endpoint = if options.host {
+            None
+        } else if let Some(endpoint) = options.endpoint.clone() {
+            Some(endpoint)
+        } else {
+            status.lock().unwrap().message = "Discovering _e-midi._tcp with Zeroconf".into();
+            Some(discover(stop)?)
+        };
+        if options.host {
+            config
+                .insert_json5(
+                    "listen/endpoints",
+                    &format!("[\"tcp/0.0.0.0:{}\"]", options.port),
+                )
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+        } else {
+            config
+                .insert_json5("listen/endpoints", "[]")
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            config
+                .insert_json5(
+                    "connect/endpoints",
+                    &serde_json::to_string(&vec![endpoint.as_ref().unwrap()])?,
+                )
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+        }
+        let session = zenoh::open(config)
+            .wait()
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        (Bus::zenoh(session, stop.clone()), endpoint)
     };
-    if options.host {
-        config
-            .insert_json5(
-                "listen/endpoints",
-                &format!("[\"tcp/0.0.0.0:{}\"]", options.port),
-            )
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-    } else {
-        config
-            .insert_json5("listen/endpoints", "[]")
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        config
-            .insert_json5(
-                "connect/endpoints",
-                &serde_json::to_string(&vec![endpoint.as_ref().unwrap()])?,
-            )
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-    }
-    let session = zenoh::open(config)
-        .wait()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
     log::info!(
         "e_midi connected role={} endpoint={:?}",
         if options.host { "host" } else { "follower" },
@@ -244,23 +265,9 @@ fn run(
         }
         Err(e) => log::warn!("e_midi browser gateway: {e}"),
     }
-    let (tx, rx) = mpsc::sync_channel(256);
-    let _sub = session
-        .declare_subscriber(TOPIC)
-        .callback(move |s| {
-            if s.payload().len() > 4096 {
-                return;
-            }
-            let payload = s.payload().to_bytes();
-            if payload.len() <= 4096 {
-                if let Ok(p) = serde_json::from_slice::<Packet>(&payload) {
-                    let _ = tx.try_send(p);
-                }
-            }
-        })
-        .wait()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    if options.host && options.advertise {
+    let subscription = session.subscribe(256)?;
+    let rx = &subscription.rx;
+    if !ipc && options.host && options.advertise {
         advertise(options.port, stop.clone(), status.clone());
     }
     status.lock().unwrap().message = if options.host {
@@ -294,7 +301,11 @@ fn run(
         };
         let mut remote_commands = Vec::new();
         requests.retain(|node, _| peers.contains_key(node));
-        for packet in rx.try_iter().take(256) {
+        for packet in rx
+            .try_iter()
+            .take(256)
+            .filter_map(|bytes| serde_json::from_slice::<Packet>(&bytes).ok())
+        {
             let received = clock.now();
             match packet {
                 Packet::RequestResult {
@@ -932,7 +943,7 @@ fn run(
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    session.close().wait().map_err(|e| anyhow::anyhow!("{e}"))?;
+    session.close()?;
     Ok(())
 }
 

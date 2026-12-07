@@ -937,8 +937,8 @@ impl Viewer {
         let s = self.music.network_status();
         let (bars, parts) = self.music.group_settings();
         div().flex().flex_wrap().items_center().gap_1()
-            .child(self.button("music-host", "Host LAN", s.active && s.host).on_click(cx.listener(|this, _, _, cx| {this.music.start_network(e_midi::network::Options::host());cx.notify();})))
-            .child(self.button("music-join", "Join LAN", s.active && !s.host).on_click(cx.listener(|this, _, _, cx| {this.music.start_network(e_midi::network::Options::join(None));cx.notify();})))
+            .child(self.button("music-host", "Host LAN", s.active && s.host).on_click(cx.listener(|this, _, _, cx| {this.music.start_network(crate::music::host_options());cx.notify();})))
+            .child(self.button("music-join", "Join LAN", s.active && !s.host).on_click(cx.listener(|this, _, _, cx| {this.music.start_network(crate::music::join_options());cx.notify();})))
             .when(s.active, |v| v.child(self.button("music-leave", "Leave LAN", false).on_click(cx.listener(|this, _, _, cx| {this.music.leave_network();cx.notify();}))))
             .when(!s.browser_endpoint.is_empty(), |v| v.child(self.button("music-browser-link","Copy browser join link",false).on_click(cx.listener(|this,_,_,cx|{let endpoint=this.music.network_status().browser_endpoint;let base=std::env::var("VISIBLE_DAVE_WEB_URL").unwrap_or_else(|_|"https://dave.thehorners.com/1-visible-dave/".into());let url=format!("{}#music={}",base,endpoint.replace(":","%3A").replace("/","%2F").replace("?","%3F").replace("=","%3D").replace("&","%26"));cx.write_to_clipboard(ClipboardItem::new_string(url));cx.notify();}))))
             .when(s.active, |v| v.child(self.button("music-my-group", format!("Next group: {}", (b'A'+s.my_group) as char),false).on_click(cx.listener(|this, _, _, cx| {let group=this.music.network_status().my_group;this.music.set_group((group+1)%2);cx.notify();}))))

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-experimental-iox-tunnel = ["e_midi/audio-ipc", "dep:iceoryx2", "dep:iceoryx2-bb-system-types", "dep:iceoryx2-link", "dep:iceoryx2-link-tunnel", "dep:iceoryx2-integrations-zenoh-link-carrier", "dep:zenoh", "dep:serde_json"]
+experimental-iox-tunnel = ["e_midi/audio-ipc", "e_midi/network-iox", "dep:iceoryx2", "dep:iceoryx2-bb-system-types", "dep:iceoryx2-link", "dep:iceoryx2-link-tunnel", "dep:iceoryx2-integrations-zenoh-link-carrier", "dep:zenoh", "dep:serde_json"]
 
 [[bin]]
 name = "visible-dave"

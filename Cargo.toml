@@ -5,6 +5,7 @@ exclude = ["vendor/gpui-mobile", "vendor/zeroconf", "vendor/e-midi", "vendor/ice
 resolver = "3"
 
 [patch.crates-io]
+e_midi = { path = "vendor/e-midi/e_midi" }
 zeroconf = { path = "vendor/zeroconf" }
 iceoryx2-pal-posix = { path = "vendor/iceoryx2-pal-posix" }
 

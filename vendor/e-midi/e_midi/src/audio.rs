@@ -228,6 +228,8 @@ pub struct Player {
     group_bars: u16,
     #[cfg(feature = "network")]
     network_ui_key: String,
+    #[cfg(feature = "network-iox")]
+    network_ipc: bool,
 }
 /// A weak transport handle suitable for platform lifecycle callbacks.
 #[derive(Clone)]
@@ -261,6 +263,8 @@ impl Default for Player {
             group_bars: 4,
             #[cfg(feature = "network")]
             network_ui_key: String::new(),
+            #[cfg(feature = "network-iox")]
+            network_ipc: false,
         }
     }
 }
@@ -347,6 +351,25 @@ impl Player {
     }
     #[cfg(feature = "network")]
     pub fn start_network(&mut self, options: crate::network::Options) {
+        #[cfg(feature = "network-iox")]
+        let ipc = self.network_ipc;
+        #[cfg(not(feature = "network-iox"))]
+        let ipc = false;
+        self.start_network_transport(options, ipc);
+    }
+    /// Select iceoryx2 for subsequent network sessions; the browser gateway shares it.
+    #[cfg(feature = "network-iox")]
+    pub fn use_ipc_network(&mut self, enabled: bool) {
+        self.network_ipc = enabled;
+    }
+    /// Use the scheduled session protocol over local iceoryx2 pub/sub.
+    /// A separately managed tunnel extends this service across machines.
+    #[cfg(feature = "network-iox")]
+    pub fn start_network_over_ipc(&mut self, options: crate::network::Options) {
+        self.start_network_transport(options, true);
+    }
+    #[cfg(feature = "network")]
+    fn start_network_transport(&mut self, options: crate::network::Options, ipc: bool) {
         self.leave_network();
         // Joining synchronizes the clock first; never carry independent local
         // playback into a session and present it as shared playback.
@@ -356,10 +379,11 @@ impl Player {
             state.net_sequence = 0;
         }
         self.start_worker();
-        self.network = Some(crate::network::Handle::start(
-            Arc::downgrade(&self.state),
-            options,
-        ));
+        self.network = Some(if ipc {
+            crate::network::Handle::start_transport(Arc::downgrade(&self.state), options, ipc)
+        } else {
+            crate::network::Handle::start(Arc::downgrade(&self.state), options)
+        });
     }
     #[cfg(feature = "network")]
     pub fn leave_network(&mut self) {
@@ -602,7 +626,7 @@ fn output(state: Arc<Mutex<Engine>>, rx: mpsc::Receiver<()>) -> anyhow::Result<(
         .default_output_device()
         .ok_or_else(|| anyhow::anyhow!("No audio output device"))?;
     let supported = device.default_output_config()?;
-    let config: cpal::StreamConfig = supported.clone().into();
+    let config: cpal::StreamConfig = supported.into();
     state.lock().unwrap().rate = config.sample_rate as f64;
     let stream = match supported.sample_format() {
         cpal::SampleFormat::F32 => stream::<f32>(&device, &config, state.clone())?,
@@ -1282,7 +1306,7 @@ mod tests {
                 }),
                 ..Default::default()
             };
-            let mut crossings = 0;
+            let mut crossings: i32 = 0;
             let mut last = 0.;
             for _ in 0..4800 {
                 let sample = engine.sample();
@@ -1296,9 +1320,9 @@ mod tests {
         let (base, time) = render(1.);
         let (upper, upper_time) = render(2.);
         let (lower, lower_time) = render(0.5);
-        assert!((base as i32 - 44).abs() <= 1);
-        assert!((upper as i32 - 88).abs() <= 1);
-        assert!((lower as i32 - 22).abs() <= 1);
+        assert!((base - 44).abs() <= 1);
+        assert!((upper - 88).abs() <= 1);
+        assert!((lower - 22).abs() <= 1);
         assert_eq!(time, upper_time);
         assert_eq!(time, lower_time);
     }

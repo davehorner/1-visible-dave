@@ -11,6 +11,29 @@ repository = "https://github.com/davehorner/e_midi/"
 keywords = ["midi", "music", "audio", "player", "interactive"]
 categories = ["multimedia::audio", "command-line-utilities"]
 rust-version = "1.89"
+# Keep local experiments and media out of published crates.
+include = [
+  "CHANGELOG.md",
+  "Cargo.toml",
+  "README.md",
+  "ipc/mod.rs",
+  "src/embed_midi.rs",
+  "src/embed_musicxml.rs",
+  "src/ipc/events.rs",
+  "src/ipc/mod.rs",
+  "src/ipc/music_sync_publisher.rs",
+  "src/ipc/music_sync_subscriber.rs",
+  "src/ipc/publisher.rs",
+  "src/ipc/service.rs",
+  "src/ipc/subscriber.rs",
+  "src/ipc/types.rs",
+  "src/ipc_protocol.rs",
+  "src/lib.rs",
+  "src/media_playback.rs",
+  "src/midi.rs",
+  "src/mod.rs",
+  "src/types.rs"
+]
 
 [features]
 default = []
