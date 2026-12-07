@@ -68,28 +68,74 @@ impl Default for Player {
 impl Player {
     #[cfg(feature = "web-network")]
     fn request_transport(&mut self, command: crate::session::TransportRequest) {
-        if let Some(n) = &self.network { n.request(command); }
+        if let Some(n) = &self.network {
+            n.request(command);
+        }
         self.checked_ms = 0.;
     }
     #[cfg(feature = "web-network")]
-    pub fn play_together(&mut self) { self.request_transport(crate::session::TransportRequest::Play { index: self.selected }); }
+    pub fn play_together(&mut self) {
+        self.request_transport(crate::session::TransportRequest::Play {
+            index: self.selected,
+        });
+    }
     #[cfg(feature = "web-network")]
-    pub fn trade_bars(&mut self) { self.request_transport(crate::session::TransportRequest::TradeBars { index: self.selected }); }
+    pub fn trade_bars(&mut self) {
+        self.request_transport(crate::session::TransportRequest::TradeBars {
+            index: self.selected,
+        });
+    }
     #[cfg(feature = "web-network")]
-    pub fn pause_together(&mut self) { self.request_transport(crate::session::TransportRequest::Pause); }
+    pub fn pause_together(&mut self) {
+        self.request_transport(crate::session::TransportRequest::Pause);
+    }
     #[cfg(feature = "web-network")]
-    pub fn play_groups(&mut self) { self.request_transport(crate::session::TransportRequest::Perform { index: self.selected, parts: self.group_selections, bars: self.group_bars }); }
+    pub fn play_groups(&mut self) {
+        self.request_transport(crate::session::TransportRequest::Perform {
+            index: self.selected,
+            parts: self.group_selections,
+            bars: self.group_bars,
+        });
+    }
     pub fn group_settings(&self) -> (u16, [String; 2]) {
         let score = crate::portable::song_parts(self.selected);
-        (self.group_bars, self.group_selections.map(|i| if i == 0 { "Full score".into() } else { score.get(i-1).map_or_else(|| "Full score".into(), |p| crate::portable::part_display_name(&p.name)) }))
+        (
+            self.group_bars,
+            self.group_selections.map(|i| {
+                if i == 0 {
+                    "Full score".into()
+                } else {
+                    score.get(i - 1).map_or_else(
+                        || "Full score".into(),
+                        |p| crate::portable::part_display_name(&p.name),
+                    )
+                }
+            }),
+        )
     }
     pub fn cycle_group_part(&mut self, group: usize) {
-        if group < 2 { self.group_selections[group] = (self.group_selections[group]+1) % (crate::portable::song_parts(self.selected).len()+1); }
+        if group < 2 {
+            self.group_selections[group] = (self.group_selections[group] + 1)
+                % (crate::portable::song_parts(self.selected).len() + 1);
+        }
     }
-    pub fn cycle_group_bars(&mut self) { self.group_bars = match self.group_bars { 1 => 2, 2 => 4, 4 => 8, _ => 1 }; }
-    pub fn transpose(&self) -> i8 { self.transpose }
+    pub fn cycle_group_bars(&mut self) {
+        self.group_bars = match self.group_bars {
+            1 => 2,
+            2 => 4,
+            4 => 8,
+            _ => 1,
+        };
+    }
+    pub fn transpose(&self) -> i8 {
+        self.transpose
+    }
     pub fn cycle_transpose(&mut self) {
-        self.transpose = match self.transpose { 0 => 12, 12 => -12, _ => 0 };
+        self.transpose = match self.transpose {
+            0 => 12,
+            12 => -12,
+            _ => 0,
+        };
         set_transpose(self.transpose);
     }
     #[cfg(feature = "web-network")]
@@ -151,7 +197,7 @@ impl Player {
     pub fn select(&mut self, index: usize) {
         #[cfg(feature = "web-network")]
         if self.network.as_ref().is_some_and(|n| n.status().active) {
-            self.selected = index.min(embedded_songs().len()-1);
+            self.selected = index.min(embedded_songs().len() - 1);
             self.group_selections = [0, 0];
             return;
         }
@@ -187,7 +233,11 @@ impl Player {
     pub fn toggle(&mut self) {
         #[cfg(feature = "web-network")]
         if self.network.as_ref().is_some_and(|n| n.status().active) {
-            if self.playing { self.pause_together(); } else { self.play_together(); }
+            if self.playing {
+                self.pause_together();
+            } else {
+                self.play_together();
+            }
             return;
         }
         if !self.loaded {

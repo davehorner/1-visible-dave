@@ -9,7 +9,7 @@ mod ui;
 mod web_recovery;
 #[cfg(target_family = "wasm")]
 mod web_worker;
-use gpui::{App, AppContext, WindowOptions};
+use gpui::{App, AppContext, TaskExt, WindowOptions};
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 use gpui::{Bounds, WindowBounds, px, size};
 
@@ -26,7 +26,7 @@ pub fn open_window(cx: &mut App) {
         let extent = size(px(width.max(1.)), px(height.max(1.)));
         Bounds::new(gpui::point(work.origin.x + (work.size.width-extent.width)/2., work.origin.y + (work.size.height-extent.height)/2.), extent)
     }).unwrap_or_else(|| Bounds::centered(None, size(px(960.), px(640.)), cx));
-    let handle = cx
+    let opening = cx
         .open_window(
             WindowOptions {
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
@@ -39,10 +39,16 @@ pub fn open_window(cx: &mut App) {
                 window.set_window_title("Visible Dave - DICOM brain viewer");
                 cx.new(ui::Viewer::new)
             },
-        )
-        .expect("Cannot open viewer window");
-    touch::install(handle, cx);
-    cx.activate(true);
+        );
+    cx.spawn(async move |cx| {
+        let handle = opening.await?;
+        cx.update(|cx| {
+            touch::install(handle, cx);
+            cx.activate(true);
+        });
+        Ok::<_, anyhow::Error>(())
+    })
+    .detach_and_log_err(cx);
 }
 
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]

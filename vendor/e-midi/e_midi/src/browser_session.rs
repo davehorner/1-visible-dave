@@ -86,9 +86,24 @@ impl State {
     fn receive(&mut self, packet: Packet) {
         let received = now();
         match packet {
-            Packet::RequestResult { node, host, request, accepted, message }
-                if node == self.id && self.host.as_ref() == Some(&host) && request == self.next_request => {
-                self.status.request_message = format!("{}: {message}", if accepted { "Accepted" } else { "Host declined" });
+            Packet::RequestResult {
+                node,
+                host,
+                request,
+                accepted,
+                message,
+            } if node == self.id
+                && self.host.as_ref() == Some(&host)
+                && request == self.next_request =>
+            {
+                self.status.request_message = format!(
+                    "{}: {message}",
+                    if accepted {
+                        "Accepted"
+                    } else {
+                        "Host declined"
+                    }
+                );
             }
             Packet::Announce { host, catalog } => {
                 if catalog != self.catalog {
@@ -146,7 +161,9 @@ impl State {
                 performance,
             } if self.host.as_ref() == Some(&host)
                 && target.as_ref().is_none_or(|node| node == &self.id)
-                && (sequence > self.sequence || (target.is_some() && sequence == self.sequence)) => {
+                && (sequence > self.sequence
+                    || (target.is_some() && sequence == self.sequence)) =>
+            {
                 if !self.status.ready || !at.is_finite() {
                     return;
                 }
@@ -165,7 +182,12 @@ impl State {
                         "Song hash mismatch"
                     );
                     let score = parse_midi(embedded_songs()[index].bytes)?;
-                    anyhow::ensure!(position_ms.is_finite() && position_ms >= 0. && position_ms <= score.duration as f64*1000.+1., "Invalid join position");
+                    anyhow::ensure!(
+                        position_ms.is_finite()
+                            && position_ms >= 0.
+                            && position_ms <= score.duration as f64 * 1000. + 1.,
+                        "Invalid join position"
+                    );
                     let group = self.status.my_group as usize;
                     self.status.playback_group = Some(group as u8);
                     let parts = if let Some(plan) = &performance {
@@ -218,7 +240,17 @@ impl State {
                         ]);
                     }
                     let part_data: Vec<_> = parts.iter().map(|p| *p as f32).collect();
-                    self.status.part = if parts.len() == score.parts.len() { "Full score".into() } else { score.parts.iter().filter(|p| parts.contains(&p.id)).map(|p| crate::portable::part_display_name(&p.name)).collect::<Vec<_>>().join(" + ") };
+                    self.status.part = if parts.len() == score.parts.len() {
+                        "Full score".into()
+                    } else {
+                        score
+                            .parts
+                            .iter()
+                            .filter(|p| parts.contains(&p.id))
+                            .map(|p| crate::portable::part_display_name(&p.name))
+                            .collect::<Vec<_>>()
+                            .join(" + ")
+                    };
                     let error = schedule(
                         &js_sys::Float32Array::from(data.as_slice()),
                         score.duration,
@@ -264,7 +296,10 @@ impl State {
                 && position_ms.is_finite()
                 && at.is_finite() =>
             {
-                if start_pending() { self.status.drift_ms=None; return; }
+                if start_pending() {
+                    self.status.drift_ms = None;
+                    return;
+                }
                 if let Some((_, offset)) = self.estimate.best() {
                     self.status.drift_ms = Some(
                         position() * 1000.
@@ -306,7 +341,14 @@ impl State {
         if let Some(score) = &self.score {
             let bar = score.bar_at(position());
             self.status.bar = bar;
-            self.status.audible = self.plan.as_ref().map_or(!self.alternating || bar % 2 == 1, |p| p.cue_at(bar).groups.contains(&(self.status.playback_group.unwrap_or(self.status.my_group) as usize)));
+            self.status.audible =
+                self.plan
+                    .as_ref()
+                    .map_or(!self.alternating || bar % 2 == 1, |p| {
+                        p.cue_at(bar).groups.contains(
+                            &(self.status.playback_group.unwrap_or(self.status.my_group) as usize),
+                        )
+                    });
             self.status.turn = self.plan.as_ref().map_or_else(
                 || {
                     if self.alternating {
@@ -391,7 +433,8 @@ impl Client {
                 s.status.active = false;
                 s.status.ready = false;
                 if !s.status.message.starts_with("Connection failed:") {
-                    s.status.message = "Disconnected; copy a fresh native join link, then use Connection…".into();
+                    s.status.message =
+                        "Disconnected; copy a fresh native join link, then use Connection…".into();
                 }
                 stop_audio();
             }
@@ -426,7 +469,12 @@ impl Client {
         }
         if let Some(host) = s.host.clone() {
             s.next_request += 1;
-            s.send(&Packet::Request { node: s.id.clone(), host, request: s.next_request, command });
+            s.send(&Packet::Request {
+                node: s.id.clone(),
+                host,
+                request: s.next_request,
+                command,
+            });
             s.status.request_message = "Requested; waiting for host…".into();
         }
     }

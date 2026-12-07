@@ -136,7 +136,7 @@ impl Mesh {
                 lookup.insert(key, i);
                 remap.push(i);
             }
-            for f in faces.chunks_exact(3) {
+            for f in faces.as_chunks::<3>().0.iter() {
                 let t = [
                     remap[f[0] as usize],
                     remap[f[1] as usize],
@@ -159,7 +159,7 @@ impl Mesh {
             }
             a
         }
-        for face in indices.chunks_exact(3) {
+        for face in indices.as_chunks::<3>().0.iter() {
             for b in [face[1], face[2]] {
                 let mut a = find(&mut parent, face[0] as usize);
                 let mut b = find(&mut parent, b as usize);
@@ -176,7 +176,7 @@ impl Mesh {
         let mut kept = Vec::with_capacity(vertices.len());
         let mut mapping = vec![u32::MAX; vertices.len()];
         let mut output = Vec::with_capacity(indices.len());
-        for face in indices.chunks_exact(3) {
+        for face in indices.as_chunks::<3>().0.iter() {
             if !keep_all && find(&mut parent, face[0] as usize) != root {
                 continue;
             }
@@ -196,7 +196,7 @@ impl Mesh {
         drop(mapping);
         let mut low = Vec3::splat(f32::INFINITY);
         let mut high = Vec3::splat(f32::NEG_INFINITY);
-        for face in output.chunks_exact(3) {
+        for face in output.as_chunks::<3>().0.iter() {
             let [a, b, c] =
                 [face[0], face[1], face[2]].map(|i| Vec3::from_array(kept[i as usize].position));
             let n = (b - a).cross(c - a);
@@ -264,7 +264,7 @@ impl Mesh {
         let label = b"Locally reconstructed MRI surface; units: millimeters";
         out[..label.len()].copy_from_slice(label);
         out[80..84].copy_from_slice(&((self.indices.len() / 3) as u32).to_le_bytes());
-        for face in self.indices.chunks_exact(3) {
+        for face in self.indices.as_chunks::<3>().0.iter() {
             let p: [Vec3; 3] = [face[0], face[1], face[2]].map(|i| {
                 let v = self.vertices[i as usize].position;
                 Vec3::new(
@@ -310,7 +310,7 @@ impl Mesh {
         let mut lookup = HashMap::<[u32; 3], u32>::new();
         let mut low = Vec3::splat(f32::INFINITY);
         let mut high = Vec3::splat(f32::NEG_INFINITY);
-        for triangle in bytes[84..].chunks_exact(50) {
+        for triangle in bytes[84..].as_chunks::<50>().0.iter() {
             let mut face = [0; 3];
             for (corner, index) in face.iter_mut().enumerate() {
                 let offset = 12 + corner * 12;

@@ -21,9 +21,7 @@ Changes live inside the actual e_midi library, not a parallel viewer player:
   the viewer; the arrangement and audio scheduling live inside e_midi.
 - Shared JSON subscriber accepts zero-padded payloads from its publisher.
 
-The final application workspace must patch zeroconf and CPAL to their sibling
-vendor directories. This standalone workspace also applies those patches for
-library tests. Applications use normal Player methods: start_network(Options),
+The final application workspace patches zeroconf for Android NSD support. CPAL 0.18.2 is consumed directly from crates.io and includes upstream Android timestamp fixes. No CPAL vendor patch is needed. This standalone workspace applies the zeroconf patch for library tests. Applications use normal Player methods: start_network(Options),
 network_status(), play_together(), trade_bars(), pause_together(), leave_network().
 No network session starts by default. WASM enables `web-network`, using the
 shared Rust session protocol and arrangement engine over WebSocket. Native
@@ -33,3 +31,5 @@ filtering and group gain ramps, with no Zenoh or CPAL dependency in WASM.
 
 See ../../docs/network-music.md for usage, live-test results and limitations.
 The network_session example provides a reproducible desktop audio/LAN smoke test.
+
+The dependency refresh mirrors davehorner/e_midi branch `deps/cpal018-and-refresh` at `7ac8334`, including CPAL 0.18.2, the coordinated Rodio/Midir upgrade, modern native/browser dependencies and the MusicXML/hash regression tests. The lightweight vendor workspace and its Android zeroconf override remain local application integration.

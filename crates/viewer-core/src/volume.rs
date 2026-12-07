@@ -118,7 +118,7 @@ impl Volume {
                 "Unexpected MRI pixel payload length"
             );
             let values: Vec<f32> = pixels
-                .chunks_exact(2)
+                .as_chunks::<2>().0.iter()
                 .map(|b| {
                     let a = [b[0], b[1]];
                     let v = if signed {

@@ -6,16 +6,35 @@ use std::collections::VecDeque;
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum TransportRequest {
-    Play { index: usize },
-    TradeBars { index: usize },
-    Perform { index: usize, parts: [usize; 2], bars: u16 },
+    Play {
+        index: usize,
+    },
+    TradeBars {
+        index: usize,
+    },
+    Perform {
+        index: usize,
+        parts: [usize; 2],
+        bars: u16,
+    },
     Pause,
 }
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Packet {
-    Request { node: String, host: String, request: u64, command: TransportRequest },
-    RequestResult { node: String, host: String, request: u64, accepted: bool, message: String },
+    Request {
+        node: String,
+        host: String,
+        request: u64,
+        command: TransportRequest,
+    },
+    RequestResult {
+        node: String,
+        host: String,
+        request: u64,
+        accepted: bool,
+        message: String,
+    },
     Leave {
         node: String,
         host: String,
@@ -101,7 +120,10 @@ impl Estimate {
     }
 }
 pub(crate) fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 pub(crate) fn catalog() -> String {
     let mut h = Sha256::new();
@@ -109,5 +131,8 @@ pub(crate) fn catalog() -> String {
         h.update((s.bytes.len() as u64).to_le_bytes());
         h.update(s.bytes);
     }
-    format!("{:x}", h.finalize())
+    h.finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }

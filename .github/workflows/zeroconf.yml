@@ -1,9 +1,9 @@
 name: Vendored zeroconf
 on:
   push:
-    paths: ["vendor/zeroconf/**", "vendor/e-midi/**", "vendor/cpal/**", ".github/workflows/zeroconf.yml"]
+    paths: ["vendor/zeroconf/**", "vendor/e-midi/**", ".github/workflows/zeroconf.yml"]
   pull_request:
-    paths: ["vendor/zeroconf/**", "vendor/e-midi/**", "vendor/cpal/**", ".github/workflows/zeroconf.yml"]
+    paths: ["vendor/zeroconf/**", "vendor/e-midi/**", ".github/workflows/zeroconf.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -32,6 +32,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo check --manifest-path vendor/zeroconf/Cargo.toml
+      - name: Test delayed browser handshakes on Windows
+        run: cargo test --manifest-path vendor/e-midi/Cargo.toml -p e_midi --lib --no-default-features --features network browser_gateway::tests -- --test-threads=1
   network:
     runs-on: ubuntu-latest
     steps:

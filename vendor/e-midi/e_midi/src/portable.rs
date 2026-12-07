@@ -4,9 +4,13 @@ use std::collections::VecDeque;
 
 /// Human-readable labels for the source MIDI track names; preserves other names.
 pub fn part_display_name(name: &str) -> String {
-    if name.starts_with("up:") { "Upper part (higher notes)".into() }
-    else if name.starts_with("down:") { "Lower part (lower notes)".into() }
-    else { name.into() }
+    if name.starts_with("up:") {
+        "Upper part (higher notes)".into()
+    } else if name.starts_with("down:") {
+        "Lower part (lower notes)".into()
+    } else {
+        name.into()
+    }
 }
 
 type ActiveNote = (f32, u8, u8, u16); // start, velocity, program, source part

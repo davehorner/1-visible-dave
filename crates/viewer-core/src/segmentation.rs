@@ -61,9 +61,9 @@ fn distance(target: &[bool], d: [usize; 3], spacing: [f32; 3]) -> Vec<f32> {
                 let mut p = [0; 3];
                 p[other[0]] = a;
                 p[other[1]] = b;
-                for q in 0..n {
+                for (q, value) in f.iter_mut().enumerate().take(n) {
                     p[axis] = q;
-                    f[q] = result[idx(p[0], p[1], p[2], d)];
+                    *value = result[idx(p[0], p[1], p[2], d)];
                 }
                 let mut k = 0;
                 envelope[0] = 0;
@@ -86,16 +86,16 @@ fn distance(target: &[bool], d: [usize; 3], spacing: [f32; 3]) -> Vec<f32> {
                     splits[k + 1] = f32::INFINITY;
                 }
                 k = 0;
-                for q in 0..n {
+                for (q, value) in out.iter_mut().enumerate().take(n) {
                     while splits[k + 1] < (q as f32) {
                         k += 1;
                     }
                     let delta = q as f32 - envelope[k] as f32;
-                    out[q] = f[envelope[k]] + weight * delta * delta;
+                    *value = f[envelope[k]] + weight * delta * delta;
                 }
-                for q in 0..n {
+                for (q, value) in out.iter().enumerate().take(n) {
                     p[axis] = q;
-                    result[idx(p[0], p[1], p[2], d)] = out[q];
+                    result[idx(p[0], p[1], p[2], d)] = *value;
                 }
             }
         }

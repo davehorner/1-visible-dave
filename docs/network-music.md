@@ -71,6 +71,10 @@ The gateway checks the token and allows the public viewer origin plus local
 development origins. Browser local-network access rules still apply; deployments
 that block plain LAN WebSocket need a trusted `wss://` gateway.
 
+For local automated tests, set `EMIDI_BROWSER_ENDPOINT_FILE` on the native process
+to a private file path. The gateway writes its paired endpoint there, allowing a
+runner to connect without clipboard steps. The token remains absent from telemetry.
+
 WASM uses the shared Rust song hashes, clock exchange, arrangements and part
 selection through e_midi's `web-network` feature. Web Audio schedules the common
 deadline and 3 ms group ramps locally with at most 32 voices. Hidden or interrupted
@@ -142,7 +146,7 @@ This is instrumental MIDI playback; the files contain no sung vocal recording.
   subsequent phone samples were about +0.9 to +2.1 ms. These are software clock
   estimates, not microphone measurements.
 - The initial live test exposed CPAL 0.16's mixed Android timestamp origins;
-  the sibling vendored CPAL patch fixes that before scheduling output samples.
+  that historical workaround is replaced by released CPAL 0.18.2 with upstream timestamp fixes.
 
 Library tests cover tempo/meter changes, alternating PCM with sustained notes,
 scheduled starts/cancellation, actual Zenoh TCP peers and cross-process iceoryx2.

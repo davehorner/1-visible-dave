@@ -4,4 +4,3 @@ resolver = "2"
 
 [patch.crates-io]
 zeroconf = { path = "../zeroconf" }
-cpal = { path = "../cpal" }

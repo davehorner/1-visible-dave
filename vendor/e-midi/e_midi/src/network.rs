@@ -232,7 +232,16 @@ fn run(
         options.port.saturating_add(1),
         stop.clone(),
     ) {
-        Ok(endpoint) => status.lock().unwrap().browser_endpoint = endpoint,
+        Ok(endpoint) => {
+            // Opt-in local automation: keep pairing credentials out of telemetry,
+            // while allowing a test runner to connect without clipboard steps.
+            if let Some(path) = std::env::var_os("EMIDI_BROWSER_ENDPOINT_FILE") {
+                if let Err(error) = std::fs::write(path, &endpoint) {
+                    log::warn!("Could not write requested browser endpoint file: {error}");
+                }
+            }
+            status.lock().unwrap().browser_endpoint = endpoint;
+        }
         Err(e) => log::warn!("e_midi browser gateway: {e}"),
     }
     let (tx, rx) = mpsc::sync_channel(256);
@@ -288,18 +297,60 @@ fn run(
         for packet in rx.try_iter().take(256) {
             let received = clock.now();
             match packet {
-                Packet::RequestResult { node, host, request, accepted, message }
-                    if !options.host && node == id && host_id.as_ref() == Some(&host) && request == next_request => {
-                    status.lock().unwrap().request_message = format!("{}: {message}", if accepted { "Accepted" } else { "Host declined" });
+                Packet::RequestResult {
+                    node,
+                    host,
+                    request,
+                    accepted,
+                    message,
+                } if !options.host
+                    && node == id
+                    && host_id.as_ref() == Some(&host)
+                    && request == next_request =>
+                {
+                    status.lock().unwrap().request_message = format!(
+                        "{}: {message}",
+                        if accepted {
+                            "Accepted"
+                        } else {
+                            "Host declined"
+                        }
+                    );
                 }
-                Packet::Request { node, host, request, command } if options.host && host == id => {
-                    let reply = |accepted, message: String| send(&session, &Packet::RequestResult { node: node.clone(), host: id.clone(), request, accepted, message });
-                    if !peers.get(&node).is_some_and(|(seen, ready, _)| *ready && seen.elapsed() < Duration::from_secs(5)) {
-                        reply(false, "Join and synchronize before requesting transport".into())?;
+                Packet::Request {
+                    node,
+                    host,
+                    request,
+                    command,
+                } if options.host && host == id => {
+                    let reply = |accepted, message: String| {
+                        send(
+                            &session,
+                            &Packet::RequestResult {
+                                node: node.clone(),
+                                host: id.clone(),
+                                request,
+                                accepted,
+                                message,
+                            },
+                        )
+                    };
+                    if !peers.get(&node).is_some_and(|(seen, ready, _)| {
+                        *ready && seen.elapsed() < Duration::from_secs(5)
+                    }) {
+                        reply(
+                            false,
+                            "Join and synchronize before requesting transport".into(),
+                        )?;
                         continue;
                     }
-                    if requests.get(&node).is_some_and(|(last, at)| request <= *last || at.elapsed() < Duration::from_millis(750)) {
-                        reply(false, "Request already handled or too soon; wait a moment".into())?;
+                    if requests.get(&node).is_some_and(|(last, at)| {
+                        request <= *last || at.elapsed() < Duration::from_millis(750)
+                    }) {
+                        reply(
+                            false,
+                            "Request already handled or too soon; wait a moment".into(),
+                        )?;
                         continue;
                     }
                     requests.insert(node.clone(), (request, Instant::now()));
@@ -307,14 +358,19 @@ fn run(
                         TransportRequest::Play { index } => Ok(Command::Play(index, false)),
                         TransportRequest::TradeBars { index } => Ok(Command::Play(index, true)),
                         TransportRequest::Pause => Ok(Command::Pause),
-                        TransportRequest::Perform { index, parts, bars } => embedded_songs().get(index)
+                        TransportRequest::Perform { index, parts, bars } => embedded_songs()
+                            .get(index)
                             .ok_or_else(|| anyhow::anyhow!("Unknown song"))
                             .and_then(|song| crate::portable::parse_midi(song.bytes))
-                            .and_then(|score| crate::arrangement::Arrangement::call_response(&score, parts, bars))
+                            .and_then(|score| {
+                                crate::arrangement::Arrangement::call_response(&score, parts, bars)
+                            })
                             .map(|plan| Command::Perform(index, plan)),
                     };
                     match command {
-                        Ok(command) if remote_commands.len() < 16 => remote_commands.push((command, Some((node, request)))),
+                        Ok(command) if remote_commands.len() < 16 => {
+                            remote_commands.push((command, Some((node, request))))
+                        }
                         Ok(_) => reply(false, "Host request queue is full".into())?,
                         Err(e) => reply(false, e.to_string())?,
                     }
@@ -373,7 +429,11 @@ fn run(
                         s.message = format!(
                             "{} · RTT {:.1} ms · clock {:+.1} ms",
                             if estimate.ready() {
-                                if last_control == 0 { "Clock ready; waiting for shared start" } else { "Clock ready; shared transport received" }
+                                if last_control == 0 {
+                                    "Clock ready; waiting for shared start"
+                                } else {
+                                    "Clock ready; shared transport received"
+                                }
                             } else {
                                 "Measuring clock"
                             },
@@ -410,7 +470,9 @@ fn run(
                     if peers.len() >= 64 && !peers.contains_key(&node) {
                         continue;
                     }
-                    if !peers.get(&node).is_some_and(|(_, ready, _)| *ready) { joining.insert(node.clone()); }
+                    if !peers.get(&node).is_some_and(|(_, ready, _)| *ready) {
+                        joining.insert(node.clone());
+                    }
                     peers.insert(node, (Instant::now(), true, group));
                     let mut s = status.lock().unwrap();
                     s.rtt_ms = Some(rtt);
@@ -427,9 +489,11 @@ fn run(
                     hash: remote,
                     alternating,
                     performance: plan,
-                } if !options.host && host_id.as_ref() == Some(&host)
+                } if !options.host
+                    && host_id.as_ref() == Some(&host)
                     && target.as_ref().is_none_or(|node| node == &id)
-                    && (seq > last_control || (target.is_some() && seq == last_control)) => {
+                    && (seq > last_control || (target.is_some() && seq == last_control)) =>
+                {
                     if !estimate.ready() || !at.is_finite() {
                         continue;
                     }
@@ -451,7 +515,16 @@ fn run(
                         }
                         if target.is_some() {
                             match index {
-                                Some(index) => e.net_catch_up(seq, index, clock.deadline(local), position_ms, !paused, plan.clone(), group as usize, alternating),
+                                Some(index) => e.net_catch_up(
+                                    seq,
+                                    index,
+                                    clock.deadline(local),
+                                    position_ms,
+                                    !paused,
+                                    plan.clone(),
+                                    group as usize,
+                                    alternating,
+                                ),
                                 None => Err(anyhow::anyhow!("Join snapshot needs a song")),
                             }
                         } else if let Some(p) = plan.clone() {
@@ -511,7 +584,10 @@ fn run(
                     && position_ms.is_finite()
                     && at.is_finite() =>
                 {
-                    let ((ours, pos), pending) = { let e=audio.lock().unwrap(); (e.net_position(), e.net_join_pending()) };
+                    let ((ours, pos), pending) = {
+                        let e = audio.lock().unwrap();
+                        (e.net_position(), e.net_join_pending())
+                    };
                     if ours == seq && seq > 0 && !pending {
                         let offset = estimate.best().unwrap().1;
                         status.lock().unwrap().drift_ms = Some(
@@ -553,22 +629,46 @@ fn run(
                 options.port, s.peers, s.ready
             );
         }
-        for (command, requester) in commands.try_iter().take(16).map(|c| (c, None)).chain(remote_commands) {
+        for (command, requester) in commands
+            .try_iter()
+            .take(16)
+            .map(|c| (c, None))
+            .chain(remote_commands)
+        {
             if let Command::Request(command) = command {
                 if !options.host && estimate.ready() {
                     if let Some(host) = &host_id {
                         next_request += 1;
-                        send(&session, &Packet::Request { node: id.clone(), host: host.clone(), request: next_request, command })?;
-                        status.lock().unwrap().request_message = "Requested; waiting for host…".into();
+                        send(
+                            &session,
+                            &Packet::Request {
+                                node: id.clone(),
+                                host: host.clone(),
+                                request: next_request,
+                                command,
+                            },
+                        )?;
+                        status.lock().unwrap().request_message =
+                            "Requested; waiting for host…".into();
                     }
                 } else {
-                    status.lock().unwrap().request_message = "Wait for clock synchronization before requesting playback".into();
+                    status.lock().unwrap().request_message =
+                        "Wait for clock synchronization before requesting playback".into();
                 }
                 continue;
             }
             let reply = |accepted, message: &str| -> anyhow::Result<()> {
                 if let Some((node, request)) = &requester {
-                    send(&session, &Packet::RequestResult { node: node.clone(), host: id.clone(), request: *request, accepted, message: message.into() })?;
+                    send(
+                        &session,
+                        &Packet::RequestResult {
+                            node: node.clone(),
+                            host: id.clone(),
+                            request: *request,
+                            accepted,
+                            message: message.into(),
+                        },
+                    )?;
                 }
                 Ok(())
             };
@@ -615,7 +715,10 @@ fn run(
                         .values()
                         .any(|(_, ready, g)| *ready && *g as usize >= plan.groups.len())
                 {
-                    reply(false, "Assign every participant to an arrangement group first")?;
+                    reply(
+                        false,
+                        "Assign every participant to an arrangement group first",
+                    )?;
                     status.lock().unwrap().message =
                         "Assign every participant to an arrangement group first".into();
                     continue;
@@ -683,7 +786,9 @@ fn run(
                 s.group_performance = plan.is_some();
             }
             performance = plan;
-            if index.is_some() { joining.clear(); } // A start includes the song; a pause alone cannot initialize a new peer.
+            if index.is_some() {
+                joining.clear();
+            } // A start includes the song; a pause alone cannot initialize a new peer.
             log::info!(
                 "e_midi scheduled seq={} role=host index={:?} lead_ms={}",
                 sequence,
@@ -695,7 +800,14 @@ fn run(
         // must never contend with an audio -> status / status -> audio cycle.
         let ((seq, pos, started), (bar, audible), cue, playback_group, part, catching_up) = {
             let mut e = audio.lock().unwrap();
-            (e.net_telemetry(), e.net_bar_state(), e.net_cue(), e.net_group(), e.net_part(), e.net_join_pending())
+            (
+                e.net_telemetry(),
+                e.net_bar_state(),
+                e.net_cue(),
+                e.net_group(),
+                e.net_part(),
+                e.net_join_pending(),
+            )
         };
         if options.host && !joining.is_empty() {
             joining.retain(|node| peers.contains_key(node));
@@ -704,9 +816,21 @@ fn run(
                 let at = clock.now() + LEAD_MS;
                 let alternating = status.lock().unwrap().alternating;
                 for node in joining.drain() {
-                    send(&session, &Packet::Control { target: Some(node.clone()), position_ms, paused: !playing,
-                        host: id.clone(), sequence, at, index: Some(index), hash: hash(embedded_songs()[index].bytes),
-                        alternating, performance: performance.clone() })?;
+                    send(
+                        &session,
+                        &Packet::Control {
+                            target: Some(node.clone()),
+                            position_ms,
+                            paused: !playing,
+                            host: id.clone(),
+                            sequence,
+                            at,
+                            index: Some(index),
+                            hash: hash(embedded_songs()[index].bytes),
+                            alternating,
+                            performance: performance.clone(),
+                        },
+                    )?;
                     log::info!("e_midi catch-up node={node} seq={sequence} position_ms={position_ms:.1} playing={playing}");
                 }
             }
@@ -718,7 +842,9 @@ fn run(
             s.playback_group = playback_group;
             s.part = part;
             s.catching_up = catching_up;
-            if catching_up { s.drift_ms = None; }
+            if catching_up {
+                s.drift_ms = None;
+            }
             s.turn = cue.unwrap_or_else(|| {
                 if s.alternating {
                     if bar % 2 == 0 {
@@ -895,46 +1021,113 @@ mod tests {
     #[test]
     fn late_native_and_web_participants_get_targeted_position_without_host_restart() {
         use tungstenite::{client::IntoClientRequest, Message};
-        let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port=listener.local_addr().unwrap().port();drop(listener);
-        let engine=Arc::new(Mutex::new(Engine::default()));
-        let host=Handle::start(Arc::downgrade(&engine),Options {port,advertise:false,..Options::host()});
-        let wait=|condition: &dyn Fn()->bool| {let start=Instant::now();while !condition() && start.elapsed()<Duration::from_secs(10) {std::thread::sleep(Duration::from_millis(10));}assert!(condition());};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let engine = Arc::new(Mutex::new(Engine::default()));
+        let host = Handle::start(
+            Arc::downgrade(&engine),
+            Options {
+                port,
+                advertise: false,
+                ..Options::host()
+            },
+        );
+        let wait = |condition: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !condition() && start.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(condition());
+        };
         wait(&|| !host.status().browser_endpoint.is_empty());
         // Simulate an established output timeline already three seconds into a song.
         {
-            let mut e=engine.lock().unwrap();
-            e.net_arm(7,Some(0),Instant::now()-Duration::from_secs(3),None).unwrap();
+            let mut e = engine.lock().unwrap();
+            e.net_arm(7, Some(0), Instant::now() - Duration::from_secs(3), None)
+                .unwrap();
             e.render_at(Instant::now());
         }
-        host.status.lock().unwrap().sequence=7;
-        let late_engine=Arc::new(Mutex::new(Engine::default()));
-        let late=Handle::start(Arc::downgrade(&late_engine),Options::join(Some(format!("tcp/127.0.0.1:{port}"))));
-        wait(&|| late.status().sequence==7);
-        assert_eq!(host.status().sequence,7,"catch-up must not create a new shared sequence");
-        assert_eq!(engine.lock().unwrap().net_position().0,7);
-        let (deadline,target)={let e=late_engine.lock().unwrap();e.net_test_join_target()};
-        assert!(target>5.,"late join should seek ahead, not start at zero: {target}");
+        host.status.lock().unwrap().sequence = 7;
+        let late_engine = Arc::new(Mutex::new(Engine::default()));
+        let late = Handle::start(
+            Arc::downgrade(&late_engine),
+            Options::join(Some(format!("tcp/127.0.0.1:{port}"))),
+        );
+        wait(&|| late.status().sequence == 7);
+        assert_eq!(
+            host.status().sequence,
+            7,
+            "catch-up must not create a new shared sequence"
+        );
+        assert_eq!(engine.lock().unwrap().net_position().0, 7);
+        let (deadline, target) = {
+            let e = late_engine.lock().unwrap();
+            e.net_test_join_target()
+        };
+        assert!(
+            target > 5.,
+            "late join should seek ahead, not start at zero: {target}"
+        );
         late_engine.lock().unwrap().render_at(deadline);
-        let guest_position=late_engine.lock().unwrap().net_test_position();
-        assert!((guest_position-target).abs()<0.01);
+        let guest_position = late_engine.lock().unwrap().net_test_position();
+        assert!((guest_position - target).abs() < 0.01);
 
-        let mut req=host.status().browser_endpoint.into_client_request().unwrap();
-        req.headers_mut().insert("Origin","http://127.0.0.1:8766".parse().unwrap());
-        let stream=std::net::TcpStream::connect(("127.0.0.1",port+1)).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let (mut ws,_)=tungstenite::client(req,stream).unwrap();
-        let host_id=loop {if let Message::Text(text)=ws.read().unwrap() {if let Packet::Announce {host,..}=serde_json::from_str(&text).unwrap() {break host;}}};
-        ws.send(Message::Text(serde_json::to_string(&Packet::Ready {node:"late-web".into(),host:host_id,rtt:1.,offset:0.,group:1}).unwrap().into())).unwrap();
+        let mut req = host
+            .status()
+            .browser_endpoint
+            .into_client_request()
+            .unwrap();
+        req.headers_mut()
+            .insert("Origin", "http://127.0.0.1:8766".parse().unwrap());
+        let stream = std::net::TcpStream::connect(("127.0.0.1", port + 1)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (mut ws, _) = tungstenite::client(req, stream).unwrap();
+        let host_id = loop {
+            if let Message::Text(text) = ws.read().unwrap() {
+                if let Packet::Announce { host, .. } = serde_json::from_str(&text).unwrap() {
+                    break host;
+                }
+            }
+        };
+        ws.send(Message::Text(
+            serde_json::to_string(&Packet::Ready {
+                node: "late-web".into(),
+                host: host_id,
+                rtt: 1.,
+                offset: 0.,
+                group: 1,
+            })
+            .unwrap()
+            .into(),
+        ))
+        .unwrap();
         loop {
-            if let Message::Text(text)=ws.read().unwrap() {
-                if let Packet::Control {target:Some(node),sequence,position_ms,paused,..}=serde_json::from_str(&text).unwrap() {
-                    assert_eq!(node,"late-web");assert_eq!(sequence,7);assert!(position_ms>5000.);assert!(!paused);break;
+            if let Message::Text(text) = ws.read().unwrap() {
+                if let Packet::Control {
+                    target: Some(node),
+                    sequence,
+                    position_ms,
+                    paused,
+                    ..
+                } = serde_json::from_str(&text).unwrap()
+                {
+                    assert_eq!(node, "late-web");
+                    assert_eq!(sequence, 7);
+                    assert!(position_ms > 5000.);
+                    assert!(!paused);
+                    break;
                 }
             }
         }
-        assert_eq!(host.status().sequence,7);
-        assert_eq!(late.status().sequence,7,"targeted web snapshot must not restart an existing native peer");
+        assert_eq!(host.status().sequence, 7);
+        assert_eq!(
+            late.status().sequence,
+            7,
+            "targeted web snapshot must not restart an existing native peer"
+        );
     }
     #[test]
     fn browser_requests_are_host_scheduled_acknowledged_and_validated() {
@@ -943,48 +1136,100 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         drop(listener);
         let engine = Arc::new(Mutex::new(Engine::default()));
-        let host = Handle::start(Arc::downgrade(&engine), Options { port, advertise: false, ..Options::host() });
+        let host = Handle::start(
+            Arc::downgrade(&engine),
+            Options {
+                port,
+                advertise: false,
+                ..Options::host()
+            },
+        );
         let started = Instant::now();
-        while host.status().browser_endpoint.is_empty() && started.elapsed() < Duration::from_secs(8) { std::thread::sleep(Duration::from_millis(20)); }
+        while host.status().browser_endpoint.is_empty()
+            && started.elapsed() < Duration::from_secs(8)
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let endpoint = host.status().browser_endpoint;
         assert!(!endpoint.is_empty());
         let connect = || {
             let mut req = endpoint.clone().into_client_request().unwrap();
-            req.headers_mut().insert("Origin", "http://127.0.0.1:8766".parse().unwrap());
-            let stream = std::net::TcpStream::connect(("127.0.0.1", port+1)).unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+            req.headers_mut()
+                .insert("Origin", "http://127.0.0.1:8766".parse().unwrap());
+            let stream = std::net::TcpStream::connect(("127.0.0.1", port + 1)).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
             tungstenite::client(req, stream).unwrap().0
         };
         let mut ws = connect();
         let host_id = loop {
             if let Message::Text(text) = ws.read().unwrap() {
-                if let Packet::Announce { host, .. } = serde_json::from_str(&text).unwrap() { break host; }
+                if let Packet::Announce { host, .. } = serde_json::from_str(&text).unwrap() {
+                    break host;
+                }
             }
         };
         let write = |ws: &mut tungstenite::WebSocket<std::net::TcpStream>, packet: Packet| {
-            ws.send(Message::Text(serde_json::to_string(&packet).unwrap().into())).unwrap();
+            ws.send(Message::Text(
+                serde_json::to_string(&packet).unwrap().into(),
+            ))
+            .unwrap();
         };
-        let result = |ws: &mut tungstenite::WebSocket<std::net::TcpStream>, request| {
-            loop {
-                if let Message::Text(text) = ws.read().unwrap() {
-                    if let Packet::RequestResult { request: r, accepted, message, .. } = serde_json::from_str(&text).unwrap() {
-                        if r == request { break (accepted, message); }
+        let result = |ws: &mut tungstenite::WebSocket<std::net::TcpStream>, request| loop {
+            if let Message::Text(text) = ws.read().unwrap() {
+                if let Packet::RequestResult {
+                    request: r,
+                    accepted,
+                    message,
+                    ..
+                } = serde_json::from_str(&text).unwrap()
+                {
+                    if r == request {
+                        break (accepted, message);
                     }
                 }
             }
         };
-        let request = |number, command| Packet::Request { node: "web-request-test".into(), host: host_id.clone(), request: number, command };
+        let request = |number, command| Packet::Request {
+            node: "web-request-test".into(),
+            host: host_id.clone(),
+            request: number,
+            command,
+        };
         write(&mut ws, request(1, TransportRequest::Play { index: 0 }));
-        assert!(!result(&mut ws, 1).0, "unready participants cannot control the host");
-        let ready = || Packet::Ready { node: "web-request-test".into(), host: host_id.clone(), rtt: 1., offset: 0., group: 1 };
+        assert!(
+            !result(&mut ws, 1).0,
+            "unready participants cannot control the host"
+        );
+        let ready = || Packet::Ready {
+            node: "web-request-test".into(),
+            host: host_id.clone(),
+            rtt: 1.,
+            offset: 0.,
+            group: 1,
+        };
         write(&mut ws, ready());
         write(&mut ws, request(2, TransportRequest::Play { index: 0 }));
         assert!(result(&mut ws, 2).0);
         assert_eq!(host.status().sequence, 1);
         write(&mut ws, request(2, TransportRequest::Play { index: 0 }));
-        assert!(!result(&mut ws, 2).0, "duplicate request must not restart everyone");
+        assert!(
+            !result(&mut ws, 2).0,
+            "duplicate request must not restart everyone"
+        );
         assert_eq!(host.status().sequence, 1);
-        for (number, command) in [(3, TransportRequest::Pause), (4, TransportRequest::Perform { index: 0, parts: [1, 2], bars: 4 })] {
+        for (number, command) in [
+            (3, TransportRequest::Pause),
+            (
+                4,
+                TransportRequest::Perform {
+                    index: 0,
+                    parts: [1, 2],
+                    bars: 4,
+                },
+            ),
+        ] {
             std::thread::sleep(Duration::from_millis(800));
             write(&mut ws, ready());
             write(&mut ws, request(number, command));
@@ -993,10 +1238,22 @@ mod tests {
         assert_eq!(host.status().sequence, 3);
         assert!(host.status().group_performance);
         let mut other = connect();
-        write(&mut other, Packet::Ready { node: "second-browser".into(), host: host_id.clone(), rtt: 1., offset: 0., group: 1 });
+        write(
+            &mut other,
+            Packet::Ready {
+                node: "second-browser".into(),
+                host: host_id.clone(),
+                rtt: 1.,
+                offset: 0.,
+                group: 1,
+            },
+        );
         std::thread::sleep(Duration::from_millis(800));
         write(&mut ws, ready());
-        write(&mut ws, request(5, TransportRequest::TradeBars { index: 0 }));
+        write(
+            &mut ws,
+            request(5, TransportRequest::TradeBars { index: 0 }),
+        );
         let (accepted, reason) = result(&mut ws, 5);
         assert!(!accepted);
         assert!(reason.contains("exactly one"), "{reason}");
@@ -1075,6 +1332,10 @@ mod tests {
     }
     #[test]
     fn song_and_catalog_hashes_are_stable_and_distinct() {
+        assert_eq!(
+            hash(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
         assert_eq!(catalog().len(), 64);
         assert_ne!(
             hash(embedded_songs()[0].bytes),

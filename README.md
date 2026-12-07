@@ -1,6 +1,6 @@
 # Visible Dave — Rust / GPUI brain viewer
 
-A GPUI viewer that embeds the 124 MRI DICOM files and calculates the brain surface on the receiving machine. It reads the images with **dicom-rs** (`dicom-object` 0.9.1), computes an approximate brain mask, and runs marching cubes in Rust. No precomputed STL or brain mask is bundled or required at runtime.
+A GPUI viewer that embeds the 124 MRI DICOM files and calculates the brain surface on the receiving machine. It reads the images with **dicom-rs** (`dicom-object` 0.10.1), computes an approximate brain mask, and runs marching cubes in Rust. No precomputed STL or brain mask is bundled or required at runtime.
 
 | Integrated skin, skull and brain | Detailed intensity-derived brain |
 | --- | --- |
@@ -9,6 +9,8 @@ A GPUI viewer that embeds the 124 MRI DICOM files and calculates the brain surfa
 | [![Current WASM MRI-segmented skull surface](inspection/wasm-skull.jpg)](inspection/wasm-skull.jpg) | [![Current WASM skin surface](inspection/wasm-skin.jpg)](inspection/wasm-skin.jpg) |
 
 Screenshots from the current published WASM viewer (December 6, 2026), showing independent animated views with controls hidden. Click an image for full size. The brain is the detailed intensity-derived STL choice; skull segmentation is unvalidated. Source MRI slices and extraction checks remain in [the inspection folder](inspection/).
+
+The [native release workflow](docs/releases.md) builds Android APK and Windows EXE downloads with checksums and Sigstore signatures. Android release signing uses a persistent key configured once through the setup script.
 
 The default view combines **skin, the MRI-segmented skull, and the detailed brain surface** in a registered cutaway. The skin is brown, the skull is gold, and the brain is white. **Coarse extraction mask** shows the locally computed extraction boundary. The masking pipeline uses intensity thresholds, physical-distance morphology, connected components, Gaussian filtering and hole filling. This is an approximate atlas-free method; it does not run ITKSkullStrip. The earlier Python/ITK outputs remain in `exports/` as references.
 
@@ -157,7 +159,7 @@ Controls start hidden. **Show controls / Hide controls**, next to **GitHub**, re
 
 Click a view's title or interact with its scene to select it. Main controls and exports apply to the selected view. Manual adjustments pause that view's tour. After **8 seconds without interaction**, it resumes from the adjusted camera position and smoothly returns to fitted framing over 2 seconds. **Animate: off** keeps the view paused until enabled again. **Reset view** restores centered framing. Automatic tours and WebP exports fit the complete model inside the camera frame; manual camera controls remain free.
 
-**Export animated WebP** renders the selected view as a **12-second, 10 fps, infinitely looping lossless WebP** with scene colors, lighting and cutaway, without UI controls. The output-size button cycles between **1080 × 1350 portrait (default, suited to the LinkedIn feed)**, **1080 × 1080 square**, and **640 × 480 preview**. Frames are rendered and encoded sequentially in Rust, including in WASM; no recording service or Python is required. Export renders a complete tour from the selected view's current framing, even when live animation is paused. Desktop prompts for a file, WASM downloads it, and Android saves to the app's files directory and provides **Open export** / **Share export** buttons. The latest saved export remains available after restarting the app.
+**Export animated WebP** renders the selected view as a **12-second, 10 fps, infinitely looping lossless WebP** with scene colors, lighting and cutaway, without UI controls. The output-size button cycles between **320 × 240 small preview (default)**, **640 × 480 preview**, **1080 × 1350 portrait**, and **1080 × 1080 square**. Frames are rendered and encoded sequentially in Rust, including in WASM; no recording service or Python is required. Export renders a complete tour from the selected view's current framing, even when live animation is paused. Desktop prompts for a file, WASM downloads it, and Android saves to the app's files directory and provides **Open export** / **Share export** buttons. The latest saved export remains available after restarting the app.
 
 In the browser, export once and then use **Copy WebP** to copy the completed animation where supported. Browsers may only support a `web image/webp` custom clipboard format; other apps may paste the accompanying PNG still instead. **Copy still PNG** explicitly copies a nonanimated first frame. Clipboard access requires HTTPS (or localhost) and browser permission. Use the downloaded `.webp` file when preserving animation matters.
 

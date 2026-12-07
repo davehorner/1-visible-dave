@@ -79,6 +79,10 @@ fn client(
     stop: Arc<AtomicBool>,
     token: &str,
 ) -> anyhow::Result<()> {
+    // accept() inherits nonblocking mode on Windows. The listener must stay
+    // nonblocking for shutdown, but each bounded client thread performs a
+    // blocking, timeout-limited HTTP Upgrade handshake.
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     stream.set_write_timeout(Some(Duration::from_millis(100)))?;
     stream.set_nodelay(true)?;
@@ -204,6 +208,9 @@ mod tests {
         req.headers_mut()
             .insert("Origin", "http://127.0.0.1:8766".parse().unwrap());
         let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        // On Windows accepted sockets inherit the listener's nonblocking mode.
+        // Browsers need not send their Upgrade headers immediately after connect.
+        std::thread::sleep(Duration::from_millis(150));
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();

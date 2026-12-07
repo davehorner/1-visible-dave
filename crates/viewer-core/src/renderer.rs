@@ -21,7 +21,7 @@ impl Default for Camera {
             yaw: 1.05,
             pitch: 0.24,
             zoom: 1.05,
-            light: 0.7854,
+            light: std::f32::consts::FRAC_PI_4,
             facets: false,
             cutaway_percent: 25.,
             pan: [0.; 2],
