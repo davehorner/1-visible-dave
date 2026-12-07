@@ -3,6 +3,7 @@ import argparse
 import json
 import math
 from pathlib import Path
+import re
 import statistics
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -26,7 +27,8 @@ def phase_telemetry(run, phase, key="desktop_telemetry"):
 
 summary = {"metadata": meta, "modes": {}, "runs": []}
 for mode in ("direct", "tunnel"):
-    cohort = [r for r in runs if r["mode"] == mode]
+    all_cohort = [r for r in runs if r["mode"] == mode]
+    cohort = [r for r in all_cohort if not r.get("error")]
     phases = {}
     for phase in ("foreground", "groups", "background"):
         samples = [s for r in cohort for s in r["samples"] if s["phase"] == phase]
@@ -55,11 +57,26 @@ for mode in ("direct", "tunnel"):
             "p95_absolute_drift_ms": percentile(drift, .95), "max_absolute_drift_ms": max(drift) if drift else None,
             "median_rtt_ms": median([s["rtt_ms"] for s in eligible if s["rtt_ms"] is not None]),
             "steady_disconnected_telemetry_samples": sum(not s["active"] or s["ready"] == 0 or s["peers"] == 0 for s in telemetry),
+            "desktop_private_growth_mib_per_trial": [
+                (subset[-1]["desktop_private_bytes"] - subset[0]["desktop_private_bytes"]) / 1048576
+                for run in cohort if (subset := [s for s in run["samples"] if s["phase"] == phase])],
+            "phone_pss_swap_growth_mib_per_trial": [
+                ((subset[-1]["phone_pss_kb"] + subset[-1]["phone_swap_pss_kb"]) -
+                 (subset[0]["phone_pss_kb"] + subset[0]["phone_swap_pss_kb"])) / 1024
+                for run in cohort if (subset := [s for s in run["samples"] if s["phase"] == phase])],
         }
-    reconnects = [c for r in cohort for c in r.get("reconnects", [])]
+    steady = [s for run in cohort for phase in ("foreground", "groups", "background")
+              for s in phase_telemetry(run, phase) if s["active"] and s["ready"] > 0 and s["peers"] > 0
+              and s["audible"] and not s["catching_up"] and s["drift_ms"] is not None]
+    absolute_drift = [abs(s["drift_ms"]) for s in steady]
+    reconnects = [c for r in all_cohort for c in r["events"] if c["phase"] == "reconnect-result"]
     summary["modes"][mode] = {
-        "trials": len(cohort), "failed_trials": [r["error"] for r in cohort if r.get("error")],
-        "phases": phases, "reconnect_attempts": len(reconnects),
+        "trials": len(all_cohort), "completed_trials": len(cohort), "failed_trials": [r["error"] for r in all_cohort if r.get("error")],
+        "phases": phases, "reconnect_attempts": sum(e["phase"] == "reconnect" for r in all_cohort for e in r["events"]),
+        "steady_drift": {"samples": len(steady), "median_absolute_ms": median(absolute_drift),
+                         "p95_absolute_ms": percentile(absolute_drift, .95),
+                         "max_absolute_ms": max(absolute_drift) if absolute_drift else None,
+                         "median_rtt_ms": median([s["rtt_ms"] for s in steady])},
         "reconnect_successes": sum(c["success"] and c["phone_pid_unchanged"]
                                    and c["host_sequence_before"] == c["host_sequence_after"] for c in reconnects),
         "median_reconnect_ready_s": median([c["ready_s"] for c in reconnects if c["ready_s"] is not None]),
@@ -76,8 +93,27 @@ for mode in ("direct", "tunnel"):
         for file in (args.folder / f"{index}-{mode}").glob("*-battery.txt"):
             temperatures[file.stem] = next((int(line.split(":", 1)[1]) for line in file.read_text().splitlines() if line.strip().startswith("temperature:")), None)
         background = phase_telemetry(run, "background", "phone_telemetry")
+        before = next((e for e in run["events"] if e["phase"] == "background-before"), None)
+        after = next((e for e in run["events"] if e["phase"] == "background-result"), None)
+        audio = {}
+        if before and after and before.get("track_rows") and after.get("track_rows"):
+            first, last = before["track_rows"][0], after["track_rows"][0]
+            start_frame = re.findall(r"\b[0-9a-fA-F]{8}\b", first)[-1]
+            end_frame = re.findall(r"\b[0-9a-fA-F]{8}\b", last)[-1]
+            rate = int(re.search(r"\b[0-9a-fA-F]{8}\s+(\d{4,6})\s+\d+\s+", first)[1])
+            audio = {"stream_frame_seconds": ((int(end_frame, 16)-int(start_frame, 16)) % 2**32) / rate,
+                     "observed_seconds": after["at"] - before["at"], "sample_rate": rate}
+        phone_pid = next(e["phone_pid"] for e in run["events"] if e["phase"] == "warmup")
+        phone_text = "\n".join(line for line in (args.folder / f"{index}-{mode}/phone.log").read_text(encoding="utf-8", errors="replace").splitlines()
+                               if re.search(rf"\s{phone_pid}\s+\d+\s+[A-Z]\s+BrainViewer:", line))
+        desktop_text = (args.folder / f"{index}-{mode}/desktop-0.log").read_text(encoding="utf-8", errors="replace")
+        transport_valid = all(text and ("session transport=iceoryx2" in text) == (mode == "tunnel")
+                              for text in (phone_text, desktop_text))
+        assert transport_valid, f"transport mode mismatch in run {index}"
         summary["runs"].append({"mode": mode, "error": run.get("error"),
+                                "index": index, "transport_verified": transport_valid,
                                 "background_bars_advanced": background[-1]["bar"] - background[0]["bar"] if background else None,
+                                "background_audio_frames": audio,
                                 "reconnects": run.get("reconnects", []),
                                 "temperature_deci_c": temperatures})
 
