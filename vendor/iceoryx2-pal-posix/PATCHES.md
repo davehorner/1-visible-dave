@@ -8,8 +8,11 @@
   the consuming file/security call. `from_security_attributes_to_mode` releases
   its converted SDDL string after parsing. A related owner-SID helper retains
   its string until copying completes, rather than reading it after LocalFree.
-  No permissions or ACL parsing rules are changed. The Windows patch is local
-  to the experimental viewer branch; it is not included in the Android PR.
+  No permissions or ACL parsing rules are changed. The Windows patch is
+  submitted separately in upstream draft PR
+  https://github.com/eclipse-iceoryx/iceoryx2/pull/2322; it is not included in
+  the Android PR. The upstream port preserves main's newer owner-DELETE ACL
+  behavior; the vendored 0.10.1 backport preserves its existing ACL behavior.
 
 The isolated `discovery-profile` executable reproduces service-enumeration
 growth independently of audio, graphics and networking. With the Windows fix,

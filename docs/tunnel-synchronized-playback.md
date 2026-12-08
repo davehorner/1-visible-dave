@@ -1,8 +1,10 @@
 # Synchronized playback through the iceoryx2 tunnel
 
-The [controlled desktop/phone comparison](transport-comparison.md) measures
-CPU, memory, APK size, drift, reconnects and background playback. Its results
-favor keeping direct Zenoh as the default while the tunnel remains experimental.
+The [original desktop/phone comparison](transport-comparison.md) and
+[fixed rerun](transport-comparison-fixed.md) measure CPU, memory, APK size,
+drift, reconnects and background playback. The rerun confirms substantially
+lower tunnel CPU and no repeated desktop private-memory growth after the fixes.
+Direct Zenoh remains lighter and stays the default; the tunnel is experimental.
 
 The opt-in viewer uses e_midi's **scheduled session protocol** on the iceoryx2
 `e_midi_sync_v1` service. The same library changes live in `C:\w\e_midi` and the

@@ -1,0 +1,462 @@
+{
+  "source_commit": "0bea4b3a90baf94ad0487cbbbf678a1e043cf9d4",
+  "cpu_unit": "100% = one fully occupied CPU core",
+  "apk_sizes": {
+    "direct": {
+      "bytes": 56756095,
+      "sha256": "3a03690cc6157be31600487e6e1d5e70f99a399f6587038eb4fa3684dac59484",
+      "native_uncompressed_bytes": 36096752,
+      "native_zip_bytes": 19673184
+    },
+    "tunnel": {
+      "bytes": 61772167,
+      "sha256": "c666bad14617bee67c1100f324d8c4bc05089b76c20dc3ed95255b55cdaefb26",
+      "native_uncompressed_bytes": 47202304,
+      "native_zip_bytes": 24689256
+    }
+  },
+  "modes": {
+    "direct": {
+      "trials": 2,
+      "completed_trials": 2,
+      "failed_trials": [],
+      "phases": {
+        "foreground": {
+          "samples": 18,
+          "measured_cpu_interval_s": 80.65600000019185,
+          "phone_cpu_one_core_pct": 28.119420749784336,
+          "desktop_cpu_one_core_pct": 5.269291807168581,
+          "phone_resident_pss_mib": 243.185546875,
+          "phone_swap_pss_mib": 25.02978515625,
+          "phone_pss_plus_swap_mib": 268.22412109375,
+          "phone_shared_pss_mib": 5.15966796875,
+          "phone_system_available_mib": 958.701171875,
+          "phone_graphics_pss_mib": 70.388671875,
+          "desktop_working_set_mib": 412.82421875,
+          "desktop_private_commit_mib": 588.7578125,
+          "desktop_system_cpu_pct": 25.35,
+          "audible_drift_samples": 16,
+          "median_absolute_drift_ms": 2.4271514629656394,
+          "p95_absolute_drift_ms": 15.016740063842008,
+          "max_absolute_drift_ms": 15.016740063842008,
+          "median_rtt_ms": 15.4111328125,
+          "steady_disconnected_telemetry_samples": 0,
+          "desktop_private_growth_mib_per_trial": [
+            -3.84765625,
+            0.0078125
+          ],
+          "phone_pss_swap_growth_mib_per_trial": [
+            -2.2041015625,
+            0.021484375
+          ]
+        },
+        "groups": {
+          "samples": 18,
+          "measured_cpu_interval_s": 80.6569999998901,
+          "phone_cpu_one_core_pct": 30.028391832119965,
+          "desktop_cpu_one_core_pct": 4.126269263677715,
+          "phone_resident_pss_mib": 249.2783203125,
+          "phone_swap_pss_mib": 24.8505859375,
+          "phone_pss_plus_swap_mib": 274.12890625,
+          "phone_shared_pss_mib": 5.2744140625,
+          "phone_system_available_mib": 945.84375,
+          "phone_graphics_pss_mib": 70.388671875,
+          "desktop_working_set_mib": 412.708984375,
+          "desktop_private_commit_mib": 588.5859375,
+          "desktop_system_cpu_pct": 25.7,
+          "audible_drift_samples": 12,
+          "median_absolute_drift_ms": 3.6790491561077943,
+          "p95_absolute_drift_ms": 11.765959658154316,
+          "max_absolute_drift_ms": 11.765959658154316,
+          "median_rtt_ms": 20.52880859375,
+          "steady_disconnected_telemetry_samples": 0,
+          "desktop_private_growth_mib_per_trial": [
+            -0.27734375,
+            -0.15625
+          ],
+          "phone_pss_swap_growth_mib_per_trial": [
+            -2.046875,
+            -0.103515625
+          ]
+        },
+        "background": {
+          "samples": 26,
+          "measured_cpu_interval_s": 120.48500000010245,
+          "phone_cpu_one_core_pct": 27.571896916605183,
+          "desktop_cpu_one_core_pct": 4.03317840394727,
+          "phone_resident_pss_mib": 201.6630859375,
+          "phone_swap_pss_mib": 54.375,
+          "phone_pss_plus_swap_mib": 266.615234375,
+          "phone_shared_pss_mib": 5.443359375,
+          "phone_system_available_mib": 795.791015625,
+          "phone_graphics_pss_mib": 46.580078125,
+          "desktop_working_set_mib": 412.53515625,
+          "desktop_private_commit_mib": 588.3984375,
+          "desktop_system_cpu_pct": 25.35,
+          "audible_drift_samples": 18,
+          "median_absolute_drift_ms": 3.244889137597056,
+          "p95_absolute_drift_ms": 14.41276006885164,
+          "max_absolute_drift_ms": 14.41276006885164,
+          "median_rtt_ms": 20.822265625,
+          "steady_disconnected_telemetry_samples": 0,
+          "desktop_private_growth_mib_per_trial": [
+            0.20703125,
+            -0.2421875
+          ],
+          "phone_pss_swap_growth_mib_per_trial": [
+            -1.43359375,
+            -5.1162109375
+          ]
+        }
+      },
+      "reconnect_attempts": 4,
+      "steady_drift": {
+        "samples": 46,
+        "median_absolute_ms": 3.030857838135489,
+        "p95_absolute_ms": 12.720737006457057,
+        "max_absolute_ms": 15.016740063842008,
+        "median_rtt_ms": 20.5224609375
+      },
+      "reconnect_successes": 4,
+      "median_reconnect_ready_s": 2.062999999965541,
+      "median_reconnect_catchup_s": 3.9139999999897555,
+      "max_reconnect_catchup_s": 3.9380000000819564,
+      "background_active_track_trials": 2,
+      "background_foreground_service_trials": 2,
+      "foreground_return_same_pid_trials": 2
+    },
+    "tunnel": {
+      "trials": 2,
+      "completed_trials": 2,
+      "failed_trials": [],
+      "phases": {
+        "foreground": {
+          "samples": 18,
+          "measured_cpu_interval_s": 80.76500000013039,
+          "phone_cpu_one_core_pct": 39.96780783748887,
+          "desktop_cpu_one_core_pct": 6.57772549989652,
+          "phone_resident_pss_mib": 280.2919921875,
+          "phone_swap_pss_mib": 1.513671875,
+          "phone_pss_plus_swap_mib": 281.8017578125,
+          "phone_shared_pss_mib": 5.23486328125,
+          "phone_system_available_mib": 881.0625,
+          "phone_graphics_pss_mib": 70.3828125,
+          "desktop_working_set_mib": 425.873046875,
+          "desktop_private_commit_mib": 597.8203125,
+          "desktop_system_cpu_pct": 25.55,
+          "audible_drift_samples": 16,
+          "median_absolute_drift_ms": 1.0414374596184643,
+          "p95_absolute_drift_ms": 5.533461451303083,
+          "max_absolute_drift_ms": 5.533461451303083,
+          "median_rtt_ms": 20.8984375,
+          "steady_disconnected_telemetry_samples": 0,
+          "desktop_private_growth_mib_per_trial": [
+            0.17578125,
+            -3.96484375
+          ],
+          "phone_pss_swap_growth_mib_per_trial": [
+            0.21484375,
+            -0.734375
+          ]
+        },
+        "groups": {
+          "samples": 18,
+          "measured_cpu_interval_s": 80.70399999967776,
+          "phone_cpu_one_core_pct": 38.37480174480033,
+          "desktop_cpu_one_core_pct": 7.260327864818839,
+          "phone_resident_pss_mib": 285.11181640625,
+          "phone_swap_pss_mib": 1.7216796875,
+          "phone_pss_plus_swap_mib": 286.84228515625,
+          "phone_shared_pss_mib": 5.31201171875,
+          "phone_system_available_mib": 905.05859375,
+          "phone_graphics_pss_mib": 70.3828125,
+          "desktop_working_set_mib": 423.900390625,
+          "desktop_private_commit_mib": 597.59375,
+          "desktop_system_cpu_pct": 23.5,
+          "audible_drift_samples": 12,
+          "median_absolute_drift_ms": 1.180486350677711,
+          "p95_absolute_drift_ms": 3.8265407942672027,
+          "max_absolute_drift_ms": 3.8265407942672027,
+          "median_rtt_ms": 20.85302734375,
+          "steady_disconnected_telemetry_samples": 0,
+          "desktop_private_growth_mib_per_trial": [
+            -0.5234375,
+            -0.80859375
+          ],
+          "phone_pss_swap_growth_mib_per_trial": [
+            -14.435546875,
+            -9.33203125
+          ]
+        },
+        "background": {
+          "samples": 26,
+          "measured_cpu_interval_s": 120.51599999982864,
+          "phone_cpu_one_core_pct": 41.63762487974323,
+          "desktop_cpu_one_core_pct": 7.234516578721826,
+          "phone_resident_pss_mib": 212.5166015625,
+          "phone_swap_pss_mib": 64.47119140625,
+          "phone_pss_plus_swap_mib": 276.98486328125,
+          "phone_shared_pss_mib": 5.57080078125,
+          "phone_system_available_mib": 783.197265625,
+          "phone_graphics_pss_mib": 46.57421875,
+          "desktop_working_set_mib": 423.576171875,
+          "desktop_private_commit_mib": 597.28125,
+          "desktop_system_cpu_pct": 27.4,
+          "audible_drift_samples": 18,
+          "median_absolute_drift_ms": 2.600677648704732,
+          "p95_absolute_drift_ms": 9.09923929013894,
+          "max_absolute_drift_ms": 9.09923929013894,
+          "median_rtt_ms": 20.4696044921875,
+          "steady_disconnected_telemetry_samples": 0,
+          "desktop_private_growth_mib_per_trial": [
+            -0.9296875,
+            -0.25390625
+          ],
+          "phone_pss_swap_growth_mib_per_trial": [
+            -1.33203125,
+            -0.7509765625
+          ]
+        }
+      },
+      "reconnect_attempts": 4,
+      "steady_drift": {
+        "samples": 46,
+        "median_absolute_ms": 1.5574237929131414,
+        "p95_absolute_ms": 5.533461451303083,
+        "max_absolute_ms": 9.09923929013894,
+        "median_rtt_ms": 20.701904296875
+      },
+      "reconnect_successes": 4,
+      "median_reconnect_ready_s": 2.515999999945052,
+      "median_reconnect_catchup_s": 4.3439999998081475,
+      "max_reconnect_catchup_s": 5.827999999979511,
+      "background_active_track_trials": 2,
+      "background_foreground_service_trials": 2,
+      "foreground_return_same_pid_trials": 2
+    }
+  },
+  "runs": [
+    {
+      "mode": "direct",
+      "error": null,
+      "index": 1,
+      "transport_verified": true,
+      "background_bars_advanced": 33,
+      "background_audio_frames": {
+        "stream_frame_seconds": 64.24,
+        "observed_seconds": 64.21900000004098,
+        "sample_rate": 48000
+      },
+      "reconnects": [
+        {
+          "attempt": 1,
+          "success": true,
+          "ready_s": 2.0629999998491257,
+          "catchup_audio_s": 3.8909999998286366,
+          "host_sequence_before": 2,
+          "host_sequence_after": 2,
+          "phone_pid_unchanged": true
+        },
+        {
+          "attempt": 2,
+          "success": true,
+          "ready_s": 2.0630000000819564,
+          "catchup_audio_s": 3.9380000000819564,
+          "host_sequence_before": 2,
+          "host_sequence_after": 2,
+          "phone_pid_unchanged": true
+        }
+      ],
+      "temperature_deci_c": {
+        "background-battery": 234,
+        "foreground-battery": 233,
+        "groups-battery": 234
+      }
+    },
+    {
+      "mode": "direct",
+      "error": null,
+      "index": 4,
+      "transport_verified": true,
+      "background_bars_advanced": 33,
+      "background_audio_frames": {
+        "stream_frame_seconds": 64.3,
+        "observed_seconds": 64.2819999998901,
+        "sample_rate": 48000
+      },
+      "reconnects": [
+        {
+          "attempt": 1,
+          "success": true,
+          "ready_s": 2.077999999979511,
+          "catchup_audio_s": 3.9370000001508743,
+          "host_sequence_before": 2,
+          "host_sequence_after": 2,
+          "phone_pid_unchanged": true
+        },
+        {
+          "attempt": 2,
+          "success": true,
+          "ready_s": 2.0629999998491257,
+          "catchup_audio_s": 3.8909999998286366,
+          "host_sequence_before": 2,
+          "host_sequence_after": 2,
+          "phone_pid_unchanged": true
+        }
+      ],
+      "temperature_deci_c": {
+        "background-battery": 238,
+        "foreground-battery": 238,
+        "groups-battery": 238
+      }
+    },
+    {
+      "mode": "tunnel",
+      "error": null,
+      "index": 2,
+      "transport_verified": true,
+      "background_bars_advanced": 33,
+      "background_audio_frames": {
+        "stream_frame_seconds": 64.34,
+        "observed_seconds": 64.28099999995902,
+        "sample_rate": 48000
+      },
+      "reconnects": [
+        {
+          "attempt": 1,
+          "success": true,
+          "ready_s": 2.5,
+          "catchup_audio_s": 4.327999999979511,
+          "host_sequence_before": 2,
+          "host_sequence_after": 2,
+          "phone_pid_unchanged": true
+        },
+        {
+          "attempt": 2,
+          "success": true,
+          "ready_s": 4.265000000130385,
+          "catchup_audio_s": 5.827999999979511,
+          "host_sequence_before": 2,
+          "host_sequence_after": 2,
+          "phone_pid_unchanged": true
+        }
+      ],
+      "temperature_deci_c": {
+        "background-battery": 236,
+        "foreground-battery": 235,
+        "groups-battery": 236
+      }
+    },
+    {
+      "mode": "tunnel",
+      "error": null,
+      "index": 3,
+      "transport_verified": true,
+      "background_bars_advanced": 33,
+      "background_audio_frames": {
+        "stream_frame_seconds": 64.16,
+        "observed_seconds": 64.25,
+        "sample_rate": 48000
+      },
+      "reconnects": [
+        {
+          "attempt": 1,
+          "success": true,
+          "ready_s": 2.531999999890104,
+          "catchup_audio_s": 4.3439999998081475,
+          "host_sequence_before": 2,
+          "host_sequence_after": 2,
+          "phone_pid_unchanged": true
+        },
+        {
+          "attempt": 2,
+          "success": true,
+          "ready_s": 2.484999999869615,
+          "catchup_audio_s": 4.3439999998081475,
+          "host_sequence_before": 2,
+          "host_sequence_after": 2,
+          "phone_pid_unchanged": true
+        }
+      ],
+      "temperature_deci_c": {
+        "background-battery": 237,
+        "foreground-battery": 236,
+        "groups-battery": 237
+      }
+    }
+  ],
+  "per_trial_cpu": [
+    {
+      "trial": 1,
+      "mode": "direct",
+      "cpu": {
+        "foreground": {
+          "phone": 27.181050075456334,
+          "desktop": 4.297368616647181
+        },
+        "groups": {
+          "phone": 29.21047411229415,
+          "desktop": 3.564520928389036
+        },
+        "background": {
+          "phone": 28.562413856072496,
+          "desktop": 3.5547335558520454
+        }
+      }
+    },
+    {
+      "trial": 2,
+      "mode": "tunnel",
+      "cpu": {
+        "foreground": {
+          "phone": 39.422981918615854,
+          "desktop": 6.136683628074015
+        },
+        "groups": {
+          "phone": 37.26692714787137,
+          "desktop": 5.911827983601858
+        },
+        "background": {
+          "phone": 40.41074302021626,
+          "desktop": 6.998473814307772
+        }
+      }
+    },
+    {
+      "trial": 3,
+      "mode": "tunnel",
+      "cpu": {
+        "foreground": {
+          "phone": 40.51537945933965,
+          "desktop": 7.020990044941478
+        },
+        "groups": {
+          "phone": 39.48740873210069,
+          "desktop": 8.614587989904043
+        },
+        "background": {
+          "phone": 42.86544367901699,
+          "desktop": 7.47073960323689
+        }
+      }
+    },
+    {
+      "trial": 4,
+      "mode": "direct",
+      "cpu": {
+        "foreground": {
+          "phone": 29.059235178782654,
+          "desktop": 6.242710375459019
+        },
+        "groups": {
+          "phone": 30.84628927081648,
+          "desktop": 4.688003669826158
+        },
+        "background": {
+          "phone": 26.582152457411578,
+          "desktop": 4.511250124443678
+        }
+      }
+    }
+  ]
+}

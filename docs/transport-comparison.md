@@ -1,5 +1,8 @@
 # Direct Zenoh versus the iceoryx2 Zenoh tunnel
 
+This is the initial measurement, before the CPU/memory fixes. See the
+[investigation and fixed rerun](transport-comparison-fixed.md) for current results.
+
 Measured December 7, 2026 on the actual Windows desktop and Moto G 5G (2024),
 Android 15, over the local Wi-Fi network. **Keep direct Zenoh as the default.**
 The current tunnel works, but costs substantially more CPU, adds APK size,
