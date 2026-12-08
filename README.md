@@ -10,9 +10,9 @@ A GPUI viewer that embeds the 124 MRI DICOM files and calculates the brain surfa
 
 Screenshots from the current published WASM viewer (December 6, 2026), showing independent animated views with controls hidden. Click an image for full size. The brain is the detailed intensity-derived STL choice; skull segmentation is unvalidated. Source MRI slices and extraction checks remain in [the inspection folder](inspection/).
 
-The [native release workflow](docs/releases.md) builds Android APK and Windows EXE downloads with checksums and Sigstore signatures. Android release signing uses a persistent key configured once through the setup script.
+The [native release workflow](docs/releases.md) builds Android APK, Windows EXE and macOS DMG downloads with checksums and Sigstore signatures. Android release signing uses a persistent key configured once through the setup script.
 
-Windows requires Bonjour (`dnssd.dll`) installed separately. Our downloads do not redistribute Apple's Bonjour DLLs or installer; see the [Windows runtime notes](docs/releases.md) and [Apple's Bonjour information](https://developer.apple.com/licensing-trademarks/bonjour/).
+Windows has a portable edition without Bonjour and an edition with automatic discovery that requires Bonjour (`dnssd.dll`) installed separately. Our downloads do not redistribute Apple's Bonjour DLLs or installer; see the [Windows runtime notes](docs/releases.md).
 
 The default view combines **skin, the MRI-segmented skull, and the detailed brain surface** in a registered cutaway. The skin is brown, the skull is gold, and the brain is white. **Coarse extraction mask** shows the locally computed extraction boundary. The masking pipeline uses intensity thresholds, physical-distance morphology, connected components, Gaussian filtering and hole filling. This is an approximate atlas-free method; it does not run ITKSkullStrip. The earlier Python/ITK outputs remain in `exports/` as references.
 
@@ -129,6 +129,11 @@ signed; downloads receive Sigstore signatures, with no Apple notarization yet.
 Windows is the desktop target tested in this workspace. macOS packaging includes
 a CLI startup test on macOS runners; GUI/audio behavior still needs Mac testing.
 The GPUI platform dependency also supplies a Linux backend.
+
+Windows downloads include a **portable EXE without Bonjour** and a separate
+Bonjour-enabled edition for automatic LAN discovery. Local Windows builds are
+portable by default; add `--features bonjour` to enable discovery. In the portable
+edition, copy `tcp/HOST:7447` and use **Join copied address** for shared playback.
 
 ### Browser / WASM
 

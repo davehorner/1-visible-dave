@@ -56,12 +56,24 @@ jobs:
 
   windows:
     needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: bonjour
+            features: bonjour
+            suffix: ''
+          - variant: portable
+            features: ''
+            suffix: -portable
     runs-on: windows-latest
     timeout-minutes: 90
     env:
       CARGO_BUILD_JOBS: 2
       RUSTFLAGS: -C target-feature=+crt-static
       VERSION: ${{ needs.version.outputs.version }}
+      VARIANT: ${{ matrix.variant }}
+      FILE_SUFFIX: ${{ matrix.suffix }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -73,10 +85,21 @@ jobs:
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
         with:
-          key: signed-release-windows
+          key: signed-release-windows-${{ matrix.variant }}
       - name: Build Windows GUI with static MSVC runtime
-        run: cargo build --locked --release --target x86_64-pc-windows-msvc -p brain-viewer --bin visible-dave
+        env:
+          BUILD_FEATURES: ${{ matrix.features }}
+        shell: pwsh
+        run: |
+          $buildArgs = @('build','--locked','--release','--target','x86_64-pc-windows-msvc','-p','brain-viewer','--bin','visible-dave')
+          if ($env:BUILD_FEATURES) { $buildArgs += @('--features',$env:BUILD_FEATURES) }
+          cargo @buildArgs
+          if ($LASTEXITCODE) { throw 'Windows build failed' }
+      - name: Verify portable EXE has no Bonjour imports
+        if: matrix.variant == 'portable'
+        run: python scripts/check-windows-imports.py target/x86_64-pc-windows-msvc/release/visible-dave.exe
       - name: Install Bonjour runtime for startup test
+        if: matrix.variant == 'bonjour'
         shell: pwsh
         run: |
           if (!(Test-Path "$env:WINDIR/System32/dnssd.dll")) {
@@ -90,24 +113,28 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force release | Out-Null
-          Copy-Item target/x86_64-pc-windows-msvc/release/visible-dave.exe "release/visible-dave-$env:VERSION-windows-x86_64.exe"
+          Copy-Item target/x86_64-pc-windows-msvc/release/visible-dave.exe "release/visible-dave-$env:VERSION-windows-x86_64$env:FILE_SUFFIX.exe"
           @'
           Visible Dave - Windows x86-64
 
-          Requires Windows 10/11 and the 64-bit Bonjour runtime (dnssd.dll).
+          The portable EXE requires Windows 10/11, without Bonjour installation.
+          Local music, hosting, browser join links and manual TCP joining remain available.
+          Copy tcp/HOST:7447 and use Join copied address to join another host.
+          Automatic LAN discovery is available in the separate Bonjour EXE.
+          The EXE without the -portable suffix requires the 64-bit Bonjour runtime (dnssd.dll).
           Bonjour is the zeroconf Windows discovery backend and is required for EXE startup.
           This release does not redistribute Apple's Bonjour DLLs or installer.
           Obtain and install Bonjour separately under Apple's applicable terms.
           See https://github.com/windy1/zeroconf-rs#prerequisites for the Windows requirement.
           The MSVC runtime is statically linked; no separate Visual C++ runtime is needed.
           Sigstore signatures verify these downloads; this EXE is not Authenticode-signed.
-          '@ | Set-Content release/README-WINDOWS.txt
+          '@ | Set-Content "release/README-WINDOWS$env:FILE_SUFFIX.txt"
       - uses: actions/upload-artifact@v4
         with:
-          name: native-windows
+          name: native-windows-${{ matrix.variant }}
           path: |
-            release/visible-dave-${{ needs.version.outputs.version }}-windows-x86_64.exe
-            release/README-WINDOWS.txt
+            release/visible-dave-${{ needs.version.outputs.version }}-windows-x86_64${{ matrix.suffix }}.exe
+            release/README-WINDOWS${{ matrix.suffix }}.txt
           if-no-files-found: error
 
   macos:

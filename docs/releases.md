@@ -4,12 +4,13 @@ The **Signed APK, EXE and DMG release** workflow builds Windows x86-64, Android
 arm64 and native macOS Apple Silicon/Intel binaries from the same immutable commit (the version tag when
 publishing, or a selected source ref for an unpublished rehearsal). It uploads:
 
-- `visible-dave-VERSION-windows-x86_64.exe` (GUI executable with static MSVC runtime)
+- `visible-dave-VERSION-windows-x86_64.exe` (GUI executable with Bonjour discovery)
+- `visible-dave-VERSION-windows-x86_64-portable.exe` (GUI executable without Bonjour)
 - `visible-dave-VERSION-android-arm64.apk` (Android release-key signed APK)
 - `visible-dave-VERSION-macos-arm64.dmg` (Apple Silicon app)
 - `visible-dave-VERSION-macos-x86_64.dmg` (Intel app)
 - `SHA256SUMS` and `BUILD-INFO.txt`
-- `README-WINDOWS.txt` with runtime prerequisites
+- `README-WINDOWS.txt` and `README-WINDOWS-portable.txt` with runtime prerequisites
 - `README-MACOS-arm64.txt` and `README-MACOS-x86_64.txt` with installation details
 - A `.sigstore.json` signature bundle for each of those files
 
@@ -18,14 +19,28 @@ before publishing. This requires no Windows certificate or stored Sigstore key.
 The EXE has a verifiable release signature, but no Authenticode publisher signature;
 Sigstore does not remove Windows SmartScreen prompts.
 
-The Windows EXE requires the **64-bit Bonjour runtime** (`dnssd.dll`) even before
+The **portable Windows EXE does not require Bonjour**. It retains embedded music,
+local iceoryx2 IPC, hosting, browser join links, shared playback and manual TCP
+joining. It cannot automatically discover or advertise hosts using Bonjour.
+Copy `tcp/HOST:7447` to the clipboard, then choose **Join copied address**.
+Use the host's LAN address; browser WebSocket pairing links are a different protocol.
+The MSVC runtime is statically linked in both Windows editions.
+
+`cargo build --release -p brain-viewer --bin visible-dave` builds the portable
+edition by default on Windows. Add `--features bonjour` for automatic discovery.
+For scripted joining, set `VISIBLE_DAVE_NETWORK=join` and
+`VISIBLE_DAVE_NETWORK_ENDPOINT=tcp/HOST:7447` before launching.
+
+CI checks both normal and delay-load imports in the portable PE file for Bonjour
+DLLs and runs its CLI startup smoke test without installing Bonjour. The
+separate Bonjour-enabled EXE requires the **64-bit Bonjour runtime** (`dnssd.dll`) even before
 LAN discovery is selected, because zeroconf links its Windows backend at startup.
 See [zeroconf's Windows prerequisites](https://github.com/windy1/zeroconf-rs#prerequisites).
-The EXE is not fully self-contained; its MSVC runtime is static, but Bonjour must
+That edition is not fully self-contained; its MSVC runtime is static, but Bonjour must
 be installed. CI installs Bonjour and runs a headless CLI startup smoke test.
 Our downloads **do not redistribute Apple's Bonjour DLLs or installer**. Obtain
 Bonjour separately under Apple's applicable terms. The workflow uploads only our
-named EXE and Windows instructions from the Windows build; installing Bonjour on
+named EXEs and Windows instructions from the Windows builds; installing Bonjour on
 a CI runner does not add its binaries to the download.
 
 The vendored zeroconf README points to [Apple's Bonjour information and

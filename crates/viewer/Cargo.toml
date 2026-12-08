@@ -3,6 +3,10 @@ name = "brain-viewer"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+# Windows builds are portable by default; opt in to Bonjour discovery.
+bonjour = ["e_midi/zeroconf-discovery"]
+
 [[bin]]
 name = "visible-dave"
 path = "src/main.rs"
@@ -23,9 +27,14 @@ web-time = "1"
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "x11", "wayland"] }
 
 [target.'cfg(not(any(target_os = "android", target_family = "wasm")))'.dependencies]
-e_midi = { version = "=0.2.0", default-features = false, features = ["audio-ipc", "zeroconf-discovery"] }
 env_logger = { version = "0.11", default-features = false }
 pollster = "1.0"
+
+[target.'cfg(windows)'.dependencies]
+e_midi = { version = "=0.2.0", default-features = false, features = ["audio-ipc", "network"] }
+
+[target.'cfg(not(any(target_os = "windows", target_os = "android", target_family = "wasm")))'.dependencies]
+e_midi = { version = "=0.2.0", default-features = false, features = ["audio-ipc", "zeroconf-discovery"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 e_midi = { version = "=0.2.0", default-features = false, features = ["web-network"] }

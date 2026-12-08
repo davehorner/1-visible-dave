@@ -12,7 +12,9 @@ pub fn player() -> Player {
     if let Ok(role) = std::env::var("VISIBLE_DAVE_NETWORK") {
         match role.as_str() {
             "host" => player.start_network(e_midi::network::Options::host()),
-            "join" => player.start_network(e_midi::network::Options::join(None)),
+            "join" => player.start_network(e_midi::network::Options::join(
+                std::env::var("VISIBLE_DAVE_NETWORK_ENDPOINT").ok(),
+            )),
             _ => {}
         }
     }
