@@ -1,6 +1,7 @@
 name: Vendored zeroconf
 on:
   push:
+    branches: ["**"]
     paths: ["vendor/zeroconf/**", "vendor/e-midi/**", ".github/workflows/zeroconf.yml"]
   pull_request:
     paths: ["vendor/zeroconf/**", "vendor/e-midi/**", ".github/workflows/zeroconf.yml"]
