@@ -1,13 +1,16 @@
-# Signed APK and EXE releases
+# Signed APK, EXE and DMG releases
 
-The **Signed APK and EXE release** workflow builds Windows x86-64 and Android
-arm64 release binaries from the same immutable commit (the version tag when
+The **Signed APK, EXE and DMG release** workflow builds Windows x86-64, Android
+arm64 and native macOS Apple Silicon/Intel binaries from the same immutable commit (the version tag when
 publishing, or a selected source ref for an unpublished rehearsal). It uploads:
 
 - `visible-dave-VERSION-windows-x86_64.exe` (GUI executable with static MSVC runtime)
 - `visible-dave-VERSION-android-arm64.apk` (Android release-key signed APK)
+- `visible-dave-VERSION-macos-arm64.dmg` (Apple Silicon app)
+- `visible-dave-VERSION-macos-x86_64.dmg` (Intel app)
 - `SHA256SUMS` and `BUILD-INFO.txt`
 - `README-WINDOWS.txt` with runtime prerequisites
+- `README-MACOS-arm64.txt` and `README-MACOS-x86_64.txt` with installation details
 - A `.sigstore.json` signature bundle for each of those files
 
 Every bundle is signed with GitHub Actions OIDC through Sigstore and verified
@@ -29,6 +32,40 @@ The vendored zeroconf README points to [Apple's Bonjour information and
 licensing resources](https://developer.apple.com/licensing-trademarks/bonjour/).
 Apple describes the open-source implementation as Apache 2.0; that is distinct
 from asserting redistribution rights for an Apple-supplied Windows binary package.
+
+## macOS packaging
+
+The macOS matrix builds each architecture natively on its macOS 15 runner,
+with a macOS 13.0 deployment target and Xcode's Metal compiler. Each DMG contains
+`Visible Dave.app`, an Applications shortcut and installation instructions.
+Drag the app to Applications; choose `arm64` for Apple Silicon or `x86_64` for Intel.
+MRI data, reconstruction code, fonts and music are embedded. Bonjour uses the
+macOS system runtime. The bundle declares local-network discovery usage for
+`_e-midi._tcp`; allow local-network access for shared playback.
+
+`scripts/package-macos.py` checks the binary architecture, rejects non-system
+dynamic dependencies, writes versioned bundle metadata and ad-hoc signs the app.
+It runs the real `--inspect` CLI smoke test before packaging and again from the
+mounted, read-only DMG, verifies the app's code signature and verifies the image.
+The CLI test checks startup/linking and STL decoding; it does not exercise the GUI,
+GPU rendering, audio or a macOS 13 machine.
+
+These downloads are **ad-hoc signed, not Developer ID signed or Apple-notarized**.
+No Apple credentials are configured. Gatekeeper may block first launch; the
+Sigstore download signature does not replace Apple signing/notarization.
+The DMGs, their instructions and their checksums enter the same Sigstore signing
+and verification step as the EXE and APK. Publishing waits for both Mac builds.
+
+To package an existing native release binary on a Mac:
+
+```sh
+MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release --target aarch64-apple-darwin -p brain-viewer --bin visible-dave
+python3 scripts/package-macos.py --binary target/aarch64-apple-darwin/release/visible-dave --version 0.2.1 --arch arm64
+```
+
+Use `x86_64-apple-darwin` and `--arch x86_64` for Intel. The build and packaging
+deployment targets must match; set `MACOSX_DEPLOYMENT_TARGET` for both commands
+when overriding the default.
 
 ## One-time Android key setup
 
@@ -89,7 +126,7 @@ cosign verify-blob visible-dave-0.2.0-windows-x86_64.exe \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com'
 ```
 
-The same command works for APKs and `SHA256SUMS`. After verifying the checksum
+The same command works for APKs, DMGs and `SHA256SUMS`. After verifying the checksum
 manifest's signature, `sha256sum -c SHA256SUMS` verifies the downloaded binaries
 and build information. Manual runs use the workflow branch's identity (for
 example `@refs/heads/main`) rather than the built tag; choose that expected

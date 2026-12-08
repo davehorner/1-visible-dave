@@ -1,4 +1,4 @@
-name: Signed APK and EXE release
+name: Signed APK, EXE and DMG release
 
 on:
   push:
@@ -110,6 +110,57 @@ jobs:
             release/README-WINDOWS.txt
           if-no-files-found: error
 
+  macos:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            arch: arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: 2
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: signed-release-macos-${{ matrix.target }}
+      - name: Check Xcode Metal tools
+        run: |
+          xcrun --find metal
+          xcrun --find metallib
+      - name: Build macOS GUI
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --locked --release --target "$TARGET" -p brain-viewer --bin visible-dave
+      - name: Package and smoke test DMG
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+        run: python3 scripts/package-macos.py --binary "target/$TARGET/release/visible-dave" --version "$VERSION" --arch "$ARCH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-macos-${{ matrix.arch }}
+          path: |
+            release/visible-dave-${{ needs.version.outputs.version }}-macos-${{ matrix.arch }}.dmg
+            release/README-MACOS-${{ matrix.arch }}.txt
+          if-no-files-found: error
+
   android:
     needs: version
     runs-on: windows-latest
@@ -185,7 +236,7 @@ jobs:
           if-no-files-found: error
 
   sign-and-release:
-    needs: [version, windows, android]
+    needs: [version, windows, macos, android]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -207,8 +258,8 @@ jobs:
           set -euo pipefail
           cd release
           printf 'Version label: %s\nCommit: %s\nWorkflow: https://github.com/%s\nRun: https://github.com/%s/actions/runs/%s\n' "$TAG" "$COMMIT" "$GITHUB_WORKFLOW_REF" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > BUILD-INFO.txt
-          sha256sum -- *.apk *.exe *.txt > SHA256SUMS
-          for file in *.apk *.exe *.txt SHA256SUMS; do
+          sha256sum -- *.apk *.exe *.dmg *.txt > SHA256SUMS
+          for file in *.apk *.exe *.dmg *.txt SHA256SUMS; do
             cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
             cosign verify-blob --bundle "$file.sigstore.json" --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' "$file"
           done

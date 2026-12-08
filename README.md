@@ -123,7 +123,12 @@ cargo run -p brain-viewer
 cargo run -p brain-viewer --release
 ```
 
-Windows is the desktop target built in this workspace. The GPUI platform dependency also supplies Linux and macOS backends; those operating systems require their own toolchains and have not been runtime-tested here.
+The [native release workflow](docs/releases.md) builds the Windows EXE, Android APK,
+and separate macOS DMGs for Apple Silicon and Intel. macOS app bundles are ad-hoc
+signed; downloads receive Sigstore signatures, with no Apple notarization yet.
+Windows is the desktop target tested in this workspace. macOS packaging includes
+a CLI startup test on macOS runners; GUI/audio behavior still needs Mac testing.
+The GPUI platform dependency also supplies a Linux backend.
 
 ### Browser / WASM
 
