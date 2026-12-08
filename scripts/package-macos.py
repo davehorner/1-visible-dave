@@ -59,7 +59,7 @@ def main():
     if sys.platform != "darwin":
         parser.error("DMG packaging requires macOS")
     binary = args.binary.resolve(strict=True)
-    run("lipo", "-verify_arch", args.arch, binary)
+    run("lipo", binary, "-verify_arch", args.arch)
     dependencies = run("otool", "-L", binary, capture_output=True, text=True).stdout
     for line in dependencies.splitlines()[1:]:
         library = line.strip().split(" (", 1)[0]
