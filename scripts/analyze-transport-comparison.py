@@ -8,6 +8,7 @@ import statistics
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("folder", type=Path)
+parser.add_argument("--export", type=Path, help="Write aggregate evidence without raw device/network metadata")
 args = parser.parse_args()
 meta = json.loads((args.folder / "metadata.json").read_text(encoding="utf-8"))
 runs = json.loads((args.folder / "results.json").read_text(encoding="utf-8"))
@@ -118,4 +119,17 @@ for mode in ("direct", "tunnel"):
                                 "temperature_deci_c": temperatures})
 
 (args.folder / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+if args.export:
+    evidence = {"source_commit": meta["source_commit"], "cpu_unit": meta["cpu_unit"],
+                "apk_sizes": meta["apk_sizes"], "modes": summary["modes"], "runs": summary["runs"]}
+    evidence["per_trial_cpu"] = []
+    for index, run in enumerate(runs, 1):
+        phases = {}
+        for phase in ("foreground", "groups", "background"):
+            samples = [s for s in run["samples"] if s["phase"] == phase and "interval_s" in s]
+            interval = sum(s["interval_s"] for s in samples)
+            phases[phase] = {who: 100 * sum(s[who + "_cpu_seconds"] for s in samples) / interval
+                             if interval else None for who in ("phone", "desktop")}
+        evidence["per_trial_cpu"].append({"trial": index, "mode": run["mode"], "cpu": phases})
+    args.export.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
 print(json.dumps(summary["modes"], indent=2))

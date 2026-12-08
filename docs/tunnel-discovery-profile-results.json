@@ -1,0 +1,22 @@
+{
+  "before": {
+    "scans": 80000,
+    "start_private_bytes": 1253376,
+    "end_private_bytes": 84934656,
+    "private_after_10000": 13086720,
+    "growth_after_10000_bytes": 71847936,
+    "end_rust_live_delta": "scans=80000 seconds=47.490 rust_live_delta=1024",
+    "cpu_seconds": 46.359375,
+    "elapsed_s": 47.5
+  },
+  "fixed": {
+    "scans": 80000,
+    "start_private_bytes": 1245184,
+    "end_private_bytes": 2084864,
+    "private_after_10000": 2117632,
+    "growth_after_10000_bytes": -32768,
+    "end_rust_live_delta": "scans=80000 seconds=49.683 rust_live_delta=1024",
+    "cpu_seconds": 47.75,
+    "elapsed_s": 49.67200000002049
+  }
+}

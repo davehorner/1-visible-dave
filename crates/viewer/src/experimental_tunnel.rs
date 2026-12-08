@@ -5,6 +5,7 @@ use iceoryx2_integrations_zenoh_link_carrier::ZenohCarrier;
 use iceoryx2_link::Link;
 use iceoryx2_link_tunnel::Tunnel;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 pub fn enabled() -> bool {
     std::env::var_os("VISIBLE_DAVE_TUNNEL").is_some()
@@ -19,7 +20,10 @@ pub fn configure() -> Result<()> {
         let config_path = std::path::Path::new(&root).join("iceoryx2.toml");
         std::fs::write(
             &config_path,
-            format!("[global]\nroot-path = {}\n[defaults.publish-subscribe]\nmax-publishers = 16\nmax-subscribers = 16\nsubscriber-max-buffer-size = 32\n", serde_json::to_string(&root)?),
+            format!(
+                "[global]\nroot-path = {}\n[defaults.publish-subscribe]\nmax-publishers = 16\nmax-subscribers = 16\nsubscriber-max-buffer-size = 32\n",
+                serde_json::to_string(&root)?
+            ),
         )?;
         let path = iceoryx2_bb_system_types::file_path::FilePath::new(
             config_path
@@ -39,11 +43,14 @@ pub fn start() {
         return;
     }
     STARTED.get_or_init(|| {
-        std::thread::spawn(|| {
-            if let Err(error) = run() {
-                log::error!("Visible Dave experimental tunnel: {error}");
-            }
-        });
+        std::thread::Builder::new()
+            .name("visible-dave-tunnel".into())
+            .spawn(|| {
+                if let Err(error) = run() {
+                    log::error!("Visible Dave experimental tunnel: {error}");
+                }
+            })
+            .expect("spawn experimental tunnel");
     });
 }
 
@@ -76,12 +83,24 @@ fn run() -> Result<()> {
         .create::<ipc::Service>()
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let carrier = ZenohCarrier::create(config).map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    let mut link = Link::new(node, Tunnel::new(carrier, ipc_config))
-        .with_filter(|name: &ServiceName| matches!(name.as_str(), "e_midi_events_v010" | "e_midi_sync_v1"));
-    log::info!("Visible Dave experimental tunnel ready; services=e_midi_events_v010,e_midi_sync_v1");
+    let mut link =
+        Link::new(node, Tunnel::new(carrier, ipc_config)).with_filter(|name: &ServiceName| {
+            matches!(name.as_str(), "e_midi_events_v010" | "e_midi_sync_v1")
+        });
+    log::info!(
+        "Visible Dave experimental tunnel ready; services=e_midi_events_v010,e_midi_sync_v1"
+    );
+    // Discovery enumerates files, permissions, shared-memory and node state.
+    // It is control-plane work, not a prerequisite for forwarding every packet.
+    // Keep the existing 2 ms forwarding bound while discovering new/removed
+    // services at 4 Hz. Never replay missed discovery ticks after a slow scan.
+    let mut next_discovery = Instant::now();
     loop {
-        link.discover().map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        if Instant::now() >= next_discovery {
+            link.discover().map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            next_discovery = Instant::now() + Duration::from_millis(250);
+        }
         link.propagate().map_err(|e| anyhow::anyhow!("{e:?}"))?;
-        std::thread::sleep(std::time::Duration::from_millis(2));
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
