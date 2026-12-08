@@ -29,6 +29,28 @@ impl Default for Camera {
         }
     }
 }
+
+/// CPU-only framing data, usable while the GPU renderer is processing a frame.
+#[derive(Clone, Copy)]
+pub struct CameraFit {
+    bounds: [Vec3; 2],
+}
+impl CameraFit {
+    pub fn from_mesh(mesh: &Mesh) -> Self {
+        Self {
+            bounds: mesh.vertices.iter().fold(
+                [Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)],
+                |[lo, hi], v| {
+                    let p = Vec3::from_array(v.position);
+                    [lo.min(p), hi.max(p)]
+                },
+            ),
+        }
+    }
+    pub fn fit(self, camera: Camera, aspect: f32) -> Camera {
+        fit_to_bounds(camera, aspect, self.bounds)
+    }
+}
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Uniforms {
@@ -145,7 +167,7 @@ pub struct Renderer {
     indices: wgpu::Buffer,
     count: u32,
     half_width: f32,
-    bounds: [Vec3; 2],
+    camera_fit: CameraFit,
     targets: Option<RenderTargets>,
     pub adapter_name: String,
 }
@@ -263,19 +285,16 @@ impl Renderer {
             indices,
             count: mesh.indices.len() as u32,
             half_width: mesh.dimensions_mm[0] / 200.,
-            bounds: mesh.vertices.iter().fold(
-                [Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)],
-                |[lo, hi], v| {
-                    let p = Vec3::from_array(v.position);
-                    [lo.min(p), hi.max(p)]
-                },
-            ),
+            camera_fit: CameraFit::from_mesh(mesh),
             adapter_name,
         })
     }
 
     pub fn fit_camera(&self, camera: Camera, aspect: f32) -> Camera {
-        fit_to_bounds(camera, aspect, self.bounds)
+        self.camera_fit.fit(camera, aspect)
+    }
+    pub fn camera_fit(&self) -> CameraFit {
+        self.camera_fit
     }
     /// GPU rasterization with a portable RGBA transfer into GPUI's image element.
     /// Render on demand; no CPU triangle rasterizer or platform-specific 3D code.

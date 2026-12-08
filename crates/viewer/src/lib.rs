@@ -5,6 +5,7 @@ mod native_mesh;
 mod export;
 mod touch;
 mod ui;
+mod render_mode;
 #[cfg(target_family = "wasm")]
 mod web_recovery;
 #[cfg(target_family = "wasm")]

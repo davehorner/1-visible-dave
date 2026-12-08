@@ -21,6 +21,11 @@ pub struct Viewer {
     touches: [crate::touch::Tracker; 3],
     pan_drag: bool,
     renderer: Option<Renderer>,
+    camera_fit: Option<brain_viewer_core::renderer::CameraFit>,
+    last_animation_tick: web_time::Instant,
+    render_mode: crate::render_mode::RenderMode,
+    render_menu: bool,
+    phone_preview: bool,
     images: [Option<Arc<RenderImage>>; 3],
     retired_images: Vec<Arc<RenderImage>>,
     busy: bool,
@@ -95,6 +100,16 @@ impl Viewer {
             touches: std::array::from_fn(|_| crate::touch::Tracker::default()),
             pan_drag: false,
             renderer: None,
+            camera_fit: None,
+            last_animation_tick: web_time::Instant::now(),
+            render_mode: crate::render_mode::RenderMode::load(),
+            render_menu: false,
+            phone_preview: {
+                #[cfg(target_family = "wasm")]
+                { crate::web_worker::phone_preview() }
+                #[cfg(not(target_family = "wasm"))]
+                { false }
+            },
             images: std::array::from_fn(|_| None),
             retired_images: Vec::new(),
             busy: false,
@@ -136,13 +151,20 @@ impl Viewer {
         }
         cx.spawn(async move |this, cx| {
             loop {
+                let Ok(poll_ms) = this.update(cx, |this, _| this.render_budget().frame_ms.min(50)) else { break; };
                 cx.background_executor()
-                    .timer(std::time::Duration::from_millis(50))
+                    .timer(std::time::Duration::from_millis(poll_ms))
                     .await;
                 if this
                     .update(cx, |this, cx| {
                         if this.music.poll() { cx.notify(); }
-                        if !this.busy && this.renderer.is_some() && !this.rendering {
+                        let frame_ms = u128::from(this.render_budget().frame_ms);
+                        if !this.busy && this.camera_fit.is_some()
+                            && this.last_animation_tick.elapsed().as_millis() >= frame_ms
+                        {
+                            // Advance camera time even while a frame is in flight. One
+                            // shared render batch remains the limit; dirty state coalesces.
+                            this.last_animation_tick = web_time::Instant::now();
                             for i in 0..this.view_count {
                                 if !this.animate[i] && this.animation_enabled[i]
                                     && this.last_interaction[i].is_some_and(|t| t.elapsed().as_secs_f32() >= 8.)
@@ -161,7 +183,7 @@ impl Viewer {
                                         / (crate::animation::TOUR_SECONDS * (1. + i as f32 * 0.17));
                                     let mut camera = crate::animation::tour(this.animation_bases[i], phase, i);
                                     if this.resuming[i] && elapsed < 2. {
-                                        camera = this.renderer.as_ref().unwrap().fit_camera(camera,
+                                        camera = this.camera_fit.unwrap().fit(camera,
                                             this.render_size[0] as f32 / this.render_size[1] as f32);
                                         camera = crate::animation::resume_camera(this.animation_bases[i], camera, elapsed);
                                     } else {
@@ -206,6 +228,7 @@ impl Viewer {
         self.model = model;
         self.error = None;
         self.renderer = None;
+        self.camera_fit = None;
         for image in &mut self.images {
             if let Some(image) = image.take() {
                 self.retired_images.push(image);
@@ -257,6 +280,7 @@ impl Viewer {
                     Ok((renderer, info, mesh)) => {
                         this.mesh = Some(mesh);
                         this.details = info;
+                        this.camera_fit = Some(renderer.camera_fit());
                         this.renderer = Some(renderer);
                         this.animation_bases = this.cameras;
                         this.animation_started = [web_time::Instant::now(); 3];
@@ -838,6 +862,31 @@ impl Viewer {
             cx.notify();
         }
     }
+    fn render_budget(&self) -> crate::render_mode::Budget {
+        self.render_mode.budget(self.phone_preview, self.view_count)
+    }
+    fn render_controls(&self, cx: &mut Context<Self>) -> Div {
+        let budget = self.render_budget();
+        div().flex().flex_col().gap_1()
+            .child(self.button("render-mode-toggle", format!("Rendering: {}…", self.render_mode.label()), self.render_menu)
+                .on_click(cx.listener(|this, _, _, cx| { this.render_menu = !this.render_menu; cx.notify(); })))
+            .when(self.render_menu, |menu| menu.child(
+                div().flex().flex_col().gap_1().p_1().rounded_md().bg(rgb(0x182333))
+                    .children(crate::render_mode::RenderMode::ALL.into_iter().enumerate().map(|(i, mode)| {
+                        self.button(("render-mode-choice", i), mode.label(), mode == self.render_mode)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.render_mode = mode;
+                                mode.save();
+                                this.render_menu = false;
+                                this.dirty = true;
+                                cx.notify();
+                            }))
+                    }))
+                    .child(div().text_xs().child("Preview pixels/FPS only. STL resolution is unchanged."))
+            ))
+            .child(div().text_xs().child(format!("{}px · up to {} FPS{}", budget.max_edge as u32, 1000 / budget.frame_ms,
+                if self.render_mode == crate::render_mode::RenderMode::Automatic && self.phone_preview { " · phone-safe auto" } else { "" })))
+    }
     fn top_bar(&self, cx: &mut Context<Self>) -> Div {
         let bar = div()
             .flex()
@@ -863,10 +912,11 @@ impl Viewer {
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.controls_visible = !this.controls_visible;
+                    this.render_menu = false;
                     cx.notify();
                 })),
             );
-        let bar = bar.child(self.music_badge()).when(self.controls_visible, |bar| bar.child(self.music_controls(cx)));
+        let bar = bar.child(self.music_badge()).when(self.controls_visible, |bar| bar.child(self.render_controls(cx)).child(self.music_controls(cx)));
         bar
     }
     fn music_badge(&self) -> Div {
@@ -1287,7 +1337,7 @@ impl Render for Viewer {
         };
         let panel_height =
             (self.panel_extent - if self.controls_visible { 26. } else { 0. }).max(64.);
-        let max_size = if count > 1 { 800. } else { 1000. };
+        let max_size = self.render_budget().max_edge;
         let scale = (max_size / panel_width.max(panel_height)).min(window.scale_factor());
         let size = [
             (panel_width * scale).round().max(64.) as u32,
