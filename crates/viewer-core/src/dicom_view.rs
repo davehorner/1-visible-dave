@@ -14,6 +14,12 @@ pub fn reslice(
     axis: usize,
     cut: Cutaway,
 ) -> SliceImage {
+    reslice_with_atlas(volume,bounds,axis,cut,None,0)
+}
+pub fn reslice_with_atlas(
+    volume: &SliceVolume, bounds: [[f32;3];2], axis: usize, cut: Cutaway,
+    atlas: Option<&crate::atlas::Atlas>, selected: u8,
+) -> SliceImage {
     let axes = match axis {
         0 => [2, 1],
         1 => [0, 2],
@@ -50,6 +56,13 @@ pub fn reslice(
             };
             let pixel = &mut rgba[((y * width + x) * 4) as usize..][..4];
             pixel.copy_from_slice(&[value, value, value, 255]);
+            if let Some(atlas)=atlas {
+                let id=atlas.label_at_slice_uv(volume,uv);
+                if id>0 {
+                    let color=atlas.color(id,selected);
+                    for c in 0..3 {pixel[c]=(value as f32*0.58+color[c]*255.*0.42).round() as u8;}
+                }
+            }
             let u = x as f32 / (width - 1) as f32;
             let v = 1. - y as f32 / (height - 1) as f32;
             if (u - fraction[axes[0]]).abs() < 1. / width as f32 {

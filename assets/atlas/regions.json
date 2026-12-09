@@ -1,0 +1,1689 @@
+{
+  "atlas": "Harvard-Oxford cortical + subcortical and Diedrichsen cerebellum MNI152 FNIRT, maximum probability threshold 25%, 1mm",
+  "license": "CC-BY-SA-4.0",
+  "license_url": "https://fsl.fmrib.ox.ac.uk/fsl/docs/license.html",
+  "reference": "FSL MNI152_T1_1mm_brain (same FSL 5.0.1 distribution as atlas)",
+  "registration": "Subject -> MNI152 affine + SyN CC, final 1mm level; inverse genericLabel to native grid",
+  "tissue_segmentation": {
+    "inputs": {
+      "source_dicom_sha256": "82a3c86649e4dfa7772f4df6c92736429d60aa44040e1ec3e947904d48ea08f3",
+      "mask_sha256": "b99c780e1d05c09057727b225e4b983548177966fcdb8e423dcbc1e83269d95f",
+      "settings": {
+        "method": "N4 + seeded Atropos",
+        "initialization": "Robust atlas-core tissue intensity priors",
+        "segmentation_rim_mm": 2.0,
+        "mrf": "[0.15,1x1x1]",
+        "convergence": "[10,0.0001]",
+        "wm_posterior_min": 0.9,
+        "interior_margin_mm": 1.0,
+        "minimum_component_mm3": 30.0,
+        "ants": "0.6.3",
+        "bias_correction": {
+          "SimpleITK": "2.5.8",
+          "N4_iterations": [
+            30,
+            20,
+            10
+          ],
+          "shrink": 2
+        },
+        "seed_prior_weight": 0.25,
+        "wm_seed_erosion_mm": 1.5
+      },
+      "atlas_sha256": "86e8711d9fc53e540b170b0e1a4fb6709ab93b4dbeab43f1f537029c0f047c96"
+    },
+    "class_mean_intensities": [
+      23.26283836364746,
+      53.378536224365234,
+      77.60539245605469
+    ],
+    "class_voxels": [
+      236903,
+      737232,
+      456316
+    ],
+    "seed_voxels_csf_gm_wm": [
+      1050,
+      22376,
+      35290
+    ],
+    "seed_mean_intensities_csf_gm_wm": [
+      19.087615966796875,
+      52.920265197753906,
+      79.59860229492188
+    ],
+    "seed_intensity_std_csf_gm_wm": [
+      7.181609630584717,
+      8.613395690917969,
+      7.787184715270996
+    ],
+    "wm_core_unseeded_agreement": 0.9610360232992139
+  },
+  "dims": [
+    256,
+    256,
+    124
+  ],
+  "spacing": [
+    1.0,
+    1.0,
+    1.5
+  ],
+  "origin": [
+    -0.0,
+    0.0,
+    0.0
+  ],
+  "direction": [
+    [
+      0.0,
+      0.0,
+      -1.0
+    ],
+    [
+      1.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      -1.0,
+      0.0
+    ]
+  ],
+  "regions": [
+    {
+      "id": 0,
+      "name": "Unassigned",
+      "color": [
+        0,
+        0,
+        0
+      ],
+      "voxels": 6873615
+    },
+    {
+      "id": 1,
+      "name": "Left Frontal Pole",
+      "color": [
+        82,
+        129,
+        242
+      ],
+      "voxels": 52335
+    },
+    {
+      "id": 2,
+      "name": "Left Insular Cortex",
+      "color": [
+        176,
+        242,
+        82
+      ],
+      "voxels": 8309
+    },
+    {
+      "id": 3,
+      "name": "Left Superior Frontal Gyrus",
+      "color": [
+        242,
+        82,
+        222
+      ],
+      "voxels": 17262
+    },
+    {
+      "id": 4,
+      "name": "Left Middle Frontal Gyrus",
+      "color": [
+        82,
+        242,
+        216
+      ],
+      "voxels": 18900
+    },
+    {
+      "id": 5,
+      "name": "Left Inferior Frontal Gyrus, pars triangularis",
+      "color": [
+        242,
+        169,
+        82
+      ],
+      "voxels": 5210
+    },
+    {
+      "id": 6,
+      "name": "Left Inferior Frontal Gyrus, pars opercularis",
+      "color": [
+        122,
+        82,
+        242
+      ],
+      "voxels": 4433
+    },
+    {
+      "id": 7,
+      "name": "Left Precentral Gyrus",
+      "color": [
+        89,
+        242,
+        82
+      ],
+      "voxels": 26411
+    },
+    {
+      "id": 8,
+      "name": "Left Temporal Pole",
+      "color": [
+        242,
+        82,
+        136
+      ],
+      "voxels": 14466
+    },
+    {
+      "id": 9,
+      "name": "Left Superior Temporal Gyrus, anterior division",
+      "color": [
+        82,
+        182,
+        242
+      ],
+      "voxels": 1031
+    },
+    {
+      "id": 10,
+      "name": "Left Superior Temporal Gyrus, posterior division",
+      "color": [
+        229,
+        242,
+        82
+      ],
+      "voxels": 1932
+    },
+    {
+      "id": 11,
+      "name": "Left Middle Temporal Gyrus, anterior division",
+      "color": [
+        209,
+        82,
+        242
+      ],
+      "voxels": 1903
+    },
+    {
+      "id": 12,
+      "name": "Left Middle Temporal Gyrus, posterior division",
+      "color": [
+        82,
+        242,
+        162
+      ],
+      "voxels": 7053
+    },
+    {
+      "id": 13,
+      "name": "Left Middle Temporal Gyrus, temporooccipital part",
+      "color": [
+        242,
+        115,
+        82
+      ],
+      "voxels": 4394
+    },
+    {
+      "id": 14,
+      "name": "Left Inferior Temporal Gyrus, anterior division",
+      "color": [
+        82,
+        96,
+        242
+      ],
+      "voxels": 2563
+    },
+    {
+      "id": 15,
+      "name": "Left Inferior Temporal Gyrus, posterior division",
+      "color": [
+        143,
+        242,
+        82
+      ],
+      "voxels": 4788
+    },
+    {
+      "id": 16,
+      "name": "Left Inferior Temporal Gyrus, temporooccipital part",
+      "color": [
+        242,
+        82,
+        189
+      ],
+      "voxels": 3852
+    },
+    {
+      "id": 17,
+      "name": "Left Postcentral Gyrus",
+      "color": [
+        82,
+        236,
+        242
+      ],
+      "voxels": 17825
+    },
+    {
+      "id": 18,
+      "name": "Left Superior Parietal Lobule",
+      "color": [
+        242,
+        202,
+        82
+      ],
+      "voxels": 6785
+    },
+    {
+      "id": 19,
+      "name": "Left Supramarginal Gyrus, anterior division",
+      "color": [
+        155,
+        82,
+        242
+      ],
+      "voxels": 5791
+    },
+    {
+      "id": 20,
+      "name": "Left Supramarginal Gyrus, posterior division",
+      "color": [
+        82,
+        242,
+        109
+      ],
+      "voxels": 7018
+    },
+    {
+      "id": 21,
+      "name": "Left Angular Gyrus",
+      "color": [
+        242,
+        82,
+        103
+      ],
+      "voxels": 5326
+    },
+    {
+      "id": 22,
+      "name": "Left Lateral Occipital Cortex, superior division",
+      "color": [
+        82,
+        149,
+        242
+      ],
+      "voxels": 28730
+    },
+    {
+      "id": 23,
+      "name": "Left Lateral Occipital Cortex, inferior division",
+      "color": [
+        196,
+        242,
+        82
+      ],
+      "voxels": 10227
+    },
+    {
+      "id": 24,
+      "name": "Left Intracalcarine Cortex",
+      "color": [
+        242,
+        82,
+        242
+      ],
+      "voxels": 3066
+    },
+    {
+      "id": 25,
+      "name": "Left Frontal Medial Cortex",
+      "color": [
+        82,
+        242,
+        195
+      ],
+      "voxels": 3536
+    },
+    {
+      "id": 26,
+      "name": "Left Juxtapositional Lobule Cortex (formerly Supplementary Motor Cortex)",
+      "color": [
+        242,
+        148,
+        82
+      ],
+      "voxels": 4252
+    },
+    {
+      "id": 27,
+      "name": "Left Subcallosal Cortex",
+      "color": [
+        102,
+        82,
+        242
+      ],
+      "voxels": 3562
+    },
+    {
+      "id": 28,
+      "name": "Left Paracingulate Gyrus",
+      "color": [
+        110,
+        242,
+        82
+      ],
+      "voxels": 7358
+    },
+    {
+      "id": 29,
+      "name": "Left Cingulate Gyrus, anterior division",
+      "color": [
+        242,
+        82,
+        156
+      ],
+      "voxels": 6920
+    },
+    {
+      "id": 30,
+      "name": "Left Cingulate Gyrus, posterior division",
+      "color": [
+        82,
+        203,
+        242
+      ],
+      "voxels": 5783
+    },
+    {
+      "id": 31,
+      "name": "Left Precuneous Cortex",
+      "color": [
+        242,
+        235,
+        82
+      ],
+      "voxels": 16063
+    },
+    {
+      "id": 32,
+      "name": "Left Cuneal Cortex",
+      "color": [
+        188,
+        82,
+        242
+      ],
+      "voxels": 3846
+    },
+    {
+      "id": 33,
+      "name": "Left Frontal Orbital Cortex",
+      "color": [
+        82,
+        242,
+        142
+      ],
+      "voxels": 11452
+    },
+    {
+      "id": 34,
+      "name": "Left Parahippocampal Gyrus, anterior division",
+      "color": [
+        242,
+        95,
+        82
+      ],
+      "voxels": 3674
+    },
+    {
+      "id": 35,
+      "name": "Left Parahippocampal Gyrus, posterior division",
+      "color": [
+        82,
+        116,
+        242
+      ],
+      "voxels": 2004
+    },
+    {
+      "id": 36,
+      "name": "Left Lingual Gyrus",
+      "color": [
+        163,
+        242,
+        82
+      ],
+      "voxels": 10431
+    },
+    {
+      "id": 37,
+      "name": "Left Temporal Fusiform Cortex, anterior division",
+      "color": [
+        242,
+        82,
+        210
+      ],
+      "voxels": 1926
+    },
+    {
+      "id": 38,
+      "name": "Left Temporal Fusiform Cortex, posterior division",
+      "color": [
+        82,
+        242,
+        228
+      ],
+      "voxels": 4606
+    },
+    {
+      "id": 39,
+      "name": "Left Temporal Occipital Fusiform Cortex",
+      "color": [
+        242,
+        181,
+        82
+      ],
+      "voxels": 2975
+    },
+    {
+      "id": 40,
+      "name": "Left Occipital Fusiform Gyrus",
+      "color": [
+        135,
+        82,
+        242
+      ],
+      "voxels": 4617
+    },
+    {
+      "id": 41,
+      "name": "Left Frontal Operculum Cortex",
+      "color": [
+        82,
+        242,
+        88
+      ],
+      "voxels": 2163
+    },
+    {
+      "id": 42,
+      "name": "Left Central Opercular Cortex",
+      "color": [
+        242,
+        82,
+        123
+      ],
+      "voxels": 4292
+    },
+    {
+      "id": 43,
+      "name": "Left Parietal Operculum Cortex",
+      "color": [
+        82,
+        170,
+        242
+      ],
+      "voxels": 2830
+    },
+    {
+      "id": 44,
+      "name": "Left Planum Polare",
+      "color": [
+        217,
+        242,
+        82
+      ],
+      "voxels": 2278
+    },
+    {
+      "id": 45,
+      "name": "Left Heschl's Gyrus (includes H1 and H2)",
+      "color": [
+        221,
+        82,
+        242
+      ],
+      "voxels": 1343
+    },
+    {
+      "id": 46,
+      "name": "Left Planum Temporale",
+      "color": [
+        82,
+        242,
+        175
+      ],
+      "voxels": 2706
+    },
+    {
+      "id": 47,
+      "name": "Left Supracalcarine Cortex",
+      "color": [
+        242,
+        128,
+        82
+      ],
+      "voxels": 604
+    },
+    {
+      "id": 48,
+      "name": "Left Occipital Pole",
+      "color": [
+        82,
+        83,
+        242
+      ],
+      "voxels": 16116
+    },
+    {
+      "id": 49,
+      "name": "Right Frontal Pole",
+      "color": [
+        130,
+        242,
+        82
+      ],
+      "voxels": 56300
+    },
+    {
+      "id": 50,
+      "name": "Right Insular Cortex",
+      "color": [
+        242,
+        82,
+        177
+      ],
+      "voxels": 7862
+    },
+    {
+      "id": 51,
+      "name": "Right Superior Frontal Gyrus",
+      "color": [
+        82,
+        223,
+        242
+      ],
+      "voxels": 18054
+    },
+    {
+      "id": 52,
+      "name": "Right Middle Frontal Gyrus",
+      "color": [
+        242,
+        215,
+        82
+      ],
+      "voxels": 18232
+    },
+    {
+      "id": 53,
+      "name": "Right Inferior Frontal Gyrus, pars triangularis",
+      "color": [
+        168,
+        82,
+        242
+      ],
+      "voxels": 3110
+    },
+    {
+      "id": 54,
+      "name": "Right Inferior Frontal Gyrus, pars opercularis",
+      "color": [
+        82,
+        242,
+        121
+      ],
+      "voxels": 3707
+    },
+    {
+      "id": 55,
+      "name": "Right Precentral Gyrus",
+      "color": [
+        242,
+        82,
+        90
+      ],
+      "voxels": 26508
+    },
+    {
+      "id": 56,
+      "name": "Right Temporal Pole",
+      "color": [
+        82,
+        137,
+        242
+      ],
+      "voxels": 14559
+    },
+    {
+      "id": 57,
+      "name": "Right Superior Temporal Gyrus, anterior division",
+      "color": [
+        183,
+        242,
+        82
+      ],
+      "voxels": 1435
+    },
+    {
+      "id": 58,
+      "name": "Right Superior Temporal Gyrus, posterior division",
+      "color": [
+        242,
+        82,
+        230
+      ],
+      "voxels": 1672
+    },
+    {
+      "id": 59,
+      "name": "Right Middle Temporal Gyrus, anterior division",
+      "color": [
+        82,
+        242,
+        208
+      ],
+      "voxels": 1933
+    },
+    {
+      "id": 60,
+      "name": "Right Middle Temporal Gyrus, posterior division",
+      "color": [
+        242,
+        161,
+        82
+      ],
+      "voxels": 6625
+    },
+    {
+      "id": 61,
+      "name": "Right Middle Temporal Gyrus, temporooccipital part",
+      "color": [
+        114,
+        82,
+        242
+      ],
+      "voxels": 5111
+    },
+    {
+      "id": 62,
+      "name": "Right Inferior Temporal Gyrus, anterior division",
+      "color": [
+        97,
+        242,
+        82
+      ],
+      "voxels": 2389
+    },
+    {
+      "id": 63,
+      "name": "Right Inferior Temporal Gyrus, posterior division",
+      "color": [
+        242,
+        82,
+        144
+      ],
+      "voxels": 5256
+    },
+    {
+      "id": 64,
+      "name": "Right Inferior Temporal Gyrus, temporooccipital part",
+      "color": [
+        82,
+        190,
+        242
+      ],
+      "voxels": 4201
+    },
+    {
+      "id": 65,
+      "name": "Right Postcentral Gyrus",
+      "color": [
+        237,
+        242,
+        82
+      ],
+      "voxels": 20028
+    },
+    {
+      "id": 66,
+      "name": "Right Superior Parietal Lobule",
+      "color": [
+        201,
+        82,
+        242
+      ],
+      "voxels": 6572
+    },
+    {
+      "id": 67,
+      "name": "Right Supramarginal Gyrus, anterior division",
+      "color": [
+        82,
+        242,
+        154
+      ],
+      "voxels": 4065
+    },
+    {
+      "id": 68,
+      "name": "Right Supramarginal Gyrus, posterior division",
+      "color": [
+        242,
+        108,
+        82
+      ],
+      "voxels": 5942
+    },
+    {
+      "id": 69,
+      "name": "Right Angular Gyrus",
+      "color": [
+        82,
+        104,
+        242
+      ],
+      "voxels": 8441
+    },
+    {
+      "id": 70,
+      "name": "Right Lateral Occipital Cortex, superior division",
+      "color": [
+        150,
+        242,
+        82
+      ],
+      "voxels": 29687
+    },
+    {
+      "id": 71,
+      "name": "Right Lateral Occipital Cortex, inferior division",
+      "color": [
+        242,
+        82,
+        197
+      ],
+      "voxels": 10353
+    },
+    {
+      "id": 72,
+      "name": "Right Intracalcarine Cortex",
+      "color": [
+        82,
+        242,
+        241
+      ],
+      "voxels": 4202
+    },
+    {
+      "id": 73,
+      "name": "Right Frontal Medial Cortex",
+      "color": [
+        242,
+        194,
+        82
+      ],
+      "voxels": 3032
+    },
+    {
+      "id": 74,
+      "name": "Right Juxtapositional Lobule Cortex (formerly Supplementary Motor Cortex)",
+      "color": [
+        147,
+        82,
+        242
+      ],
+      "voxels": 4741
+    },
+    {
+      "id": 75,
+      "name": "Right Subcallosal Cortex",
+      "color": [
+        82,
+        242,
+        101
+      ],
+      "voxels": 3040
+    },
+    {
+      "id": 76,
+      "name": "Right Paracingulate Gyrus",
+      "color": [
+        242,
+        82,
+        111
+      ],
+      "voxels": 6884
+    },
+    {
+      "id": 77,
+      "name": "Right Cingulate Gyrus, anterior division",
+      "color": [
+        82,
+        157,
+        242
+      ],
+      "voxels": 7803
+    },
+    {
+      "id": 78,
+      "name": "Right Cingulate Gyrus, posterior division",
+      "color": [
+        204,
+        242,
+        82
+      ],
+      "voxels": 7098
+    },
+    {
+      "id": 79,
+      "name": "Right Precuneous Cortex",
+      "color": [
+        234,
+        82,
+        242
+      ],
+      "voxels": 18518
+    },
+    {
+      "id": 80,
+      "name": "Right Cuneal Cortex",
+      "color": [
+        82,
+        242,
+        187
+      ],
+      "voxels": 4959
+    },
+    {
+      "id": 81,
+      "name": "Right Frontal Orbital Cortex",
+      "color": [
+        242,
+        141,
+        82
+      ],
+      "voxels": 10433
+    },
+    {
+      "id": 82,
+      "name": "Right Parahippocampal Gyrus, anterior division",
+      "color": [
+        94,
+        82,
+        242
+      ],
+      "voxels": 4377
+    },
+    {
+      "id": 83,
+      "name": "Right Parahippocampal Gyrus, posterior division",
+      "color": [
+        117,
+        242,
+        82
+      ],
+      "voxels": 1914
+    },
+    {
+      "id": 84,
+      "name": "Right Lingual Gyrus",
+      "color": [
+        242,
+        82,
+        164
+      ],
+      "voxels": 10454
+    },
+    {
+      "id": 85,
+      "name": "Right Temporal Fusiform Cortex, anterior division",
+      "color": [
+        82,
+        211,
+        242
+      ],
+      "voxels": 1813
+    },
+    {
+      "id": 86,
+      "name": "Right Temporal Fusiform Cortex, posterior division",
+      "color": [
+        242,
+        227,
+        82
+      ],
+      "voxels": 3672
+    },
+    {
+      "id": 87,
+      "name": "Right Temporal Occipital Fusiform Cortex",
+      "color": [
+        180,
+        82,
+        242
+      ],
+      "voxels": 3682
+    },
+    {
+      "id": 88,
+      "name": "Right Occipital Fusiform Gyrus",
+      "color": [
+        82,
+        242,
+        134
+      ],
+      "voxels": 6570
+    },
+    {
+      "id": 89,
+      "name": "Right Frontal Operculum Cortex",
+      "color": [
+        242,
+        87,
+        82
+      ],
+      "voxels": 1564
+    },
+    {
+      "id": 90,
+      "name": "Right Central Opercular Cortex",
+      "color": [
+        82,
+        124,
+        242
+      ],
+      "voxels": 3675
+    },
+    {
+      "id": 91,
+      "name": "Right Parietal Operculum Cortex",
+      "color": [
+        171,
+        242,
+        82
+      ],
+      "voxels": 3470
+    },
+    {
+      "id": 92,
+      "name": "Right Planum Polare",
+      "color": [
+        242,
+        82,
+        218
+      ],
+      "voxels": 2013
+    },
+    {
+      "id": 93,
+      "name": "Right Heschl's Gyrus (includes H1 and H2)",
+      "color": [
+        82,
+        242,
+        220
+      ],
+      "voxels": 1459
+    },
+    {
+      "id": 94,
+      "name": "Right Planum Temporale",
+      "color": [
+        242,
+        174,
+        82
+      ],
+      "voxels": 2070
+    },
+    {
+      "id": 95,
+      "name": "Right Supracalcarine Cortex",
+      "color": [
+        127,
+        82,
+        242
+      ],
+      "voxels": 853
+    },
+    {
+      "id": 96,
+      "name": "Right Occipital Pole",
+      "color": [
+        84,
+        242,
+        82
+      ],
+      "voxels": 17081
+    },
+    {
+      "id": 97,
+      "name": "Left Cerebral White Matter",
+      "color": [
+        235,
+        89,
+        133
+      ],
+      "voxels": 107738
+    },
+    {
+      "id": 98,
+      "name": "Left Cerebral Cortex",
+      "color": [
+        89,
+        176,
+        235
+      ],
+      "voxels": 20081
+    },
+    {
+      "id": 99,
+      "name": "Left Lateral Ventricle",
+      "color": [
+        218,
+        235,
+        89
+      ],
+      "voxels": 4913
+    },
+    {
+      "id": 100,
+      "name": "Left Thalamus",
+      "color": [
+        208,
+        89,
+        235
+      ],
+      "voxels": 6413
+    },
+    {
+      "id": 101,
+      "name": "Left Caudate",
+      "color": [
+        89,
+        235,
+        166
+      ],
+      "voxels": 3124
+    },
+    {
+      "id": 102,
+      "name": "Left Putamen",
+      "color": [
+        235,
+        124,
+        89
+      ],
+      "voxels": 4925
+    },
+    {
+      "id": 103,
+      "name": "Left Pallidum",
+      "color": [
+        89,
+        97,
+        235
+      ],
+      "voxels": 1445
+    },
+    {
+      "id": 104,
+      "name": "Brain-Stem",
+      "color": [
+        140,
+        235,
+        89
+      ],
+      "voxels": 24413
+    },
+    {
+      "id": 105,
+      "name": "Left Hippocampus",
+      "color": [
+        235,
+        89,
+        182
+      ],
+      "voxels": 4212
+    },
+    {
+      "id": 106,
+      "name": "Left Amygdala",
+      "color": [
+        89,
+        224,
+        235
+      ],
+      "voxels": 1781
+    },
+    {
+      "id": 107,
+      "name": "Left Accumbens",
+      "color": [
+        235,
+        202,
+        89
+      ],
+      "voxels": 721
+    },
+    {
+      "id": 108,
+      "name": "Right Cerebral White Matter",
+      "color": [
+        160,
+        89,
+        235
+      ],
+      "voxels": 105494
+    },
+    {
+      "id": 109,
+      "name": "Right Cerebral Cortex",
+      "color": [
+        89,
+        235,
+        117
+      ],
+      "voxels": 26778
+    },
+    {
+      "id": 110,
+      "name": "Right Lateral Ventricle",
+      "color": [
+        235,
+        89,
+        103
+      ],
+      "voxels": 3341
+    },
+    {
+      "id": 111,
+      "name": "Right Thalamus",
+      "color": [
+        89,
+        146,
+        235
+      ],
+      "voxels": 6058
+    },
+    {
+      "id": 112,
+      "name": "Right Caudate",
+      "color": [
+        188,
+        235,
+        89
+      ],
+      "voxels": 2848
+    },
+    {
+      "id": 113,
+      "name": "Right Putamen",
+      "color": [
+        235,
+        89,
+        231
+      ],
+      "voxels": 4480
+    },
+    {
+      "id": 114,
+      "name": "Right Pallidum",
+      "color": [
+        89,
+        235,
+        196
+      ],
+      "voxels": 1341
+    },
+    {
+      "id": 115,
+      "name": "Right Hippocampus",
+      "color": [
+        235,
+        154,
+        89
+      ],
+      "voxels": 3607
+    },
+    {
+      "id": 116,
+      "name": "Right Amygdala",
+      "color": [
+        111,
+        89,
+        235
+      ],
+      "voxels": 1753
+    },
+    {
+      "id": 117,
+      "name": "Right Accumbens",
+      "color": [
+        110,
+        235,
+        89
+      ],
+      "voxels": 413
+    },
+    {
+      "id": 118,
+      "name": "Cerebellum Left I-IV",
+      "color": [
+        242,
+        82,
+        151
+      ],
+      "voxels": 2582
+    },
+    {
+      "id": 119,
+      "name": "Cerebellum Right I-IV",
+      "color": [
+        82,
+        198,
+        242
+      ],
+      "voxels": 2587
+    },
+    {
+      "id": 120,
+      "name": "Cerebellum Left V",
+      "color": [
+        242,
+        240,
+        82
+      ],
+      "voxels": 2768
+    },
+    {
+      "id": 121,
+      "name": "Cerebellum Right V",
+      "color": [
+        193,
+        82,
+        242
+      ],
+      "voxels": 2889
+    },
+    {
+      "id": 122,
+      "name": "Cerebellum Left VI",
+      "color": [
+        82,
+        242,
+        146
+      ],
+      "voxels": 8130
+    },
+    {
+      "id": 123,
+      "name": "Cerebellum Vermis VI",
+      "color": [
+        242,
+        100,
+        82
+      ],
+      "voxels": 2023
+    },
+    {
+      "id": 124,
+      "name": "Cerebellum Right VI",
+      "color": [
+        82,
+        112,
+        242
+      ],
+      "voxels": 7542
+    },
+    {
+      "id": 125,
+      "name": "Cerebellum Left Crus I",
+      "color": [
+        158,
+        242,
+        82
+      ],
+      "voxels": 13036
+    },
+    {
+      "id": 126,
+      "name": "Cerebellum Vermis Crus I",
+      "color": [
+        242,
+        82,
+        205
+      ],
+      "voxels": 1
+    },
+    {
+      "id": 127,
+      "name": "Cerebellum Right Crus I",
+      "color": [
+        82,
+        242,
+        233
+      ],
+      "voxels": 14740
+    },
+    {
+      "id": 128,
+      "name": "Cerebellum Left Crus II",
+      "color": [
+        242,
+        186,
+        82
+      ],
+      "voxels": 9721
+    },
+    {
+      "id": 129,
+      "name": "Cerebellum Vermis Crus II",
+      "color": [
+        140,
+        82,
+        242
+      ],
+      "voxels": 441
+    },
+    {
+      "id": 130,
+      "name": "Cerebellum Right Crus II",
+      "color": [
+        82,
+        242,
+        93
+      ],
+      "voxels": 9513
+    },
+    {
+      "id": 131,
+      "name": "Cerebellum Left VIIb",
+      "color": [
+        242,
+        82,
+        118
+      ],
+      "voxels": 4575
+    },
+    {
+      "id": 132,
+      "name": "Cerebellum Vermis VIIb",
+      "color": [
+        82,
+        165,
+        242
+      ],
+      "voxels": 167
+    },
+    {
+      "id": 133,
+      "name": "Cerebellum Right VIIb",
+      "color": [
+        212,
+        242,
+        82
+      ],
+      "voxels": 5268
+    },
+    {
+      "id": 134,
+      "name": "Cerebellum Left VIIIa",
+      "color": [
+        226,
+        82,
+        242
+      ],
+      "voxels": 4682
+    },
+    {
+      "id": 135,
+      "name": "Cerebellum Vermis VIIIa",
+      "color": [
+        82,
+        242,
+        180
+      ],
+      "voxels": 1269
+    },
+    {
+      "id": 136,
+      "name": "Cerebellum Right VIIIa",
+      "color": [
+        242,
+        133,
+        82
+      ],
+      "voxels": 5160
+    },
+    {
+      "id": 137,
+      "name": "Cerebellum Left VIIIb",
+      "color": [
+        86,
+        82,
+        242
+      ],
+      "voxels": 4097
+    },
+    {
+      "id": 138,
+      "name": "Cerebellum Vermis VIIIb",
+      "color": [
+        125,
+        242,
+        82
+      ],
+      "voxels": 494
+    },
+    {
+      "id": 139,
+      "name": "Cerebellum Right VIIIb",
+      "color": [
+        242,
+        82,
+        172
+      ],
+      "voxels": 3830
+    },
+    {
+      "id": 140,
+      "name": "Cerebellum Left IX",
+      "color": [
+        82,
+        218,
+        242
+      ],
+      "voxels": 2189
+    },
+    {
+      "id": 141,
+      "name": "Cerebellum Vermis IX",
+      "color": [
+        242,
+        219,
+        82
+      ],
+      "voxels": 561
+    },
+    {
+      "id": 142,
+      "name": "Cerebellum Right IX",
+      "color": [
+        173,
+        82,
+        242
+      ],
+      "voxels": 2557
+    },
+    {
+      "id": 143,
+      "name": "Cerebellum Left X",
+      "color": [
+        82,
+        242,
+        126
+      ],
+      "voxels": 768
+    },
+    {
+      "id": 144,
+      "name": "Cerebellum Vermis X",
+      "color": [
+        242,
+        82,
+        85
+      ],
+      "voxels": 262
+    },
+    {
+      "id": 145,
+      "name": "Cerebellum Right X",
+      "color": [
+        82,
+        132,
+        242
+      ],
+      "voxels": 836
+    },
+    {
+      "id": 146,
+      "name": "White matter (native MRI segmentation)",
+      "color": [
+        230,
+        218,
+        170
+      ],
+      "source": "Native T1 Atropos tissue estimate; fills unassigned voxels only",
+      "voxels": 11926
+    },
+    {
+      "id": 147,
+      "name": "Cortical gray matter (native MRI segmentation)",
+      "color": [
+        190,
+        154,
+        203
+      ],
+      "source": "Native T1 tissue estimate near cortex; no regional parcel assigned",
+      "voxels": 9990
+    }
+  ],
+  "inputs": {
+    "source_dicom_sha256": "82a3c86649e4dfa7772f4df6c92736429d60aa44040e1ec3e947904d48ea08f3",
+    "mask_sha256": "b99c780e1d05c09057727b225e4b983548177966fcdb8e423dcbc1e83269d95f",
+    "inputs": [
+      {
+        "file": "reference.nii.gz",
+        "url": "https://www.freesurfer.net/pub/dist/freesurfer/tutorial_packages_centos6/OSX/fsl_501/data/standard/MNI152_T1_1mm_brain.nii.gz",
+        "sha256": "32d5be33460f995a5d305507053c8862c823d9ca6bfb543381308df14590f212",
+        "bytes": 3219212
+      },
+      {
+        "file": "reference-mask.nii.gz",
+        "url": "https://www.freesurfer.net/pub/dist/freesurfer/tutorial_packages_centos6/OSX/fsl_501/data/standard/MNI152_T1_1mm_brain_mask.nii.gz",
+        "sha256": "274b41c4cf787ada4ce683524301ee052d1ef64b208569c05ce7e9c00717404e",
+        "bytes": 67270
+      },
+      {
+        "file": "cortical.nii.gz",
+        "url": "https://www.freesurfer.net/pub/dist/freesurfer/tutorial_packages_centos6/OSX/fsl_501/data/atlases/HarvardOxford/HarvardOxford-cort-maxprob-thr25-1mm.nii.gz",
+        "sha256": "109ab2c5b4958185ee061f75aa38c9afc37de273e0b2e02288f4ab12693b60d8",
+        "bytes": 146506
+      },
+      {
+        "file": "subcortical.nii.gz",
+        "url": "https://www.freesurfer.net/pub/dist/freesurfer/tutorial_packages_centos6/OSX/fsl_501/data/atlases/HarvardOxford/HarvardOxford-sub-maxprob-thr25-1mm.nii.gz",
+        "sha256": "a422dae55af2f405b7faea211b10a4a89c368facca3f92ac6246ca51e93393e1",
+        "bytes": 137877
+      },
+      {
+        "file": "cortical.xml",
+        "url": "https://www.freesurfer.net/pub/dist/freesurfer/tutorial_packages_centos6/OSX/fsl_501/data/atlases/HarvardOxford-Cortical.xml",
+        "sha256": "c29a192fbef92e53a62144f152dafabcfe583165d335b9be111cdff290646dc8",
+        "bytes": 4335
+      },
+      {
+        "file": "subcortical.xml",
+        "url": "https://www.freesurfer.net/pub/dist/freesurfer/tutorial_packages_centos6/OSX/fsl_501/data/atlases/HarvardOxford-Subcortical.xml",
+        "sha256": "902088b2ce0f005861084190fbf494c4a65a0201a08f7e44f15dfb351e172cd3",
+        "bytes": 1968
+      },
+      {
+        "file": "subcortical-remap.txt",
+        "url": "https://www.freesurfer.net/pub/dist/freesurfer/tutorial_packages_centos6/OSX/fsl_501/data/atlases/HarvardOxford/labels",
+        "sha256": "c9659394b6252949e44aebe2a8a8d4fceb18f25bb933367d876adb84989ce80f",
+        "bytes": 60
+      },
+      {
+        "file": "cerebellum.nii.gz",
+        "url": "https://www.freesurfer.net/pub/dist/freesurfer/tutorial_packages_centos6/OSX/fsl_501/data/atlases/Cerebellum/Cerebellum-MNIfnirt-maxprob-thr25-1mm.nii.gz",
+        "sha256": "d480851962fe0b219356f8c263b1d3b36a64c5869328bdbd4022d3b0b292bd74",
+        "bytes": 34221
+      },
+      {
+        "file": "cerebellum.xml",
+        "url": "https://www.freesurfer.net/pub/dist/freesurfer/tutorial_packages_centos6/OSX/fsl_501/data/atlases/Cerebellum_MNIfnirt.xml",
+        "sha256": "fdd4c176ea97e4783737e38321cfcbf53cd80c3615cc807463380b81c682c2bd",
+        "bytes": 2271
+      }
+    ],
+    "ants": "0.6.3",
+    "settings": {
+      "resolution_mm": 1,
+      "transform": "2mm affine/SyN + 1mm SyNOnly refinement",
+      "syn_metric": "CC",
+      "syn_radius": 2,
+      "grad_step": 0.1,
+      "reg_iterations": [
+        20,
+        15,
+        12
+      ],
+      "threads": "4"
+    }
+  },
+  "quality": {
+    "brain_mask_dice": 0.9727623499770761,
+    "mri_correlation": 0.8528644520822658,
+    "interior_edge_correlation": 0.6761607832826851,
+    "previous_2mm_evaluated_at_1mm": {
+      "brain_mask_dice": 0.9672888548546632,
+      "mri_correlation": 0.8265611178626705,
+      "interior_edge_correlation": 0.5972560274424822
+    },
+    "atlas_label_coverage": 0.9253509559687544,
+    "label_coverage": 0.941848464706427,
+    "native_wm_added_voxels": 11926,
+    "transform_roundtrip_mri_correlation": 0.9532341482492093,
+    "transform_roundtrip_geometry": {
+      "points": 1378,
+      "rmse_mm": 0.04395288225296867,
+      "p95_mm": 0.08198385282139739,
+      "max_mm": 0.21531460636546482
+    },
+    "atlas_wm_native_segmentation_agreement": 0.90034797778945,
+    "native_wm_added_mm3": 17889.0,
+    "retained_cortical_rim_voxels": 1657,
+    "native_gm_added_voxels": 9990
+  },
+  "laterality": "Follows source DICOM orientation; source laterality remains unverified",
+  "labels_sha256": "baab223b88b715d95ded33f72fb7fb668d5243f836f1c8a96aeb7f9663c65797",
+  "compressed_bytes": 162187,
+  "brain_support": {
+    "file": "brain-mask.bits.gz",
+    "bit_order": "little",
+    "voxel_order": "x-fast",
+    "sha256": "c54e11e19971a874331f045fcf72a62969e8ae891e6f5fe040cc6290e45a225c",
+    "nifti": "brain-mask.nii.gz",
+    "nifti_sha256": "6d16cf628b7e57c2e8af07a59735859b78a906e0550c0641b22534c4ac1d3980",
+    "source": "Native anatomical extraction mask + MRI-supported cortical rim"
+  },
+  "elapsed_seconds": 68.85899999993853
+}

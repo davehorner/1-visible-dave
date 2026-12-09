@@ -24,7 +24,8 @@ public final class ExportProvider extends ContentProvider {
         throw new FileNotFoundException("Export not found");
     }
     @Override public boolean onCreate(){return true;}
-    @Override public String getType(Uri uri){return uri.toString().toLowerCase().endsWith(".webp")?"image/webp":"model/stl";}
+    private static String mimeType(String path){String name=path.toLowerCase();return name.endsWith(".webp")?"image/webp":name.endsWith(".nii.gz")?"application/gzip":"model/stl";}
+    @Override public String getType(Uri uri){return mimeType(uri.toString());}
     @Override public ParcelFileDescriptor openFile(Uri uri,String mode) throws FileNotFoundException {
         if(!"r".equals(mode)) throw new FileNotFoundException("Read only");
         return ParcelFileDescriptor.open(resolve(uri),ParcelFileDescriptor.MODE_READ_ONLY);
@@ -42,7 +43,7 @@ public final class ExportProvider extends ContentProvider {
     @Override public int delete(Uri uri,String s,String[] args){throw new UnsupportedOperationException();}
     public static boolean openExport(Activity activity,String path,boolean share){
         Uri uri=new Uri.Builder().scheme("content").authority("org.visibledave.brain.exports").appendPath(new File(path).getName()).build();
-        String mime=path.toLowerCase().endsWith(".webp")?"image/webp":"model/stl";
+        String mime=mimeType(path);
         Intent intent=new Intent(share?Intent.ACTION_SEND:Intent.ACTION_VIEW);
         if(share){intent.setType(mime);intent.putExtra(Intent.EXTRA_STREAM,uri);} else intent.setDataAndType(uri,mime);
         intent.setClipData(ClipData.newRawUri("Visible Dave export",uri));intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);

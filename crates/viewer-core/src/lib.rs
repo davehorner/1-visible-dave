@@ -1,4 +1,5 @@
 pub mod cutaway;
+pub mod atlas;
 pub mod cinema;
 mod cutaway_gpu;
 pub mod mesh;

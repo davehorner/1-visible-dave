@@ -34,7 +34,9 @@
 // wait(seconds): hold the current view. caption(text): change the demo caption.
 // aspect(): window width / height. repeat(): loop back to the beginning.
 // Display transforms/openings/transparency do not alter downloaded model geometry.
-export function sequence({ aspect, model, view, camera, shot, pan, cut, surface, wait, caption, repeat, slices, sceneShot, dicomShot }) {
+// quarterTour(seconds=48): continuous rotation and four-quarter slice sweeps.
+// Each quarter lasts 12 seconds; cut faces alternate model colors, MRI, and both.
+export function sequence({ aspect, model, view, camera, shot, pan, cut, surface, wait, caption, repeat, slices, sceneShot, dicomShot, quarterTour }) {
     view("scene");
     model("skin",0,0,0);
     model("skull",0,0,0);
@@ -126,21 +128,9 @@ export function sequence({ aspect, model, view, camera, shot, pan, cut, surface,
     wait(3);
 
     view("cutaway");
-    caption("A quarter removed through skin, skull and brain");
+    caption("Rotating quarter cuts - atlas colors, original MRI, and both");
     camera(1.05, 0.24, 1.55, 5);
-    surface("model");
-    wait(5);
-    surface("dicom");
-    caption("The original MRI on the exposed cut surfaces");
-    wait(6);
-    shot(0.5, 0.4, 1.4, 0.45, -0.2, 10);
-    surface("both");
-    caption("Anatomy and MRI together - explore deeper into the head");
-    wait(5);
-    shot(1.5, 0.15, 1.5, -0.35, 0.4, 10);
-    cut(0, 0, 8);
-    camera(1.05, 0.24, 1.55, 5);
-    wait(5);
+    quarterTour(48);
 
     view("scene");
     caption("Visible Dave - the journey continues");

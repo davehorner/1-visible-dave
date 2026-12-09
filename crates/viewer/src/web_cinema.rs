@@ -23,6 +23,7 @@ export async function loadCinemaDemo(source) {
         cut: (side,front,seconds=0) => push({Cut:{offset:[side,front],seconds}}),
         surface: mode => {if (!Object.hasOwn(surfaces,mode)) throw new Error('Unknown surface: '+mode);push({Surface:surfaces[mode]});},
         wait: seconds => push({Wait:seconds}),
+        quarterTour: (seconds=48) => push({QuarterTour:seconds}),
         repeat: () => push("Loop"),
         dicomShot: (yaw,pitch,zoom,sagittal,coronal,axial,seconds=0) => push({DicomShot:{yaw,pitch,zoom,position:[sagittal,axial,coronal],seconds}}),
         sceneShot: (yaw,pitch,zoom,cutaway,seconds=0) => push({SceneShot:{yaw,pitch,zoom,cutaway,seconds}}),

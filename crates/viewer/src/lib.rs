@@ -83,6 +83,8 @@ pub fn open_window(cx: &mut App) {
                 if auto_demo {
                     viewer.update(cx, |view, cx| view.start_demo(window, cx));
                 }
+                #[cfg(target_os = "android")]
+                viewer.update(cx, |view, cx| view.start_demo(window, cx));
                 #[cfg(all(feature = "scripting", not(any(target_family = "wasm", target_os = "android"))))]
                 {
                     let args: Vec<_> = std::env::args().collect();

@@ -45,6 +45,16 @@ impl SliceGpu {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let labels=crate::atlas::Atlas::embedded()?.slice_labels(volume.dims);
+        let atlas_texture=device.create_texture(&wgpu::TextureDescriptor {
+            label:Some("Offline registered atlas regions"), size, mip_level_count:1,sample_count:1,
+            dimension:wgpu::TextureDimension::D3,format:wgpu::TextureFormat::R8Uint,
+            usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[],
+        });
+        queue.write_texture(atlas_texture.as_image_copy(),&labels,wgpu::TexelCopyBufferLayout {
+            offset:0,bytes_per_row:Some(volume.dims[0]),rows_per_image:Some(volume.dims[1]),
+        },size);
+        let atlas_view=atlas_texture.create_view(&Default::default());
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("MRI volume"),
             entries: &[
@@ -64,6 +74,10 @@ impl SliceGpu {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding:2,visibility:wgpu::ShaderStages::FRAGMENT,
+                    ty:wgpu::BindingType::Texture {sample_type:wgpu::TextureSampleType::Uint,view_dimension:wgpu::TextureViewDimension::D3,multisampled:false},count:None,
+                },
             ],
         });
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -78,6 +92,7 @@ impl SliceGpu {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&sampler),
                 },
+                wgpu::BindGroupEntry {binding:2,resource:wgpu::BindingResource::TextureView(&atlas_view)},
             ],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {

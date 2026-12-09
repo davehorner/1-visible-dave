@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Cue {
+    QuarterTour(f64),
     Model { model:Model, pose:crate::model_pose::ModelPose, seconds:f64 },
     Dicom,
     DicomShot {
@@ -67,6 +68,7 @@ struct Transition {
     duration: f64,
 }
 pub struct Player {
+    quarter_tour: Option<(Camera, f64, f64)>,
     original: Vec<Cue>,
     pending: VecDeque<Cue>,
     transition: Option<Transition>,
@@ -93,6 +95,7 @@ impl Player {
             .collect();
         ensure!(!cues.is_empty(), "A looping script needs presentation cues");
         Ok(Self {
+            quarter_tour: None,
             looping,
             cycle: 0,
             pending: cues.iter().cloned().collect(),
@@ -105,6 +108,7 @@ impl Player {
         })
     }
     pub fn restart(&mut self) {
+        self.quarter_tour = None;
         self.pending = self.original.iter().cloned().collect();
         self.transition = None;
         self.hold = 0.;
@@ -122,6 +126,15 @@ impl Player {
             dt.is_finite() && dt >= 0.,
             "Invalid presentation clock delta"
         );
+        if let Some((base, elapsed, duration)) = &mut self.quarter_tour {
+            *elapsed = (*elapsed + dt).min(*duration);
+            let mut camera = quarter_tour(*base, *elapsed as f32);
+            camera.slice.as_mut().unwrap().surface = match ((*elapsed / 12.).floor() as usize) % 3 {
+                0 => Surface::Model, 1 => Surface::Dicom, _ => Surface::Both,
+            };
+            if *elapsed >= *duration {self.quarter_tour = None;}
+            return Ok(Some(Action::Camera(camera)));
+        }
         if let Some(t) = &mut self.transition {
             t.elapsed = (t.elapsed + dt).min(t.duration);
             let x = (t.elapsed / t.duration) as f32;
@@ -151,6 +164,11 @@ impl Player {
             return Ok(None);
         };
         let (to, duration) = match cue {
+            Cue::QuarterTour(seconds) => {
+                ensure!(camera.slice.is_some_and(|cut|cut.height.is_none()), "quarterTour() requires the Cutaway view");
+                self.quarter_tour = Some((camera, 0., seconds));
+                return Ok(None);
+            },
             Cue::Loop => unreachable!("loop markers are removed at load"),
             Cue::Model {model,pose,seconds} => {
                 ensure!(camera.slice.is_none(),"model() animation requires Scene or an individual model view");
@@ -394,6 +412,10 @@ impl Cue {
                 *seconds
             }
             Self::Wait(seconds) => *seconds,
+            Self::QuarterTour(seconds) => {
+                ensure!(*seconds > 0., "quarterTour() duration must be positive");
+                *seconds
+            },
             Self::Caption(text) => {
                 ensure!(
                     text.chars().count() <= 240,
@@ -493,6 +515,24 @@ fn interpolate(from: Camera, to: Camera, t: f32) -> Camera {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quarter_tour_pauses_for_loading_and_cycles_surface_modes() {
+        use super::*;
+        let base=Camera {slice:Some(Default::default()),..Camera::default()};
+        let mut player=Player::new(vec![Cue::QuarterTour(48.)]).unwrap();
+        assert!(player.tick(0.,false,base).unwrap().is_none());
+        assert!(player.tick(20.,true,base).unwrap().is_none());
+        for (dt,seconds,surface) in [(1.,1.,Surface::Model),(12.,13.,Surface::Dicom),(12.,25.,Surface::Both)] {
+            let Some(Action::Camera(camera))=player.tick(dt,false,base).unwrap() else {panic!("missing animated camera")};
+            let expected=quarter_tour(base,seconds);
+            assert_eq!(camera.yaw,expected.yaw);
+            assert_eq!(camera.slice.unwrap().quarter,expected.slice.unwrap().quarter);
+            assert_eq!(camera.slice.unwrap().surface,surface);
+        }
+        player.restart();
+        assert!(player.tick(0.,false,base).unwrap().is_none());
+        assert!(Player::new(vec![Cue::QuarterTour(0.)]).is_err());
+    }
     use super::*;
     #[test]
     fn standalone_explosion_separates_reassembles_and_repeats() {
@@ -768,4 +808,23 @@ mod tests {
         .unwrap();
         assert!(p.tick(0., false, Camera::default()).is_err());
     }
+}
+
+/// Visit each quarter over 48 seconds. Close the cut before changing sides,
+/// then sweep inward again, so changing quarter never swaps an open cavity.
+pub fn quarter_tour(base: Camera, seconds: f32) -> Camera {
+    use crate::cutaway::Quarter;
+    let step = seconds / 12. + 0.5;
+    let quarters = [Quarter::LeftFront, Quarter::LeftBack, Quarter::RightBack, Quarter::RightFront];
+    let quarter = quarters[(step.floor() as usize) % quarters.len()];
+    let t = step.fract() * std::f32::consts::TAU;
+    let depth = (1. - t.cos()) * 0.5;
+    let signs = quarter.signs();
+    let t = seconds / 48. * std::f32::consts::TAU;
+    let mut camera = Camera {auto_fit:true, yaw:base.yaw+t+0.12*(2.*t).sin(), pitch:base.pitch+(0.28*t.sin()+0.10*(2.*t).sin())*((1.55-base.pitch.abs()).max(0.).min(0.38)/0.38), zoom:(base.zoom*(1.+0.10*t.sin()+0.07*(2.*t).sin())).clamp(0.25,3.), pan:[base.pan[0]+0.12*t.sin(),base.pan[1]+0.08*(2.*t).sin()], ..base};
+    let mut cut = base.slice.unwrap_or_default();
+    cut.quarter = quarter;
+    cut.offset = signs.map(|sign| sign * (0.98 - 1.15 * depth));
+    camera.slice = Some(cut);
+    camera
 }

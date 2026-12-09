@@ -63,6 +63,7 @@ pub fn dicom_preview() -> Result<(crate::cutaway::SliceVolume, [[f32;3];2])> {
 /// Build the registered cap texture in the reconstruction worker, never on the UI thread.
 pub fn slice_volume(mesh: &Mesh, threshold: f32, preview: bool) -> Result<crate::cutaway::SliceVolume> {
     let data = dataset()?;
+    let anatomy=crate::atlas::Atlas::embedded()?;
     let v = &data.volume;
     let skin = data.skin.get_or_init(|| segmentation::skin_surface(v, &data.mask));
     let skull = data.skull.get_or_init(|| segmentation::segment_skull(v, &data.mask));
@@ -78,7 +79,7 @@ pub fn slice_volume(mesh: &Mesh, threshold: f32, preview: bool) -> Result<crate:
                     (v.values[i]/176.*255.).clamp(0.,255.).round() as u8,
                     (skin[s]*255.).clamp(0.,255.).round() as u8,
                     if skull.values[i] {255} else {0},
-                    if data.mask.contains(x,y,z) && v.values[i]>=176.*threshold/100. {255} else {0},
+                    if anatomy.brain_contains(x,y,z) && v.values[i]>=176.*threshold/100. {255} else {0},
                 ]);
             }
         }
@@ -188,6 +189,7 @@ fn reconstruct_single(
     quarter: Option<QuarterClip>,
 ) -> Result<Option<Mesh>> {
     let data = dataset()?;
+    let anatomy=crate::atlas::Atlas::embedded()?;
     let v = &data.volume;
     let outer = matches!(model, Model::Skin);
     let base_dims = if outer { data.mask.dims } else { v.dims };
@@ -251,7 +253,7 @@ fn reconstruct_single(
                                 }
                             }
                             Model::Skin => skin.unwrap()[i],
-                            Model::Tissue if data.mask.contains(xx, yy, zz) => v.values[i],
+                            Model::Tissue if anatomy.brain_contains(xx, yy, zz) => v.values[i],
                             Model::BrainMask if data.mask.contains(xx, yy, zz) => 1.,
                             _ => 0.,
                         };
@@ -322,7 +324,7 @@ mod tests {
             assert!(preview.vertices.iter().any(|v| v.layer == layer));
         }
         // Preview generation must never change native export sampling or its cache.
-        assert_eq!(reconstruct(Model::Tissue, 28.).unwrap().indices.len() / 3, 963_736);
+        assert_eq!(reconstruct(Model::Tissue, 28.).unwrap().indices.len() / 3, 1_188_324);
         println!("Full scene: {}; phone preview: {} triangles", full.indices.len() / 3, preview.indices.len() / 3);
     }
     #[test]
@@ -458,7 +460,7 @@ mod tests {
         let all = reconstruct(Model::All, 28.).unwrap();
         assert_eq!(
             all.indices.len() / 3,
-            1_948_124,
+            2_172_712,
             "Native-resolution scene geometry changed"
         );
         // The most anterior 5 mm of skin includes the protruding nose. The
@@ -512,7 +514,7 @@ mod tests {
         let mesh = reconstruct(Model::Tissue, 28.).unwrap();
         assert_eq!(
             mesh.indices.len() / 3,
-            963_736,
+            1_188_324,
             "Native-resolution brain detail changed"
         );
         assert!(mesh.indices.len() / 3 > 100_000);

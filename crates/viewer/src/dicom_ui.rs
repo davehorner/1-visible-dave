@@ -73,6 +73,12 @@ impl Viewer {
         };
         self.set_dicom_axis(axes[0], u * 2. - 1., cx);
         self.set_dicom_axis(axes[1], v * 2. - 1., cx);
+        if self.atlas_enabled {
+            if let (Some(volume),Ok(atlas))=(&self.slice_volume,brain_viewer_core::atlas::Atlas::embedded()) {
+                let id=atlas.label_at_cut_intersection(volume,self.dicom_world_bounds,self.cameras[0].slice.unwrap_or_default());
+                self.select_region(id,cx);
+            }
+        }
     }
     pub(super) fn refresh_dicom(&mut self) {
         if !self.dicom_mode {
@@ -87,7 +93,8 @@ impl Viewer {
             return;
         }
         for axis in 0..3 {
-            let mut slice = dicom_view::reslice(volume, self.dicom_world_bounds, axis, cut);
+            let atlas=if self.atlas_enabled {brain_viewer_core::atlas::Atlas::embedded().ok()} else {None};
+            let mut slice = dicom_view::reslice_with_atlas(volume, self.dicom_world_bounds, axis, cut,atlas,self.atlas_selection.unwrap_or(0));
             for pixel in slice.rgba.chunks_exact_mut(4) {
                 pixel.swap(0, 2);
             }

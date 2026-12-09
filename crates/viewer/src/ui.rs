@@ -2,6 +2,8 @@
 mod script_editor;
 #[path = "dicom_ui.rs"]
 mod dicom_ui;
+#[path = "atlas_ui.rs"]
+mod atlas_ui;
 use brain_viewer_core::cutaway::{Cutaway, Quarter, Surface};
 use brain_viewer_core::{Camera, Mesh, Model, Renderer};
 use gpui::{img, prelude::*, *};
@@ -46,6 +48,9 @@ pub struct Viewer {
     dicom_image_sizes: [[u32;2];3],
     dicom_last_cut: Option<[u32;3]>,
     dicom_drag: Option<usize>,
+    atlas_enabled: bool,
+    atlas_selection: Option<u8>,
+    atlas_press: Option<(usize,[f32;2])>,
     drag_buttons: crate::drag::Buttons,
     slice_tool: bool,
     cinema: Option<brain_viewer_core::cinema::Player>,
@@ -194,6 +199,9 @@ impl Viewer {
             dicom_image_sizes:[[256;2];3],
             dicom_last_cut:None,
             dicom_drag:None,
+            atlas_enabled:true,
+            atlas_selection:None,
+            atlas_press:None,
             drag_buttons:Default::default(),
             slice_tool: true,
             cinema: None,
@@ -218,8 +226,8 @@ impl Viewer {
             vertical_views: false,
             panel_extent: 120.,
             render_size: [1000, 720],
-            animate: [!cutaway_view; 3],
-            animation_enabled: [!cutaway_view; 3],
+            animate: [!dicom_mode; 3],
+            animation_enabled: [!dicom_mode; 3],
             last_interaction: [None; 3],
             resuming: [false; 3],
             animation_bases: cameras,
@@ -316,7 +324,9 @@ impl Viewer {
                                     let elapsed = this.animation_started[i].elapsed().as_secs_f32();
                                     let phase = elapsed
                                         / (crate::animation::TOUR_SECONDS * (1. + i as f32 * 0.17));
-                                    let mut camera = crate::animation::tour(this.animation_bases[i], phase, i);
+                                    let mut camera = if this.cutaway_view && !this.dicom_mode {
+                                        crate::animation::cutaway_tour(this.animation_bases[i], elapsed)
+                                    } else {crate::animation::tour(this.animation_bases[i], phase, i)};
                                     if this.resuming[i] && elapsed < 2. {
                                         camera = this.camera_fit.unwrap().fit(camera,
                                             this.render_size[0] as f32 / this.render_size[1] as f32);
@@ -636,10 +646,9 @@ impl Viewer {
             }
         } else if cutaway {
             self.slice_tool = true;
-            self.animate = [false; 3];
-            self.animation_enabled = [false; 3];
             let base = Camera { slice: Some(Cutaway::default()), zoom: 1.55, auto_fit: true, ..Camera::default() };
             self.cameras = [base, Camera { yaw: -0.8, pitch: 0.45, ..base }, Camera { yaw: 2.3, pitch: -0.15, ..base }];
+            self.enable_model_animation();
         } else {
             for camera in &mut self.cameras { camera.slice = None; camera.auto_fit = true; }
             self.enable_model_animation();
@@ -855,7 +864,7 @@ impl Viewer {
                 match result {
                     Ok((renderer, info, loaded)) => {
                         this.mesh = Some(loaded.mesh.clone());
-                        this.slice_volume=if this.dicom_mode {loaded.volume.clone()} else {None};
+                        this.slice_volume=if this.cutaway_view || this.dicom_mode {loaded.volume.clone()} else {None};
                         this.dicom_last_cut=None;
                         this.dicom_world_bounds=loaded.mesh.vertices.iter().fold([[f32::INFINITY;3],[f32::NEG_INFINITY;3]],|mut bounds,v| {
                             for axis in 0..3 {bounds[0][axis]=bounds[0][axis].min(v.position[axis]);bounds[1][axis]=bounds[1][axis].max(v.position[axis]);} bounds
@@ -897,6 +906,9 @@ impl Viewer {
         self.dirty = false;
         let [width, height] = self.render_size;
         for i in 0..self.view_count {
+            self.cameras[i].atlas=self.atlas_enabled && (self.dicom_mode || self.cutaway_view);
+            if self.cutaway_view {self.cameras[i].models[1].ghost=1.;}
+            self.cameras[i].selected_region=if self.dicom_mode {self.atlas_selection.unwrap_or(0)} else {0};
             if self.cameras[i].auto_fit {
                 self.cameras[i] =
                     renderer.fit_camera(self.cameras[i], width as f32 / height as f32);
@@ -989,6 +1001,15 @@ impl Viewer {
         if i >= self.view_count {
             return;
         }
+        if event.phase==0 {
+            self.atlas_press=if self.touches[i].is_active() {None} else {Some((i,event.position))};
+        } else if event.phase==2 {
+            if let Some((view,start))=self.atlas_press.take() {
+                if view==i && (start[0]-event.position[0]).hypot(start[1]-event.position[1])<5. {
+                    self.pick_scene_region(i,event.position,cx);
+                }
+            }
+        } else if event.phase==3 {self.atlas_press=None;}
         self.active_view = i;
         self.animate[i] = false;
         self.last_interaction[i] = Some(web_time::Instant::now());
@@ -1159,6 +1180,8 @@ impl Viewer {
             .child(self.button("cut-stl", "Download STL", false)
                 .disabled(self.busy || self.preparing || self.mesh.is_none())
                 .on_click(cx.listener(|this, _, _, cx| this.export(cx))))
+            .child(self.button("brain-mask-nifti","Brain mask NIfTI",false)
+                .on_click(cx.listener(|this,_,_,cx|this.export_brain_mask(cx))))
     }
     fn export_cut(&self) -> Option<Cutaway> {
         if self.cutaway_view || self.dicom_mode { self.cameras[self.active_view].slice } else { None }
@@ -1271,6 +1294,7 @@ impl Viewer {
                             this.last_interaction[i] = Some(web_time::Instant::now());
                             this.last_pointer = Some(e.position);
                             this.drag_buttons.left=true;
+                            this.atlas_press=Some((i,[e.position.x.into(),e.position.y.into()]));
                             cx.notify();
                         }),
                     )
@@ -1288,7 +1312,11 @@ impl Viewer {
                     )
                     .on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(move |this, e:&MouseUpEvent, _, _| {
+                        cx.listener(move |this, e:&MouseUpEvent, _, cx| {
+                            if let Some((view,start))=this.atlas_press.take() {
+                                let p=[f32::from(e.position.x),f32::from(e.position.y)];
+                                if view==i && (start[0]-p[0]).hypot(start[1]-p[1])<5. {this.pick_scene_region(i,p,cx);}
+                            }
                             this.drag_buttons.left=false;
                             this.last_pointer = this.drag_buttons.right.then_some(e.position);
                             this.last_interaction[i] = Some(web_time::Instant::now());
@@ -1636,6 +1664,7 @@ impl Viewer {
                     .child(self.controls_group("controls-network","Music connection",self.network_controls(cx)))
                     .when(self.exploded_view,|view|view.child(self.exploded_controls(cx)))
                     .when(self.dicom_mode,|view|view.child(self.dicom_controls(cx)))
+                    .when(self.cutaway_view || self.dicom_mode,|view|view.child(self.atlas_controls(cx)))
                     .when(self.cutaway_view && !self.dicom_mode,|view|view.child(self.cutaway_controls(cx)))))
     }
     fn music_badge(&self) -> Div {
@@ -2075,6 +2104,7 @@ impl Render for Viewer {
             self.render_size = size;
             self.dirty = true;
         }
+        self.refresh_demo_region();
         self.refresh_dicom();
         self.paint(cx);
         let header = div()
@@ -2395,6 +2425,8 @@ impl Render for Viewer {
         };
         let weak = cx.entity().downgrade();
         let page_scroll=self.page_scroll.clone();
+        let header = header.when_some(self.selected_region_name().filter(|_|self.dicom_mode),|view,name|
+            view.child(div().px_2().py_1().text_sm().text_color(rgb(0xd4eee6)).child(format!("{}: {name}",if self.demo_region_follows_cut() {"Cut intersection estimate"} else {"Region estimate"}))));
         let header = header.flex_shrink_0().relative().child(
             canvas(
                 |_, _, _| (),

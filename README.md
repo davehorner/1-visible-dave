@@ -1,6 +1,15 @@
 # Visible Dave — Rust / GPUI brain viewer
 
-A GPUI viewer that embeds the 124 MRI DICOM files and calculates the brain surface on the receiving machine. It reads the images with **dicom-rs** (`dicom-object` 0.10.1), computes an approximate brain mask, and runs marching cubes in Rust. No precomputed STL or brain mask is bundled or required at runtime.
+A GPUI viewer that embeds the 124 MRI DICOM files and calculates the brain surface on the receiving machine. It reads the images with **dicom-rs** (`dicom-object` 0.10.1) and runs marching cubes in Rust, constrained by a compact native MRI brain mask shared with the registered atlas. No precomputed STL is required at runtime.
+
+| Linked DICOM slices and registered atlas | Atlas colors on the 3D quarter cut |
+| --- | --- |
+| [![Current desktop DICOM viewer with atlas overlays on sagittal, coronal and axial MRI slices and a linked 3D cutaway](docs/images/atlas-dicom-view.jpg)](docs/images/atlas-dicom-view.jpg) | [![Current desktop Cutaway showing registered atlas colors on both exposed brain faces and semitransparent skin](docs/images/atlas-cutaway-view.jpg)](docs/images/atlas-cutaway-view.jpg) |
+
+Current desktop screenshots (December 9, 2026): shared atlas labels appear in
+the MRI panels and on the exposed 3D brain surfaces. The camera-facing half of
+the skin is 50% transparent. Click either screenshot for full size. See
+[Brain regions](#linked-dicom-viewer) for the registration target and atlas sources.
 
 | Integrated skin, skull and brain | Detailed intensity-derived brain |
 | --- | --- |
@@ -14,7 +23,7 @@ The [native release workflow](docs/releases.md) builds Android APK, Windows EXE 
 
 Windows has a portable edition without Bonjour and an edition with automatic discovery that requires Bonjour (`dnssd.dll`) installed separately. Our downloads do not redistribute Apple's Bonjour DLLs or installer; see the [Windows runtime notes](docs/releases.md).
 
-The default view combines **skin, the MRI-segmented skull, and the detailed brain surface** in a registered cutaway. The skin is brown, the skull is gold, and the brain is white. **Coarse extraction mask** shows the locally computed extraction boundary. The masking pipeline uses intensity thresholds, physical-distance morphology, connected components, Gaussian filtering and hole filling. This is an approximate atlas-free method; it does not run ITKSkullStrip. The earlier Python/ITK outputs remain in `exports/` as references.
+The default view combines **skin, the MRI-segmented skull, and the detailed brain surface** in a registered cutaway. The skin is brown, the skull is gold, and the brain shows registered region colors in DICOM/Cutaway. **Coarse extraction mask** shows the locally computed approximate extraction boundary, using intensity thresholds, physical-distance morphology, connected components, Gaussian filtering and hole filling. Detailed brain reconstruction and the brain cap texture use the same offline MRI-derived anatomical support, avoiding extra tissue outside the brain. The earlier Python/ITK outputs remain in `exports/` as references.
 
 In **All layers (cutaway)**, **Download scene STL (mm)** exports skin, skull and brain together at the current cutaway setting, with closed cut surfaces. **Download detailed brain STL (mm)** remains available separately; from the coarse-mask view it switches to the detailed brain surface. The skin and skull views each offer their own full-surface STL download. It preserves every triangle without decimation, uses life-size millimeter coordinates, and names the file `brain-intensity-derived-threshold-28-life-size-mm.stl` (with the current threshold). The coarse mask is an extraction boundary, not the recommended print surface. Detail remains limited by the original 1 x 1 x 1.5 mm MRI sampling. A GitHub repository button opens the source from the viewer.
 
@@ -28,10 +37,16 @@ opens rendering, music, export, and advanced anatomy options. View switches upda
 the browser URL without a page reload and preserve other query settings and the
 music pairing fragment.
 
+The Android APK starts the continuous demo and music automatically on launch.
+Web entry URLs without view parameters (or `?demo`) start the demo; direct view
+URLs such as `?cutaway` open that view without autoplay.
+
 ## Interactive cutaway
 
 Open `?cutaway` to show skin, skull, and brain with a front quarter removed
-through all three layers. This is a single, stationary view initially.
+through all three layers. It rotates continuously and sweeps through all four quarters, closing the cut before changing sides. Manual interaction pauses motion; it resumes after eight seconds of inactivity.
+The camera-facing half of the skin is 50% transparent in Cutaway and the linked
+DICOM 3D view, keeping the head outline visible while revealing the inner layers.
 
 - **Left-drag** moves the side cut horizontally and the front cut vertically.
 - **Right-drag** rotates. **Shift-drag** pans; the wheel zooms.
@@ -63,6 +78,43 @@ Open `?dicom` or `?DICOM` (or use the **DICOM** navigation button) for four pane
 
 The DICOM view opens directly without demo autoplay. Native builds also accept `--dicom-view`.
 
+**Brain regions:** DICOM and Cutaway show offline-registered Harvard–Oxford and
+Diedrichsen cerebellar atlas colors. In DICOM, tap a slice or exposed 3D region to show its
+name and highlight it. Cutaway shows the colors without naming a single region. The **Brain regions** controls toggle colors
+and, in DICOM, clear selection. The subject MRI is registered to matching MNI152 space
+offline, and discrete atlas labels are inverse warped onto the original DICOM
+grid. These are atlas estimates; source left/right orientation remains unverified.
+Registration includes a final 1 mm nonlinear level. Conservative native MRI
+white-matter segmentation fills unassigned gaps under its own tissue label,
+preserving existing atlas regions.
+
+The registration target is **FSL's MNI152 T1 1 mm brain template**, matched to
+the **Harvard–Oxford cortical/subcortical** and **Diedrichsen cerebellar
+(MNI152 FNIRT)** maximum-probability atlases at a **25% probability threshold**.
+The offline pipeline uses **SynthStrip** for brain extraction, **ANTsPy affine
++ SyN** for registration with a final 1 mm refinement, **SimpleITK N4** for bias
+correction, and seeded **Atropos** for native white/gray matter gap filling.
+The embedded map supports **147 nonzero region/tissue IDs**, including 28
+cerebellar regions and two separate native MRI tissue estimates. The same labels
+color the linked DICOM slices, exposed cut faces, and 3D brain surface; uncertain
+areas can remain unassigned. Registration does not increase the acquired MRI
+resolution of 1 × 1 × 1.5 mm.
+
+[![Native MRI slices above registered atlas colors and the brain extraction boundary below](docs/images/atlas-frontal-label-review.png)](docs/images/atlas-frontal-label-review.png)
+
+Native MRI slices at three frontal levels (top), with registered atlas/tissue
+colors and the extraction boundary (bottom). These are offline quality-review
+images of the data embedded in the viewer, rather than screenshots of the older
+published viewer shown above.
+
+See [atlas provenance, license, and rebuilding instructions](assets/atlas/README.md).
+For the complete offline workflow, extraction-mask review, seeded tissue
+classification, tests and app rebuild commands, see the
+[atlas pipeline guide](docs/atlas-pipeline.md). **Brain mask NIfTI** in the
+DICOM/Cutaway controls downloads the exact native mask embedded in the viewer.
+During DICOM demo playback, the region name follows the moving cut intersection;
+manual selections remain fixed when playback is paused.
+
 ## JavaScript cinema scripts
 
 Expanded controls and the model share a vertically scrollable page. The model keeps a substantial viewport height, so scroll down to bring it into view. With controls expanded, the wheel scrolls the page; Ctrl+wheel zooms the 3D view (or moves a DICOM slice). The status bar stays fixed.
@@ -90,6 +142,7 @@ upfront view preparation, model loading and pauses; interpolation and rendering 
 | Command | Meaning |
 | --- | --- |
 | `view(name)` | `scene`, `cutaway`, `dicom`, `skin`, `skull`, `brain`, or `mask` |
+| `quarterTour(seconds = 48)` | In Cutaway, rotate and sweep all four quarters, alternating atlas colors, grayscale MRI, and both every 12 seconds |
 | `aspect()` | Read the viewport width/height ratio for responsive scripted layouts |
 | `model(name, x, y, z, rx = 0, ry = 0, rz = 0, scale = 1, seconds = 0, openTop = 0, ghost = 0)` | Animate skin, skull or brain independently; translations in mm, rotations in radians |
 | `camera(yaw, pitch, zoom, seconds = 0)` | Set or smoothly move the camera; angles are radians |

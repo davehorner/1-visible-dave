@@ -1,0 +1,4 @@
+# Only for regenerating the offline extraction mask; never an app dependency.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.15.0+cpu
+surfa==0.6.3

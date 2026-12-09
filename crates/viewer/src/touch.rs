@@ -44,6 +44,16 @@ pub fn height(view: usize) -> f32 {
     let b = BOUNDS.lock().unwrap()[view];
     b[3].max(1.)
 }
+pub fn image_point(view: usize, position: [f32;2], image: [u32;2]) -> Option<([f32;2],f32)> {
+    let b=BOUNDS.lock().unwrap()[view];
+    let aspect=image[0] as f32/image[1].max(1) as f32;
+    let width=b[2].min(b[3]*aspect); let height=width/aspect;
+    if height<=0. {return None;}
+    let x=position[0]-b[0]-(b[2]-width)*0.5;
+    let y=position[1]-b[1]-(b[3]-height)*0.5;
+    if x<0. || y<0. || x>width || y>height {return None;}
+    Some(([(2.*x-width)/height,1.-2.*y/height],aspect))
+}
 /// Pointer offset in projection units, using height for both axes to preserve aspect.
 pub fn zoom_anchor(view: usize, position: [f32; 2]) -> [f32; 2] {
     let b = BOUNDS.lock().unwrap()[view];

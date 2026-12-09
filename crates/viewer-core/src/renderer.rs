@@ -20,6 +20,10 @@ pub struct Camera {
     pub models:[crate::model_pose::ModelPose;3],
     #[serde(default)]
     pub model_override:Option<usize>,
+    #[serde(default)]
+    pub atlas: bool,
+    #[serde(default)]
+    pub selected_region: u8,
 }
 impl Default for Camera {
     fn default() -> Self {
@@ -35,6 +39,8 @@ impl Default for Camera {
             slice: None,
             models: [Default::default();3],
             model_override: None,
+            atlas: false,
+            selected_region: 0,
         }
     }
 }
@@ -45,6 +51,14 @@ pub struct CameraFit {
     bounds: [Vec3; 2],
 }
 impl CameraFit {
+    pub fn bounds(self) -> [Vec3; 2] { self.bounds }
+    pub fn screen_ray(self, camera: Camera, aspect: f32, anchor: [f32;2]) -> (Vec3,Vec3) {
+        let camera=if camera.auto_fit {self.fit(camera,aspect)} else {camera};
+        let dir=Vec3::new(camera.yaw.sin()*camera.pitch.cos(),camera.pitch.sin(),camera.yaw.cos()*camera.pitch.cos());
+        let right=Vec3::new(camera.yaw.cos(),0.,-camera.yaw.sin());
+        let up=dir.cross(right);
+        (right*(anchor[0]*camera.zoom-camera.pan[0])+up*(anchor[1]*camera.zoom-camera.pan[1])+dir*10.,-dir)
+    }
     pub fn from_mesh(mesh: &Mesh) -> Self {
         Self {
             bounds: mesh.vertices.iter().fold(
@@ -76,6 +90,8 @@ struct Uniforms {
     texture_rows: [[f32; 4]; 3],
     models:[[[f32;4];4];3],
     top_cuts:[f32;4],
+    atlas: [f32;4],
+    palette: [[f32;4];256],
 }
 
 /// Keep positions at full precision; pack display-only normals, colors and layer.
@@ -260,7 +276,7 @@ impl Renderer {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<GpuVertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Snorm8x4,2=>Unorm8x4],
+                    attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Sint8x4,2=>Unorm8x4],
                 })],
             },
             primitive: wgpu::PrimitiveState {
@@ -298,7 +314,7 @@ impl Renderer {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<GpuVertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Snorm8x4,2=>Unorm8x4],
+                    attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Sint8x4,2=>Unorm8x4],
                 })],
             },
             primitive: wgpu::PrimitiveState {
@@ -326,7 +342,12 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        let packed: Vec<GpuVertex> = mesh.vertices.iter().map(GpuVertex::from).collect();
+        let atlas=crate::atlas::Atlas::embedded()?;
+        let packed: Vec<GpuVertex> = mesh.vertices.iter().map(|v| {
+            let mut packed=GpuVertex::from(v);
+            if v.layer<0.5 {packed.normal[3]=atlas.surface_label(v.position,v.normal,mesh.center_mm) as i8;}
+            packed
+        }).collect();
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Vertices"),
             contents: bytemuck::cast_slice(&packed),
@@ -405,6 +426,8 @@ impl Renderer {
         let light = (dir * 0.8 + right * camera.light.cos() + up * camera.light.sin()).normalize();
         let cuts = crate::reconstruction::cutaway_planes(camera.cutaway_percent, self.half_width);
         let uniform = Uniforms {
+            atlas: [if camera.atlas {1.} else {0.},camera.selected_region as f32,0.42,0.],
+            palette: crate::atlas::Atlas::embedded()?.palette(),
             slice: if let Some(slice) = camera.slice.filter(|_| self.slices.is_some()) {
                 let [x, z] = slice.planes(self.camera_fit.bounds);
                 [x, z, 1., slice.surface.number()]
@@ -546,6 +569,33 @@ mod cutaway_tests {
     use crate::cutaway::{Cutaway, SliceVolume, Surface};
 
     #[test]
+    #[ignore = "requires a GPU adapter"]
+    fn atlas_picking_matches_visible_cap_colors() {
+        pollster::block_on(async {
+            let mesh=crate::reconstruction::reconstruct_preview(crate::Model::All,28.).unwrap();
+            let volume=crate::reconstruction::slice_volume(&mesh,28.,true).unwrap();
+            let atlas=crate::atlas::Atlas::embedded().unwrap();
+            let mut renderer=Renderer::new_with_slices(&mesh,Some(&volume)).await.unwrap();
+            let fit=CameraFit::from_mesh(&mesh);
+            let camera=fit.fit(Camera {atlas:true,cutaway_percent:0.,zoom:1.55,slice:Some(Cutaway {offset:[0.18,-0.52],height:Some(-0.14),surface:Surface::Model,..Default::default()}),..Default::default()},160./224.);
+            let rgba=renderer.render(camera,160,224).await.unwrap();
+            let srgb=|v:f32| {let v=if v<=0.0031308 {v*12.92} else {1.055*v.powf(1./2.4)-0.055};(v*255.).round() as u8};
+            let colors:Vec<_>=(1..148).map(|id|(id,atlas.color(id,0).map(srgb))).collect();
+            let mut matches=0;let mut misses=0;
+            for y in 1..223 {for x in 1..159 {
+                let pixel=&rgba[(y*160+x)*4..][..3];
+                if let Some((expected,_))=colors.iter().find(|(_,c)|pixel.iter().zip(c).all(|(&a,&b)|a.abs_diff(b)<=1)) {
+                    let anchor=[(2.*(x as f32+0.5)-160.)/224.,1.-2.*(y as f32+0.5)/224.];
+                    let id=atlas.pick(&mesh,&volume,fit,camera,160./224.,anchor);
+                    if id==*expected {matches+=1;} else {misses+=1;}
+                }
+            }}
+            assert!(matches>50,"Expected visible atlas cap pixels, got {matches} matches / {misses} misses");
+            assert!(matches>misses*4,"Picking mismatch: {matches} matches / {misses} misses");
+        });
+    }
+
+    #[test]
     #[ignore = "requires a GPU adapter; run explicitly for cutaway renderer changes"]
     fn cutaway_caps_switch_modes_move_and_preserve_standard_rendering() {
         pollster::block_on(async {
@@ -607,6 +657,15 @@ mod cutaway_tests {
             };
             assert!(changed(&model, &dicom) > 1000);
             assert!(changed(&dicom, &both) > 1000);
+            camera.atlas = true;
+            let regions = renderer.render(camera, 320, 240).await.unwrap();
+            assert!(changed(&both, &regions) > 100, "Atlas caps must change visible pixels");
+            camera.selected_region = 1;
+            let selected = renderer.render(camera, 320, 240).await.unwrap();
+            assert!(changed(&regions, &selected) > 100, "Selection must change atlas shading");
+            camera.atlas = false;
+            camera.selected_region = 0;
+            assert_eq!(both, renderer.render(camera, 320, 240).await.unwrap());
             camera.slice.as_mut().unwrap().offset = [0.5, -0.3];
             let moved = renderer.render(camera, 320, 240).await.unwrap();
             assert!(changed(&both, &moved) > 1000);

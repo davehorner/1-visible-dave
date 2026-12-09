@@ -1,0 +1,19 @@
+{
+  "method": "SynthStrip model v1, default 1mm border, CPU",
+  "inputs": [
+    {
+      "url": "https://raw.githubusercontent.com/freesurfer/freesurfer/dev/mri_synthstrip/mri_synthstrip",
+      "file": "mri_synthstrip.py",
+      "sha256": "291c253ab2f7c0cbcb84afa769ae10909549537e727db5b92d268754b7cc7871"
+    },
+    {
+      "url": "https://surfer.nmr.mgh.harvard.edu/docs/synthstrip/requirements/synthstrip.1.pt",
+      "file": "synthstrip.1.pt",
+      "sha256": "37417f802196186441aae3e7f385d94f8a98c64a88acaeaa2723af995c653e33"
+    }
+  ],
+  "compatibility": "Surfa boolean bbox cast to uint8 for NumPy 2 / SciPy 1.15",
+  "image_sha256": "bfe0c34bee54e491383e563617cfe19d59c977fc9c6cde14f27a316e527e5c45",
+  "mask_sha256": "b99c780e1d05c09057727b225e4b983548177966fcdb8e423dcbc1e83269d95f",
+  "citation": "Hoopes et al., NeuroImage 260 (2022) 119474, doi:10.1016/j.neuroimage.2022.119474"
+}

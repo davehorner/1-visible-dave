@@ -42,6 +42,7 @@ export function pan(x: number, y: number, seconds?: number): void;
 export function cut(side: number, front: number, seconds?: number): void;
 export function surface(mode: "model" | "dicom" | "both"): void;
 export function wait(seconds: number): void;
+export function quarterTour(seconds?: number): void;
 export function caption(text: string): void;
 export function repeat(): void;
 export function dicomShot(yaw: number, pitch: number, zoom: number, sagittal: number, coronal: number, axial: number, seconds?: number): void;
@@ -60,6 +61,7 @@ export function slices(sagittal: number, coronal: number, axial: number, seconds
         "cut",
         "surface",
         "wait",
+        "quarterTour",
         "caption",
         "repeat",
         "slices",
@@ -181,6 +183,7 @@ fn parse(name: &str, args: &HostArguments) -> Result<Cue, HostError> {
             mode => return Err(HostError::new(format!("Unknown surface mode: {mode}"))),
         }),
         "wait" => Cue::Wait(args.number(0)?),
+        "quarterTour" => Cue::QuarterTour(match args.get(0) {None|Some(HostValue::Null)=>48.,_=>args.number(0)?}),
         "caption" => Cue::Caption(args.string(0)?.to_owned()),
         _ => return Err(HostError::new("Unknown cinema command")),
     })

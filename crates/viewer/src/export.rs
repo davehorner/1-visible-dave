@@ -74,7 +74,7 @@ pub fn latest_android_export() -> Option<String> {
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| {
-            p.is_file() && matches!(p.extension().and_then(|v| v.to_str()), Some("webp" | "stl"))
+            p.is_file() && (matches!(p.extension().and_then(|v| v.to_str()), Some("webp" | "stl")) || p.to_string_lossy().ends_with(".nii.gz"))
         })
         .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
         .map(|p| p.to_string_lossy().into_owned())

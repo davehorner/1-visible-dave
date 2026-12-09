@@ -6,6 +6,8 @@ pub const WEBP_FRAMES: u32 = 120;
 pub const WEBP_WIDTH: u32 = 320;
 pub const WEBP_HEIGHT: u32 = 240;
 
+pub use brain_viewer_core::cinema::quarter_tour as cutaway_tour;
+
 /// Ease from a manually framed camera into the fitted tour without a framing jump.
 pub fn resume_camera(base: Camera, mut target: Camera, seconds: f32) -> Camera {
     let t = (seconds / 2.).clamp(0., 1.);
@@ -127,6 +129,17 @@ mod tests {
     use super::*;
     use image::AnimationDecoder;
     use std::io::Cursor;
+    #[test]
+    fn cutaway_tour_visits_all_quarters_and_closes_before_switching() {
+        let base = Camera::default();
+        let quarters: Vec<_> = [0.,12.,24.,36.].map(|t|cutaway_tour(base,t).slice.unwrap().quarter).into();
+        for quarter in brain_viewer_core::cutaway::Quarter::ALL {assert!(quarters.contains(&quarter));}
+        let a=cutaway_tour(base,5.999).slice.unwrap();
+        let b=cutaway_tour(base,6.001).slice.unwrap();
+        assert_ne!(a.quarter,b.quarter);
+        assert!(a.offset.iter().chain(b.offset.iter()).all(|v|v.abs()>0.979));
+        assert_ne!(cutaway_tour(base,0.).yaw,cutaway_tour(base,12.).yaw);
+    }
     #[test]
     fn resumed_tour_starts_at_manual_framing_and_eases_to_fit() {
         let base = Camera { zoom: 0.35, pan: [0.8, -0.4], ..Camera::default() };
