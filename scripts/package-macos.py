@@ -104,7 +104,12 @@ def main():
         run("codesign", "--force", "--sign", "-", app)
         run("codesign", "--verify", "--deep", "--strict", app)
         smoke_test(executable, work)
-        run("hdiutil", "create", "-volname", "Visible Dave", "-srcfolder", stage, "-format", "UDZO", dmg)
+        # Automatic source-folder sizing underestimates the filesystem space for
+        # large embedded Rust binaries on recent macOS runners. Reserve headroom
+        # explicitly; UDZO still compresses unused blocks out of the download.
+        payload = sum(path.lstat().st_size for path in stage.rglob("*") if not path.is_symlink())
+        size_mb = max(256, (payload * 2 + 128 * 1024**2 + 1024**2 - 1) // 1024**2)
+        run("hdiutil", "create", "-volname", "Visible Dave", "-fs", "HFS+", "-size", f"{size_mb}m", "-srcfolder", stage, "-format", "UDZO", dmg)
         run("hdiutil", "verify", dmg)
         mount = work / "mounted"
         run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, dmg)
