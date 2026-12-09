@@ -25,12 +25,12 @@ test('denied camera access closes the preview and reports the failure',async()=>
  assert.equal(nodes[0].removed,true);assert.deepEqual(results,['!Permission denied']);
 });
 
-test('sharing preserves music and optional hotspot fields without changing the selected view',()=>{
+test('sharing preserves music and removes obsolete Wi-Fi fields without changing the selected view',()=>{
  globalThis.location={pathname:'/viewer/',search:'?cutaway',hash:'#music=ws%3A%2F%2Fold&wifi_password=old-password'};
  let target;globalThis.history={replaceState(_,__,url){target=url;}};
  camera.useQrBrowserPairing('https://example.com/#music=ws%3A%2F%2F192.168.1.2%3A7448%2F%3Ftoken%3Dtest&native=tcp%2F192.168.1.2%3A7447&wifi_ssid=Nearby&wifi_security=wpa2&wifi_password=test-password');
  assert.ok(target.startsWith('/viewer/?cutaway#'));
- const fields=new URLSearchParams(target.split('#')[1]);assert.equal(fields.get('wifi_password'),'test-password');assert.equal(fields.get('native'),'tcp/192.168.1.2:7447');
+ const fields=new URLSearchParams(target.split('#')[1]);assert.equal(fields.has('wifi_password'),false);assert.equal(fields.has('wifi_ssid'),false);assert.equal(fields.has('wifi_security'),false);assert.equal(fields.get('native'),'tcp/192.168.1.2:7447');
  camera.useQrBrowserPairing('https://example.com/#music=ws%3A%2F%2F192.168.1.3%3A7448');
  assert.equal(new URLSearchParams(target.split('#')[1]).has('wifi_password'),false);
 });

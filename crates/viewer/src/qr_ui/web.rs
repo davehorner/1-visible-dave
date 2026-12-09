@@ -51,7 +51,7 @@ export function probeQrHost(endpoint,result){
     try{socket=new WebSocket(endpoint);socket.onopen=()=>finish(true);socket.onerror=()=>finish(false);socket.onclose=()=>finish(false);timer=setTimeout(()=>finish(false),8000);}catch(_){finish(false);}
 }
 export function qrBrowserLink(){const p=new URLSearchParams(location.hash.slice(1));return p.get('music')?location.href:'';}
-export function useQrBrowserPairing(link){const incoming=new URLSearchParams(new URL(link).hash.slice(1)),p=new URLSearchParams(location.hash.slice(1));for(const key of ['music','native','wifi_ssid','wifi_security','wifi_password']){p.delete(key);if(incoming.has(key))p.set(key,incoming.get(key));}history.replaceState(null,'',location.pathname+location.search+'#'+p);}
+export function useQrBrowserPairing(link){const incoming=new URLSearchParams(new URL(link).hash.slice(1)),p=new URLSearchParams(location.hash.slice(1));for(const key of ['music','native','wifi_ssid','wifi_security','wifi_password']){p.delete(key);if((key==='music'||key==='native')&&incoming.has(key))p.set(key,incoming.get(key));}history.replaceState(null,'',location.pathname+location.search+'#'+p);}
 "#)]
 extern "C" {
     #[wasm_bindgen(js_name=stopQrWork)]
@@ -103,17 +103,12 @@ pub(super) fn import(tx: mpsc::SyncSender<Scan>) {
     pick(&decode, &result);
 }
 
-pub(super) fn probe(
-    tx: mpsc::SyncSender<Scan>,
-    pairing: crate::qr_pairing::Pairing,
-    allow_hotspot: bool,
-) {
+pub(super) fn probe(tx: mpsc::SyncSender<Scan>, pairing: crate::qr_pairing::Pairing) {
     let endpoint = pairing.browser.clone().unwrap_or_default();
     let result = Closure::<dyn FnMut(bool)>::new(move |connected: bool| {
         let _ = tx.try_send(Scan::Reachable {
             pairing: pairing.clone(),
             connected,
-            allow_hotspot,
         });
     })
     .into_js_value();

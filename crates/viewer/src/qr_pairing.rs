@@ -5,48 +5,6 @@ use url::Url;
 pub struct Pairing {
     pub native: Option<String>,
     pub browser: Option<String>,
-    pub wifi: Option<Wifi>,
-}
-#[derive(Clone, PartialEq, Eq)]
-pub struct Wifi {
-    pub ssid: String,
-    pub security: String,
-    pub password: String,
-}
-impl std::fmt::Debug for Wifi {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Wifi")
-            .field("ssid", &self.ssid)
-            .field("security", &self.security)
-            .field("password", &"<redacted>")
-            .finish()
-    }
-}
-impl Wifi {
-    pub fn validate(&self) -> Result<()> {
-        ensure!(
-            !self.ssid.is_empty() && self.ssid.len() <= 32 && !self.ssid.contains('\0'),
-            "Network name must contain 1 to 32 UTF-8 bytes"
-        );
-        ensure!(
-            matches!(self.security.as_str(), "open" | "wpa2" | "wpa3"),
-            "Unsupported hotspot security type"
-        );
-        if self.security == "open" {
-            ensure!(
-                self.password.is_empty(),
-                "Open networks must not include a password"
-            );
-        } else {
-            ensure!(
-                (8..=63).contains(&self.password.len())
-                    && self.password.is_ascii()
-                    && !self.password.contains('\0'),
-                "Hotspot password must contain 8 to 63 ASCII characters"
-            );
-        }
-        Ok(())
-    }
 }
 impl Pairing {
     pub fn parse(text: &str) -> Result<Self> {
@@ -55,7 +13,6 @@ impl Pairing {
         let mut p = Self {
             native: None,
             browser: None,
-            wifi: None,
         };
         if text.starts_with("tcp/") {
             p.native = Some(text.into());
@@ -81,20 +38,6 @@ impl Pairing {
                 }
                 p.browser = fields.remove("music");
                 p.native = fields.remove("native");
-                if fields.contains_key("wifi_ssid")
-                    || fields.contains_key("wifi_password")
-                    || fields.contains_key("wifi_security")
-                {
-                    let wifi = Wifi {
-                        ssid: fields.remove("wifi_ssid").unwrap_or_default(),
-                        security: fields
-                            .remove("wifi_security")
-                            .unwrap_or_else(|| "wpa2".into()),
-                        password: fields.remove("wifi_password").unwrap_or_default(),
-                    };
-                    wifi.validate()?;
-                    p.wifi = Some(wifi);
-                }
             }
         }
         if let Some(address) = &p.native {
@@ -139,13 +82,6 @@ impl Pairing {
         if let Some(v) = &self.native {
             fragment.append_pair("native", v);
         }
-        if let Some(wifi) = &self.wifi {
-            wifi.validate()?;
-            fragment
-                .append_pair("wifi_ssid", &wifi.ssid)
-                .append_pair("wifi_security", &wifi.security)
-                .append_pair("wifi_password", &wifi.password);
-        }
         url.set_fragment(Some(&fragment.finish()));
         Ok(url.into())
     }
@@ -182,17 +118,13 @@ pub fn host_link(endpoint: &str) -> Result<String> {
                 _ => false,
             })
             .collect::<Vec<_>>();
-        let hotspot = candidates.iter().find(|v| {
-            v.name.starts_with("ap") || v.name.contains("softap") || v.name.contains("swlan")
-        });
         let address = match route {
             std::net::IpAddr::V4(ip) if ip.is_private() => Some(route),
             _ => None,
         }
-        .or_else(|| hotspot.map(|v| v.ip()))
         .or_else(|| candidates.first().map(|v| v.ip()))
         .ok_or_else(|| {
-            anyhow::anyhow!("Connect to Wi-Fi or enable a hotspot before sharing this music host")
+            anyhow::anyhow!("Connect to a local network before sharing this music host")
         })?;
         ensure!(
             !address.is_loopback() && !address.is_unspecified(),
@@ -211,7 +143,6 @@ pub fn host_link(endpoint: &str) -> Result<String> {
     Pairing {
         native: Some(format!("tcp/{host}:7447")),
         browser: Some(ws.into()),
-        wifi: None,
     }
     .link()
 }
@@ -286,7 +217,6 @@ mod tests {
         let link = Pairing {
             native: Some("tcp/192.168.1.10:7447".into()),
             browser: Some("ws://192.168.1.10:7448/?token=0123456789abcdef0123456789abcdef".into()),
-            wifi: None,
         }
         .link()
         .unwrap();
@@ -312,7 +242,6 @@ mod tests {
         let p = Pairing {
             native: Some("tcp/192.168.1.10:7447".into()),
             browser: Some("ws://192.168.1.10:7448/?token=abc123".into()),
-            wifi: None,
         };
         let link = p.link().unwrap();
         assert_eq!(Pairing::parse(&link).unwrap(), p);
@@ -322,21 +251,12 @@ mod tests {
         );
     }
     #[test]
-    fn hotspot_is_optional_and_round_trips_without_exposing_password_in_debug() {
-        let mut p = Pairing::parse("tcp/192.168.43.1:7447").unwrap();
-        assert!(p.wifi.is_none());
-        p.wifi = Some(Wifi {
-            ssid: "Nearby ; & phones".into(),
-            security: "wpa2".into(),
-            password: "test-pass-123".into(),
-        });
-        assert_eq!(Pairing::parse(&p.link().unwrap()).unwrap(), p);
-        assert!(!format!("{p:?}").contains("test-pass-123"));
-        let image = encode(&p.link().unwrap()).unwrap();
-        assert_eq!(
-            decode(image::DynamicImage::ImageRgba8(image).to_luma8()).unwrap(),
-            Some(p.link().unwrap())
-        );
+    fn old_wifi_fields_are_discarded_when_pairing_is_shared() {
+        let p = Pairing::parse("https://example.com/#native=tcp%2F192.168.1.10%3A7447&wifi_ssid=old&wifi_password=secret&wifi_security=wpa2").unwrap();
+        let link = p.link().unwrap();
+        assert!(!link.contains("wifi"));
+        assert!(!link.contains("secret"));
+        assert_eq!(Pairing::parse(&link).unwrap(), p);
     }
     #[test]
     fn rejects_non_pairing_and_unsafe_addresses() {
@@ -352,4 +272,26 @@ mod tests {
             assert!(Pairing::parse(value).is_err(), "{value}");
         }
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub fn reachable(pairing: &Pairing) -> bool {
+    use std::net::ToSocketAddrs;
+    let Some(address) = pairing
+        .native
+        .as_deref()
+        .and_then(|v| v.strip_prefix("tcp/"))
+    else {
+        return false;
+    };
+    address
+        .to_socket_addrs()
+        .ok()
+        .into_iter()
+        .flatten()
+        .take(4)
+        .any(|address| {
+            std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_secs(2))
+                .is_ok()
+        })
 }

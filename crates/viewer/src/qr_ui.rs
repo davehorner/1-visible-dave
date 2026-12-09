@@ -1,10 +1,9 @@
 //! QR pairing dialog shared by native and WASM viewers.
-use crate::qr_pairing::{Pairing, Wifi};
+use crate::qr_pairing::Pairing;
 use gpui::{prelude::*, *};
 use gpui_kit::component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
-    input::{Input, InputState},
 };
 use std::sync::{
     Arc,
@@ -26,7 +25,6 @@ enum Scan {
     Reachable {
         pairing: Pairing,
         connected: bool,
-        allow_hotspot: bool,
     },
 }
 pub struct QrUi {
@@ -34,13 +32,7 @@ pub struct QrUi {
     code: Option<Arc<RenderImage>>,
     preview: Option<Arc<RenderImage>>,
     link: Option<String>,
-    base_link: Option<String>,
-    include_hotspot: bool,
-    ssid: Option<Entity<InputState>>,
-    password: Option<Entity<InputState>>,
-    security: String,
     joining: bool,
-    manual_network: bool,
     found: Option<Pairing>,
     message: String,
     scanning: bool,
@@ -80,13 +72,7 @@ impl QrUi {
             code: None,
             preview: None,
             link: None,
-            base_link: None,
-            include_hotspot: false,
-            ssid: None,
-            password: None,
-            security: "wpa2".into(),
             joining: false,
-            manual_network: false,
             found: None,
             message: String::new(),
             scanning: false,
@@ -99,16 +85,7 @@ impl QrUi {
             android_result: None,
         }
     }
-    pub fn show(&mut self, link: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ssid.is_none() {
-            self.ssid =
-                Some(cx.new(|cx| InputState::new(window, cx).placeholder("Hotspot network name")));
-            self.password = Some(cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("Hotspot password")
-                    .masked(true)
-            }));
-        }
+    pub fn show(&mut self, link: Option<String>, _window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(all(not(target_family = "wasm"), not(target_os = "android")))]
         {
             let tx = self.tx.clone();
@@ -120,14 +97,15 @@ impl QrUi {
                 }
             });
         }
-        self.include_hotspot = false;
-        self.base_link = link.clone();
         self.joining = false;
-        self.manual_network = false;
         self.stop_scan();
         self.open = true;
         self.found = None;
-        self.link = link;
+        self.link = link.and_then(|text| {
+            Pairing::parse(&text)
+                .and_then(|pairing| pairing.link())
+                .ok()
+        });
         self.code = self
             .link
             .as_ref()
@@ -135,44 +113,6 @@ impl QrUi {
             .map(render_image);
         self.message=if self.code.is_some() {"Scan this code on another device to join this music host. Both devices need a reachable connection."} else {"Start Host LAN to display your pairing code, or scan another host's code."}.into();
         cx.emit(Event::Changed);
-        cx.notify();
-    }
-    fn update_code(&mut self, cx: &mut Context<Self>) {
-        let result = (|| -> anyhow::Result<(String, Arc<RenderImage>)> {
-            let mut pairing = Pairing::parse(
-                self.base_link
-                    .as_deref()
-                    .ok_or_else(|| anyhow::anyhow!("No host connection is available"))?,
-            )?;
-            pairing.wifi = if self.include_hotspot {
-                Some(Wifi {
-                    ssid: self.ssid.as_ref().unwrap().read(cx).value().to_string(),
-                    security: self.security.clone(),
-                    password: if self.security == "open" {
-                        String::new()
-                    } else {
-                        self.password.as_ref().unwrap().read(cx).value().to_string()
-                    },
-                })
-            } else {
-                None
-            };
-            let link = pairing.link()?;
-            let image = render_image(crate::qr_pairing::encode(&link)?);
-            Ok((link, image))
-        })();
-        match result {
-            Ok((link, image)) => {
-                self.link = Some(link);
-                self.code = Some(image);
-                self.message=if self.include_hotspot {"One QR contains music pairing and optional hotspot fallback. Joining tries the existing network first."} else {"Join music uses the existing network. No Wi-Fi changes are requested."}.into();
-            }
-            Err(e) => {
-                self.message = e.to_string();
-                self.code = None;
-                self.link = None;
-            }
-        }
         cx.notify();
     }
     #[cfg(not(target_family = "wasm"))]
@@ -206,9 +146,7 @@ impl QrUi {
                 self.stop_scan();
                 self.code = None;
                 self.link = None;
-                self.base_link = None;
-                self.manual_network = false;
-                self.message=format!("Found music host: {}{}",p.label(),p.wifi.as_ref().map(|w|format!(". Tries your current network first; hotspot {} is available only if needed.",w.ssid)).unwrap_or_default());
+                self.message = format!("Found music host: {}", p.label());
                 self.found = Some(p);
             }
             Ok(_) => {
@@ -229,12 +167,6 @@ impl QrUi {
                 let _ = std::fs::remove_file(&path);
                 let result = match serde_json::from_str::<serde_json::Value>(&text) {
                     Ok(value) => {
-                        if value.get("connected").and_then(|v| v.as_bool()) == Some(true) {
-                            if let Some(p) = self.found.clone() {
-                                self.probe(p, false, true, cx);
-                            }
-                            return;
-                        }
                         if let Some(v) = value.get("value").and_then(|v| v.as_str()) {
                             Ok(v.to_owned())
                         } else if let Some(p) = value.get("image").and_then(|v| v.as_str()) {
@@ -277,11 +209,7 @@ impl QrUi {
                     cx.notify();
                 }
                 Scan::Found(text) => self.accept(text, cx),
-                Scan::Reachable {
-                    pairing,
-                    connected,
-                    allow_hotspot,
-                } => {
+                Scan::Reachable { pairing, connected } => {
                     if self.found.as_ref() != Some(&pairing) {
                         continue;
                     }
@@ -289,8 +217,6 @@ impl QrUi {
                     if connected {
                         cx.emit(Event::Join(pairing));
                         self.close(cx);
-                    } else if allow_hotspot && pairing.wifi.is_some() {
-                        self.join_hotspot(pairing, cx);
                     } else {
                         self.message =
                             "The host is not reachable. Check the network, then retry Join music."
@@ -306,28 +232,22 @@ impl QrUi {
             }
         }
     }
-    fn probe(&mut self, pairing: Pairing, allow_hotspot: bool, wait: bool, cx: &mut Context<Self>) {
+    fn probe(&mut self, pairing: Pairing, cx: &mut Context<Self>) {
         self.stop_scan();
         self.stop = Arc::new(AtomicBool::new(false));
         self.joining = true;
-        self.message = if wait {
-            "Waiting for the hotspot, then joining music..."
-        } else {
-            "Connecting on your current network..."
-        }
-        .into();
+        self.message = "Connecting on your current network...".into();
         #[cfg(not(target_family = "wasm"))]
         {
             let tx = self.tx.clone();
             let stop = self.stop.clone();
             std::thread::spawn(move || {
-                let deadline = std::time::Instant::now()
-                    + std::time::Duration::from_secs(if wait { 30 } else { 3 });
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
                 let connected = loop {
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
-                    if crate::wifi_join::reachable(&pairing) {
+                    if crate::qr_pairing::reachable(&pairing) {
                         break true;
                     }
                     if std::time::Instant::now() >= deadline {
@@ -336,70 +256,14 @@ impl QrUi {
                     std::thread::sleep(std::time::Duration::from_millis(500));
                 };
                 if !stop.load(Ordering::Relaxed) {
-                    let _ = tx.send(Scan::Reachable {
-                        pairing,
-                        connected,
-                        allow_hotspot,
-                    });
+                    let _ = tx.send(Scan::Reachable { pairing, connected });
                 }
             });
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = wait;
-            web::probe(self.tx.clone(), pairing, allow_hotspot);
+            web::probe(self.tx.clone(), pairing);
         }
-        cx.notify();
-    }
-    fn join_hotspot(&mut self, pairing: Pairing, cx: &mut Context<Self>) {
-        let Some(wifi) = pairing.wifi.clone() else {
-            return;
-        };
-        self.manual_network = true;
-        #[cfg(target_family = "wasm")]
-        {
-            self.message = format!(
-                "Connect to {} in your device’s Wi-Fi settings, then retry Join music. Browsers cannot switch Wi-Fi automatically.",
-                wifi.ssid
-            );
-            self.joining = false;
-        }
-        #[cfg(all(not(target_family = "wasm"), not(target_os = "android")))]
-        {
-            self.stop = Arc::new(AtomicBool::new(false));
-            self.joining = true;
-            self.message = format!("Joining hotspot {}...", wifi.ssid);
-            let tx = self.tx.clone();
-            let stop = self.stop.clone();
-            std::thread::spawn(move || {
-                if let Err(error) = crate::wifi_join::connect(&wifi) {
-                    let _ = tx.send(Scan::Error(error.to_string()));
-                    return;
-                }
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-                let connected = loop {
-                    if stop.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    if crate::wifi_join::reachable(&pairing) {
-                        break true;
-                    }
-                    if std::time::Instant::now() >= deadline {
-                        break false;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(500));
-                };
-                if !stop.load(Ordering::Relaxed) {
-                    let _ = tx.send(Scan::Reachable {
-                        pairing,
-                        connected,
-                        allow_hotspot: false,
-                    });
-                }
-            });
-        }
-        #[cfg(target_os = "android")]
-        self.android_wifi(&wifi);
         cx.notify();
     }
     fn scan(&mut self, cx: &mut Context<Self>) {
@@ -453,50 +317,6 @@ impl QrUi {
         web::import(self.tx.clone());
         #[cfg(target_os = "android")]
         self.android_scan(true);
-    }
-    #[cfg(target_os = "android")]
-    fn android_wifi(&mut self, wifi: &Wifi) {
-        self.joining = true;
-        self.message = format!(
-            "Joining {}. Approve the Android Wi-Fi request to continue.",
-            wifi.ssid
-        );
-        let result = (|| -> Result<std::path::PathBuf, String> {
-            use jni::objects::JValue;
-            let root = crate::EXPORT_DIR
-                .get()
-                .ok_or("App storage is unavailable")?;
-            let path = root.join(format!(
-                "qr-wifi-{}.json",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis()
-            ));
-            gpui_mobile::android::jni::with_env(|env| {
-                let class = gpui_mobile::android::jni::find_app_class(
-                    env,
-                    "org.visibledave.brain.MainActivity",
-                )?;
-                let activity = gpui_mobile::android::jni::activity(env)?;
-                let ssid = env.new_string(&wifi.ssid).map_err(|e| e.to_string())?;
-                let password = env.new_string(&wifi.password).map_err(|e| e.to_string())?;
-                let security = env.new_string(&wifi.security).map_err(|e| e.to_string())?;
-                let value = env
-                    .new_string(path.to_string_lossy())
-                    .map_err(|e| e.to_string())?;
-                env.call_static_method(&class,jni::jni_str!("joinMusicWifi"),jni::jni_sig!("(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),&[JValue::Object(&activity),JValue::Object(&ssid),JValue::Object(&password),JValue::Object(&security),JValue::Object(&value)]).map_err(|e|{env.exception_clear();e.to_string()})?;
-                Ok(())
-            })?;
-            Ok(path)
-        })();
-        match result {
-            Ok(path) => self.android_result = Some(path),
-            Err(error) => {
-                self.joining = false;
-                self.message = error;
-            }
-        }
     }
     #[cfg(target_os = "android")]
     fn android_scan(&mut self, import: bool) {
@@ -588,37 +408,6 @@ impl Render for QrUi {
                         )),
                 )
                 .child(div().text_sm().child(self.message.clone()));
-        if self.base_link.is_some() {
-            body=body.child(Button::new("qr-hotspot-option").label(if self.include_hotspot {"Hotspot fallback: included"} else {"Include hotspot fallback (optional)"}).small()
-                .on_click(cx.listener(|this,_,_,cx|{this.include_hotspot=!this.include_hotspot;this.update_code(cx);})))
-                .when(self.include_hotspot,|v|v.child(div().flex().flex_col().gap_2()
-                    .child(Input::new(self.ssid.as_ref().unwrap()))
-                    .child(Button::new("qr-hotspot-security").label(format!("Security: {}",self.security)).small().on_click(cx.listener(|this,_,_,cx|{this.security=match this.security.as_str(){"wpa2"=>"wpa3","wpa3"=>"open",_=>"wpa2"}.into();cx.notify();})))
-                    .when(self.security!="open",|v|v.child(Input::new(self.password.as_ref().unwrap())))
-                    .child(Button::new("qr-update-code").label("Update QR code").small().on_click(cx.listener(|this,_,window,cx|{window.blur(cx);this.update_code(cx);})))))
-                .child(div().text_xs().child("Use your current Wi-Fi by default. Optional hotspot credentials are shared only inside this QR/link."));
-        }
-        if self.manual_network {
-            if let Some(wifi) = self.found.as_ref().and_then(|p| p.wifi.clone()) {
-                body = body.child(
-                    div()
-                        .text_sm()
-                        .child(format!("Network: {} · {}", wifi.ssid, wifi.security)),
-                );
-                if !wifi.password.is_empty() {
-                    body = body.child(
-                        Button::new("qr-copy-hotspot-password")
-                            .label("Copy hotspot password")
-                            .small()
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    wifi.password.clone(),
-                                ))
-                            })),
-                    );
-                }
-            }
-        }
         if let Some(image) = self.preview.as_ref().or(self.code.as_ref()).cloned() {
             body = body.child(
                 div().flex().justify_center().min_h_0().child(
@@ -716,8 +505,6 @@ impl Render for QrUi {
                 Button::new("qr-join")
                     .label(if self.joining {
                         "Connecting..."
-                    } else if self.manual_network {
-                        "Retry Join music"
                     } else {
                         "Join music"
                     })
@@ -725,7 +512,7 @@ impl Render for QrUi {
                     .disabled(self.joining)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         window.blur(cx);
-                        this.probe(pairing.clone(), !this.manual_network, false, cx);
+                        this.probe(pairing.clone(), cx);
                     })),
             );
         }

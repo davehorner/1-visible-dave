@@ -88,7 +88,6 @@ impl Player {
         self.sync();
     }
     pub fn leave_network(&mut self) {
-        crate::wifi_join::release_android();
         android_player().lock().unwrap().leave_network();
         self.sync();
     }
