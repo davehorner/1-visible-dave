@@ -19,6 +19,8 @@ pub enum Event {
 enum Scan {
     #[cfg(all(not(target_family = "wasm"), not(target_os = "android")))]
     Frame(image::RgbaImage),
+    #[cfg(all(not(target_family = "wasm"), not(target_os = "android")))]
+    Devices(Vec<String>),
     Found(String),
     Error(String),
     Reachable {
@@ -46,6 +48,7 @@ pub struct QrUi {
     tx: mpsc::SyncSender<Scan>,
     rx: mpsc::Receiver<Scan>,
     camera_index: usize,
+    camera_names: Vec<String>,
     #[cfg(target_os = "android")]
     android_result: Option<std::path::PathBuf>,
 }
@@ -91,6 +94,7 @@ impl QrUi {
             tx,
             rx,
             camera_index: 0,
+            camera_names: Vec::new(),
             #[cfg(target_os = "android")]
             android_result: None,
         }
@@ -104,6 +108,17 @@ impl QrUi {
                     .placeholder("Hotspot password")
                     .masked(true)
             }));
+        }
+        #[cfg(all(not(target_family = "wasm"), not(target_os = "android")))]
+        {
+            let tx = self.tx.clone();
+            std::thread::spawn(move || {
+                if let Ok(devices) = nokhwa::query(nokhwa::utils::ApiBackend::Auto) {
+                    let _ = tx.send(Scan::Devices(
+                        devices.iter().map(|d| d.human_name()).collect(),
+                    ));
+                }
+            });
         }
         self.include_hotspot = false;
         self.base_link = link.clone();
@@ -255,6 +270,11 @@ impl QrUi {
                         self.preview = Some(render_image(frame));
                         cx.notify();
                     }
+                }
+                #[cfg(all(not(target_family = "wasm"), not(target_os = "android")))]
+                Scan::Devices(names) => {
+                    self.camera_names = names;
+                    cx.notify();
                 }
                 Scan::Found(text) => self.accept(text, cx),
                 Scan::Reachable {
@@ -610,6 +630,38 @@ impl Render for QrUi {
                 ),
             );
         }
+        #[cfg(all(not(target_family = "wasm"), not(target_os = "android")))]
+        if !self.camera_names.is_empty() {
+            use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+            let names = self.camera_names.clone();
+            let selected = self.camera_index % names.len();
+            let label = format!("Camera: {}", names[selected]);
+            let weak = cx.entity().downgrade();
+            body = body.child(
+                Button::new("qr-camera-device")
+                    .label(label)
+                    .small()
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for (index, name) in names.iter().enumerate() {
+                            let weak = weak.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(name.clone())
+                                    .checked(index == selected)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = weak.update(cx, |this, cx| {
+                                            this.camera_index = index;
+                                            if this.scanning {
+                                                this.scan(cx);
+                                            }
+                                            cx.notify();
+                                        });
+                                    }),
+                            );
+                        }
+                        menu
+                    }),
+            );
+        }
         body = body.child(
             div()
                 .flex()
@@ -648,21 +700,6 @@ impl Render for QrUi {
                             })),
                     )
                 })
-                .when(
-                    self.scanning
-                        && cfg!(all(not(target_family = "wasm"), not(target_os = "android"))),
-                    |v| {
-                        v.child(
-                            Button::new("qr-next-camera")
-                                .label("Next camera")
-                                .small()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.camera_index += 1;
-                                    this.scan(cx);
-                                })),
-                        )
-                    },
-                )
                 .when_some(self.link.clone(), |v, link| {
                     v.child(
                         Button::new("qr-copy")
