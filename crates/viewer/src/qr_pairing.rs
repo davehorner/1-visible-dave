@@ -175,6 +175,22 @@ pub fn decode(image: image::GrayImage) -> Result<Option<String>> {
         image.width() <= 4096 && image.height() <= 4096,
         "QR image is too large"
     );
+    if let Some(text) = decode_at_size(image.clone())? {
+        return Ok(Some(text));
+    }
+    // Resampling can restore finder detection on small QR screenshots without
+    // increasing memory use for large photos or normal camera frames.
+    if image.width() <= 800 && image.height() <= 800 {
+        return decode_at_size(image::imageops::resize(
+            &image,
+            image.width() * 2,
+            image.height() * 2,
+            image::imageops::FilterType::Triangle,
+        ));
+    }
+    Ok(None)
+}
+fn decode_at_size(image: image::GrayImage) -> Result<Option<String>> {
     // Keep adaptive thresholding for camera frames, then retry a fixed threshold
     // for small, resampled QR screenshots surrounded by a dark application UI.
     for threshold in [None, Some(140u8), Some(180u8)] {
@@ -228,6 +244,33 @@ mod tests {
         );
         let mut screen = image::RgbaImage::from_pixel(1200, 800, image::Rgba([18, 28, 42, 255]));
         image::imageops::replace(&mut screen, &qr, 480, 300);
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 70)
+            .encode_image(&image::DynamicImage::ImageRgba8(screen).to_rgb8())
+            .unwrap();
+        assert_eq!(
+            decode(image::load_from_memory(&jpeg).unwrap().to_luma8()).unwrap(),
+            Some(link)
+        );
+    }
+    #[test]
+    fn small_compressed_phone_screenshot() {
+        let link = Pairing {
+            native: Some("tcp/192.168.254.136:7447".into()),
+            browser: Some(
+                "ws://192.168.254.136:7448/?token=0123456789abcdef0123456789abcdef".into(),
+            ),
+        }
+        .link()
+        .unwrap();
+        let qr = image::imageops::resize(
+            &encode(&link).unwrap(),
+            175,
+            175,
+            image::imageops::FilterType::Triangle,
+        );
+        let mut screen = image::RgbaImage::from_pixel(271, 649, image::Rgba([18, 28, 42, 255]));
+        image::imageops::replace(&mut screen, &qr, 50, 268);
         let mut jpeg = Vec::new();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 70)
             .encode_image(&image::DynamicImage::ImageRgba8(screen).to_rgb8())
