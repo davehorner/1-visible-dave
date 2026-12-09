@@ -175,6 +175,24 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: cargo build --locked --release --target "$TARGET" -p brain-viewer --bin visible-dave --features scripting
+      - name: Free macOS packaging space
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          python3 - <<'PY'
+          import os, shutil
+          from pathlib import Path
+          root = Path.cwd().resolve()
+          release = (root / "target" / os.environ["TARGET"] / "release").resolve()
+          release.relative_to(root / "target")
+          assert (release / "visible-dave").is_file(), "Missing release binary"
+          # Linking has finished; these intermediates are not needed to package the app.
+          for name in ("deps", "build", "incremental"):
+              path = release / name
+              if path.is_dir():
+                  shutil.rmtree(path)
+          print(f"Free packaging space: {shutil.disk_usage(root).free // (1024**3)} GiB")
+          PY
       - name: Package and smoke test DMG
         env:
           TARGET: ${{ matrix.target }}
