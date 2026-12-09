@@ -111,7 +111,13 @@ impl QrUi {
             .as_ref()
             .and_then(|v| crate::qr_pairing::encode(v).ok())
             .map(render_image);
-        self.message=if self.code.is_some() {"Scan this code on another device to join this music host. Both devices need a reachable connection."} else {"Start Host LAN to display your pairing code, or scan another host's code."}.into();
+        self.message = if self.code.is_some() {
+            "Scan this code on another device to join this music host. Both devices need a reachable connection."
+        } else if cfg!(target_family = "wasm") {
+            "Scan a music host's QR code to join. Start hosting in the desktop or Android app."
+        } else {
+            "Start Host LAN to display your pairing code, or scan another host's code."
+        }.into();
         cx.emit(Event::Changed);
         cx.notify();
     }
