@@ -193,6 +193,13 @@ jobs:
                   shutil.rmtree(path)
           print(f"Free packaging space: {shutil.disk_usage(root).free // (1024**3)} GiB")
           PY
+      - name: Use this workflow's packaging recipe
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          WORKFLOW_COMMIT: ${{ github.workflow_sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$WORKFLOW_COMMIT"
+          git show "$WORKFLOW_COMMIT:scripts/package-macos.py" > scripts/package-macos.py
       - name: Package and smoke test DMG
         env:
           TARGET: ${{ matrix.target }}
@@ -306,6 +313,7 @@ jobs:
           set -euo pipefail
           cd release
           printf 'Version label: %s\nCommit: %s\nWorkflow: https://github.com/%s\nRun: https://github.com/%s/actions/runs/%s\n' "$TAG" "$COMMIT" "$GITHUB_WORKFLOW_REF" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > BUILD-INFO.txt
+          printf 'Workflow commit: %s\n' "$GITHUB_WORKFLOW_SHA" >> BUILD-INFO.txt
           sha256sum -- *.apk *.exe *.dmg *.txt > SHA256SUMS
           for file in *.apk *.exe *.dmg *.txt SHA256SUMS; do
             cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
