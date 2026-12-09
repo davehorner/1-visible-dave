@@ -49,5 +49,8 @@ try {
         $gradleTask = if ($ReleaseApk) { 'assembleRelease' } else { 'assembleDebug' }
         & .\gradlew.bat --no-daemon $gradleTask
         if ($LASTEXITCODE) { throw 'APK packaging failed' }
+        $apkKind = if ($ReleaseApk) { 'release' } else { 'debug' }
+        python ../scripts/test-android-apk.py "app/build/outputs/apk/$apkKind/app-$apkKind.apk"
+        if ($LASTEXITCODE) { throw 'APK scanner runtime verification failed' }
     } finally { Pop-Location }
 } finally { Pop-Location }

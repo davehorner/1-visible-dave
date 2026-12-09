@@ -28,6 +28,7 @@ impl RequestedView {
 
 pub struct Viewer {
     model: Model,
+    qr: Entity<crate::qr_ui::QrUi>,
     requested_view: Option<RequestedView>,
     loading: bool,
     load_task: Option<Task<()>>,
@@ -163,8 +164,19 @@ impl Viewer {
                 ..base
             },
         ];
+        let qr=cx.new(crate::qr_ui::QrUi::new);
+        cx.subscribe(&qr,|this,_,event,cx| {
+            if let crate::qr_ui::Event::Join(pairing)=event {
+                #[cfg(not(target_family="wasm"))]
+                if let Some(endpoint)=&pairing.native {this.music.start_network(e_midi::network::Options::join(Some(endpoint.clone())));}
+                #[cfg(target_family="wasm")]
+                if pairing.browser.is_some() {if let Ok(link)=pairing.link() {this.music.leave_network();crate::qr_ui::web::join_link(&link);this.music.join_groups();}}
+            }
+            cx.notify();
+        }).detach();
         let mut viewer = Self {
             model: initial_model,
+            qr,
             requested_view: None,
             loading: false,
             load_task: None,
@@ -1667,6 +1679,7 @@ impl Viewer {
         let s=self.music.network_status();
         let (bars,parts)=self.music.group_settings();
         div().flex().flex_wrap().gap_1().items_center()
+            .child(self.qr_button(cx))
             .child(self.button("music-browser-join","Join groups",s.ready).on_click(cx.listener(|this,_,_,cx|{this.music.join_groups();cx.notify();})))
             .child(self.button("music-browser-connection","Connection…",false).on_click(cx.listener(|this,_,_,cx|{this.music.change_connection();cx.notify();})))
             .child(self.button("music-browser-group",format!("Next group: {}",(b'A'+s.my_group) as char),false).on_click(cx.listener(|this,_,_,cx|{let g=this.music.network_status().my_group;this.music.set_group((g+1)%2);cx.notify();})))
@@ -1689,6 +1702,7 @@ impl Viewer {
         let (bars, parts) = self.music.group_settings();
         let discovery = !cfg!(target_os = "windows") || cfg!(feature = "bonjour");
         div().flex().flex_wrap().items_center().gap_1()
+            .child(self.qr_button(cx))
             .child(self.button("music-host", "Host LAN", s.active && s.host).on_click(cx.listener(|this, _, _, cx| {this.music.start_network(e_midi::network::Options::host());cx.notify();})))
             .child(self.button("music-join", if discovery { "Join LAN" } else { "Join copied address" }, s.active && !s.host).on_click(cx.listener(move |this, _, _, cx| {
                 let endpoint = if discovery { None } else {
@@ -1706,7 +1720,13 @@ impl Viewer {
             })))
             .when(!discovery, |v| v.child("No Bonjour needed · Copy tcp/HOST:7447 to join"))
             .when(s.active, |v| v.child(self.button("music-leave", "Leave LAN", false).on_click(cx.listener(|this, _, _, cx| {this.music.leave_network();cx.notify();}))))
-            .when(!s.browser_endpoint.is_empty(), |v| v.child(self.button("music-browser-link","Copy browser join link",false).on_click(cx.listener(|this,_,_,cx|{let endpoint=this.music.network_status().browser_endpoint;let base=std::env::var("VISIBLE_DAVE_WEB_URL").unwrap_or_else(|_|"https://dave.thehorners.com/1-visible-dave/".into());let url=format!("{}#music={}",base,endpoint.replace(":","%3A").replace("/","%2F").replace("?","%3F").replace("=","%3D").replace("&","%26"));cx.write_to_clipboard(ClipboardItem::new_string(url));cx.notify();}))))
+            .when(!s.browser_endpoint.is_empty(), |v| v.child(self.button("music-browser-link","Copy browser join link",false).on_click(cx.listener(|this,_,_,cx| {
+                match crate::qr_pairing::host_link(&this.music.network_status().browser_endpoint) {
+                    Ok(link)=>cx.write_to_clipboard(ClipboardItem::new_string(link)),
+                    Err(error)=>this.export_status=Some(error.to_string()),
+                }
+                cx.notify();
+            }))))
             .when(s.active, |v| v.child(self.button("music-my-group", format!("Next group: {}", (b'A'+s.my_group) as char),false).on_click(cx.listener(|this, _, _, cx| {let group=this.music.network_status().my_group;this.music.set_group((group+1)%2);cx.notify();}))))
             .when(s.active && s.host, |v| v
                 .child(self.button("music-together", "Play together", false).on_click(cx.listener(|this, _, _, cx| {this.music.play_together();cx.notify();})))
@@ -1721,6 +1741,21 @@ impl Viewer {
             .child(s.discovery)
             .when(s.active && (s.alternating || s.group_performance), |v| v.child(format!("Bar {} · {}", s.bar + 1, s.turn)))
             .when_some(s.drift_ms, |v, drift| v.child(format!("Estimated drift {drift:+.1} ms")))
+    }
+    fn qr_button(&self,cx:&mut Context<Self>)->Button {
+        self.button("music-qr-pairing","QR pairing",false).on_click(cx.listener(|this,_,window,cx| {
+            #[cfg(not(target_family="wasm"))]
+            let result={let status=this.music.network_status();if status.host {Some(crate::qr_pairing::host_link(&status.browser_endpoint))} else {None}};
+            #[cfg(not(target_family="wasm"))]
+            let link=result.as_ref().and_then(|v|v.as_ref().ok()).cloned();
+            #[cfg(target_family="wasm")]
+            let link={let text=crate::qr_ui::web::current_link();if text.is_empty(){None}else{Some(text)}};
+            this.qr.update(cx,|qr,cx| {
+                qr.show(link,window,cx);
+                #[cfg(not(target_family="wasm"))]
+                if let Some(Err(error))=result {qr.report(error.to_string(),cx);}
+            });cx.notify();
+        }))
     }
     fn compact_view_controls(&self, cx: &mut Context<Self>) -> Div {
         let details = self
@@ -1976,7 +2011,7 @@ impl Render for Viewer {
                 }
             });
         }
-        crate::touch::set_scene_input_enabled(!self.script_editor_open && !self.controls_visible);
+        crate::touch::set_scene_input_enabled(!self.script_editor_open && !self.controls_visible && !self.qr.read(cx).open);
         let width = f32::from(window.viewport_size().width) - safe.1 - safe.3;
         let height = f32::from(window.viewport_size().height) - safe.0 - safe.2;
         let portrait=height>width;
@@ -2422,7 +2457,7 @@ impl Render for Viewer {
             ).child(gpui_kit::component::scroll::Scrollbar::vertical(&self.page_scroll)
                 .mode(gpui_kit::component::scroll::ScrollbarMode::Always)))
             .child(self.status_bar(compact))
-            .child(self.script_editor_overlay(cx))
+            .child(self.script_editor_overlay(cx)).child(self.qr.clone())
     }
 }
 

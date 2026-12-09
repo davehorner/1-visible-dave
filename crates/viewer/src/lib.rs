@@ -8,6 +8,10 @@ mod export;
 mod touch;
 mod drag;
 mod ui;
+mod qr_pairing;
+#[cfg(not(target_family="wasm"))]
+mod wifi_join;
+mod qr_ui;
 mod render_mode;
 #[cfg(target_family = "wasm")]
 mod web_recovery;

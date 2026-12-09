@@ -11,6 +11,8 @@ const compile=new Function('sequence','window',prefix+'sequence(api);return cues
 await mkdir(new URL('scripts/cinema-demo/android/',root),{recursive:true});
 for(const [name,width,height] of [['portrait',720,1600],['wide',1600,900]]) {
  const cues=compile(sequence,{innerWidth:width,innerHeight:height});
- await writeFile(new URL(`scripts/cinema-demo/android/${name}.json`,root),JSON.stringify(cues));
+ const output=new URL(`scripts/cinema-demo/android/${name}.json`,root),json=JSON.stringify(cues);
+ let previous;try{previous=await readFile(output,'utf8');}catch{}
+ if(previous!==json)await writeFile(output,json);
  console.log(`Android ${name}: ${cues.length} cues`);
 }

@@ -34,3 +34,12 @@ gradle.taskGraph.whenReady {
         check(releaseSigningReady) { "Release signing is missing. See docs/releases.md." }
     }
 }
+
+dependencies {
+    implementation(platform("org.jetbrains.kotlin:kotlin-bom:2.0.21"))
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    // ZXing 4.3's published POM omits these runtime dependencies.
+    // These AndroidX releases support our compileSdk 35.
+    implementation("androidx.core:core:1.16.0")
+    implementation("androidx.fragment:fragment:1.8.9")
+}

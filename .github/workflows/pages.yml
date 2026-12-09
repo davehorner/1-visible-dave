@@ -51,7 +51,7 @@ jobs:
       - name: Test music scheduling and late-join playback
         run: node --test vendor/e-midi/e_midi/tests/browser-audio.test.mjs
       - name: Test cinema layout and reconstruction cancellation
-        run: node --test scripts/test-cinema-layout.mjs scripts/test-worker-cancellation.mjs
+        run: node --test scripts/test-cinema-layout.mjs scripts/test-worker-cancellation.mjs scripts/test-qr-camera.mjs
       - name: Disable Jekyll processing
         run: touch dist/web/.nojekyll
       - uses: actions/upload-pages-artifact@v3
