@@ -186,12 +186,14 @@ pub fn host_link(endpoint: &str) -> Result<String> {
             v.name.starts_with("ap") || v.name.contains("softap") || v.name.contains("swlan")
         });
         let address = match route {
-                std::net::IpAddr::V4(ip) if ip.is_private() => Some(route),
-                _ => None,
-            }
-            .or_else(|| hotspot.map(|v|v.ip()))
-            .or_else(|| candidates.first().map(|v| v.ip()))
-            .ok_or_else(||anyhow::anyhow!("Connect to Wi-Fi or enable a hotspot before sharing this music host"))?;
+            std::net::IpAddr::V4(ip) if ip.is_private() => Some(route),
+            _ => None,
+        }
+        .or_else(|| hotspot.map(|v| v.ip()))
+        .or_else(|| candidates.first().map(|v| v.ip()))
+        .ok_or_else(|| {
+            anyhow::anyhow!("Connect to Wi-Fi or enable a hotspot before sharing this music host")
+        })?;
         ensure!(
             !address.is_loopback() && !address.is_unspecified(),
             "No LAN interface is available"
@@ -242,11 +244,21 @@ pub fn decode(image: image::GrayImage) -> Result<Option<String>> {
         image.width() <= 4096 && image.height() <= 4096,
         "QR image is too large"
     );
-    let mut prepared = rqrr::PreparedImage::prepare(image);
-    for grid in prepared.detect_grids() {
-        if let Ok((_, text)) = grid.decode() {
-            if Pairing::parse(&text).is_ok() {
-                return Ok(Some(text));
+    // Keep adaptive thresholding for camera frames, then retry a fixed threshold
+    // for small, resampled QR screenshots surrounded by a dark application UI.
+    for threshold in [None, Some(140u8), Some(180u8)] {
+        let mut candidate = image.clone();
+        if let Some(threshold) = threshold {
+            for pixel in candidate.pixels_mut() {
+                pixel[0] = if pixel[0] > threshold { 255 } else { 0 };
+            }
+        }
+        let mut prepared = rqrr::PreparedImage::prepare(candidate);
+        for grid in prepared.detect_grids() {
+            if let Ok((_, text)) = grid.decode() {
+                if Pairing::parse(&text).is_ok() {
+                    return Ok(Some(text));
+                }
             }
         }
     }
@@ -269,6 +281,32 @@ pub fn decode_file(path: &std::path::Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compressed_qr_in_dark_application_screenshot() {
+        let link = Pairing {
+            native: Some("tcp/192.168.1.10:7447".into()),
+            browser: Some("ws://192.168.1.10:7448/?token=0123456789abcdef0123456789abcdef".into()),
+            wifi: None,
+        }
+        .link()
+        .unwrap();
+        let qr = image::imageops::resize(
+            &encode(&link).unwrap(),
+            225,
+            225,
+            image::imageops::FilterType::Triangle,
+        );
+        let mut screen = image::RgbaImage::from_pixel(1200, 800, image::Rgba([18, 28, 42, 255]));
+        image::imageops::replace(&mut screen, &qr, 480, 300);
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 70)
+            .encode_image(&image::DynamicImage::ImageRgba8(screen).to_rgb8())
+            .unwrap();
+        assert_eq!(
+            decode(image::load_from_memory(&jpeg).unwrap().to_luma8()).unwrap(),
+            Some(link)
+        );
+    }
     #[test]
     fn transport_links_and_images_round_trip() {
         let p = Pairing {

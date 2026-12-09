@@ -739,7 +739,14 @@ fn desktop_scan(tx: mpsc::SyncSender<Scan>, stop: Arc<AtomicBool>, index: usize)
                             15,
                         ),
                     )),
-                )?;
+                )
+                .or_else(|_| {
+                    Camera::new(
+                        devices[index % devices.len()].index().clone(),
+                        // Some webcams expose only YUYV/NV12 rather than MJPEG.
+                        RequestedFormat::new::<RgbFormat>(RequestedFormatType::None),
+                    )
+                })?;
                 camera.open_stream()?;
                 while !stop.load(Ordering::Relaxed) {
                     let frame = camera.frame()?.decode_image::<RgbFormat>()?;
