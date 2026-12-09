@@ -207,3 +207,41 @@ pub extern "system" fn Java_org_visibledave_brain_MainActivity_isMusicPlaying(
             p.playing
         }) as u8
 }
+
+// Browser audio must start within the click that grants user activation.
+#[cfg(target_family="wasm")]
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export function audioGestureActive() { return !!navigator.userActivation?.isActive; }")]
+extern "C" {
+    #[wasm_bindgen::prelude::wasm_bindgen(js_name=audioGestureActive)]
+    pub fn gesture_active() -> bool;
+}
+
+/// Advance only naturally completed local ragtime tracks. Pause and mute retain
+/// their transport state; joined sessions continue to follow their host.
+pub fn poll_playlist(player: &mut Player) -> bool {
+    let changed=player.poll();
+    if let Some(next)=next_track(player.selected,player.playing,&player.status,player.network_status().active) {
+        player.select(next);
+        player.toggle();
+        return true;
+    }
+    changed
+}
+fn next_track(selected: usize, playing: bool, status: &str, joined: bool) -> Option<usize> {
+    if !joined && !playing && selected<3 && status.starts_with("Finished") {
+        Some((selected+1)%3)
+    } else {None}
+}
+#[cfg(test)]
+mod playlist_tests {
+    use super::*;
+    #[test]
+    fn ragtime_playlist_wraps_without_restarting_paused_or_network_music() {
+        for (current,next) in [(0,1),(1,2),(2,0)] {
+            assert_eq!(next_track(current,false,"Finished 3:00 / 3:00",false),Some(next));
+        }
+        for (selected,playing,status,joined) in [(0,false,"Paused",false),(1,true,"Playing",false),(2,false,"Finished",true),(3,false,"Finished",false),(0,false,"Audio: failed",false)] {
+            assert_eq!(next_track(selected,playing,status,joined),None);
+        }
+    }
+}

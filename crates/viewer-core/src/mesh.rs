@@ -28,6 +28,7 @@ impl Model {
             .split('&')
             .map(|part| part.split('=').next().unwrap_or(""))
             .collect();
+        if flags.contains(&"mask") && !flags.iter().any(|f| matches!(*f,"skin" | "skull" | "brain")) { return Self::BrainMask; }
         match (
             flags.contains(&"skin"),
             flags.contains(&"skull"),
@@ -255,6 +256,31 @@ impl Mesh {
             dimensions_mm: (high - low).to_array(),
             center_mm: center.to_array(),
         }
+    }
+
+    /// Reuse one registered scene layer as a centered standalone model.
+    pub fn extract_model(&self, model: Model) -> Option<Self> {
+        let layer=match model {Model::Tissue=>0.,Model::Skin=>1.,Model::Skull=>2.,_=>return None};
+        let mut remap=vec![u32::MAX;self.vertices.len()];
+        let mut vertices=Vec::new();let mut indices=Vec::new();
+        let mut low=Vec3::splat(f32::INFINITY);let mut high=Vec3::splat(f32::NEG_INFINITY);
+        for face in self.indices.chunks_exact(3).filter(|face|self.vertices[face[0] as usize].layer==layer) {
+            for &index in face {
+                let mapped=&mut remap[index as usize];
+                if *mapped==u32::MAX {
+                    *mapped=vertices.len() as u32;
+                    let mut vertex=self.vertices[index as usize];
+                    let p=Vec3::from_array(vertex.position);low=low.min(p);high=high.max(p);
+                    vertex.layer=0.;vertices.push(vertex);
+                }
+                indices.push(*mapped);
+            }
+        }
+        if vertices.is_empty() {return None;}
+        let center=(low+high)*0.5;let extent=(high-low)*100.;
+        for vertex in &mut vertices {vertex.position=(Vec3::from_array(vertex.position)-center).to_array();}
+        vertices.shrink_to_fit();indices.shrink_to_fit();
+        Some(Self {vertices,indices,dimensions_mm:[extent.x,extent.z,extent.y],center_mm:[self.center_mm[0]+center.x*100.,self.center_mm[1]-center.z*100.,self.center_mm[2]+center.y*100.]})
     }
 
     /// Serialize the currently calculated mesh as life-size binary STL in mm.

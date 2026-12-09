@@ -61,10 +61,10 @@ jobs:
       matrix:
         include:
           - variant: bonjour
-            features: bonjour
+            features: bonjour,scripting
             suffix: ''
           - variant: portable
-            features: ''
+            features: scripting
             suffix: -portable
     runs-on: windows-latest
     timeout-minutes: 90
@@ -174,7 +174,7 @@ jobs:
       - name: Build macOS GUI
         env:
           TARGET: ${{ matrix.target }}
-        run: cargo build --locked --release --target "$TARGET" -p brain-viewer --bin visible-dave
+        run: cargo build --locked --release --target "$TARGET" -p brain-viewer --bin visible-dave --features scripting
       - name: Package and smoke test DMG
         env:
           TARGET: ${{ matrix.target }}
@@ -236,6 +236,9 @@ jobs:
         with:
           key: signed-release-android
       - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Build signed release APK
         shell: pwsh
         env:

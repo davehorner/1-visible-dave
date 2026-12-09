@@ -1,23 +1,55 @@
+#[cfg(all(feature = "scripting", not(any(target_family = "wasm", target_os = "android"))))]
+mod scripting;
 pub mod animation;
 mod music;
 #[cfg(not(target_family = "wasm"))]
 mod native_mesh;
 mod export;
 mod touch;
+mod drag;
 mod ui;
 mod render_mode;
 #[cfg(target_family = "wasm")]
 mod web_recovery;
 #[cfg(target_family = "wasm")]
 mod web_worker;
+#[cfg(target_family = "wasm")]
+mod web_cinema;
 use gpui::{App, AppContext, TaskExt, WindowOptions};
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 use gpui::{Bounds, WindowBounds, px, size};
 
 pub fn open_window(cx: &mut App) {
-    let _ = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(
-        include_bytes!("../../../assets/Inter-Regular.ttf").as_slice(),
-    )]);
+    // Inputs are also constructed outside paint, where GPUI uses its default
+    // system-font stack. Bundle a matching fallback for the web backend.
+    let _ = cx.text_system().add_fonts(vec![
+        std::borrow::Cow::Borrowed(include_bytes!("../../../assets/Inter-Regular.ttf").as_slice()),
+        std::borrow::Cow::Borrowed(include_bytes!("../../../assets/NotoSans-Regular.ttf").as_slice()),
+        std::borrow::Cow::Borrowed(include_bytes!("../../../assets/FiraMono-Medium.ttf").as_slice()),
+    ]);
+    #[cfg(all(feature = "scripting", not(any(target_family = "wasm", target_os = "android"))))]
+    gpui_shell::init(cx);
+    gpui_kit::init(cx);
+    use gpui_kit::component::{Theme, ThemeMode};
+    Theme::change(ThemeMode::Dark, None, cx);
+    Theme::update(cx, |theme| {
+        theme.font_family = "Inter".into();
+        theme.mono_font_family = "Fira Mono".into();
+        theme.font_size = gpui::px(14.);
+        theme.radius = gpui::px(8.);
+        theme.colors.background = gpui::rgb(0x0c1422).into();
+        theme.colors.foreground = gpui::rgb(0xe5edf7).into();
+        theme.colors.primary = gpui::rgb(0x66dbc4).into();
+        theme.colors.primary_hover = gpui::rgb(0x85e6d3).into();
+        theme.colors.primary_active = gpui::rgb(0x3ac3ab).into();
+        theme.colors.primary_foreground = gpui::rgb(0x092d28).into();
+        theme.colors.button_primary = gpui::rgb(0x19483f).into();
+        theme.colors.button_primary_hover = gpui::rgb(0x1e594d).into();
+        theme.colors.button_primary_active = gpui::rgb(0x246b5c).into();
+        theme.colors.button_primary_foreground = gpui::rgb(0xb6f6e5).into();
+        theme.colors.input = gpui::rgb(0x26364c).into();
+        theme.colors.border = gpui::rgb(0x26364c).into();
+    });
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     let bounds = cx.primary_display().map(|display| {
         let work = display.visible_bounds();
@@ -27,8 +59,7 @@ pub fn open_window(cx: &mut App) {
         let extent = size(px(width.max(1.)), px(height.max(1.)));
         Bounds::new(gpui::point(work.origin.x + (work.size.width-extent.width)/2., work.origin.y + (work.size.height-extent.height)/2.), extent)
     }).unwrap_or_else(|| Bounds::centered(None, size(px(960.), px(640.)), cx));
-    let opening = cx
-        .open_window(
+    let opening = gpui_kit::open_window(
             WindowOptions {
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -36,15 +67,34 @@ pub fn open_window(cx: &mut App) {
                 window_bounds: None,
                 ..Default::default()
             },
+            cx,
             |window, cx| {
                 window.set_window_title("Visible Dave - DICOM brain viewer");
-                cx.new(ui::Viewer::new)
+                // Capture the entry URL before Viewer::new normalizes view flags.
+                #[cfg(target_family = "wasm")]
+                let auto_demo = web_sys::window()
+                    .and_then(|w| w.location().search().ok())
+                    .is_some_and(|query| query.is_empty() || query.trim_start_matches('?')
+                        .split('&').any(|flag| flag.split('=').next() == Some("demo")));
+                let viewer = cx.new(ui::Viewer::new);
+                #[cfg(target_family = "wasm")]
+                if auto_demo {
+                    viewer.update(cx, |view, cx| view.start_demo(window, cx));
+                }
+                #[cfg(all(feature = "scripting", not(any(target_family = "wasm", target_os = "android"))))]
+                {
+                    let args: Vec<_> = std::env::args().collect();
+                    if let Some(path) = args.iter().position(|arg| arg == "--script").and_then(|i| args.get(i + 1)) {
+                        viewer.update(cx, |view, cx| view.start_script(std::path::Path::new(path), window, cx));
+                    }
+                }
+                viewer
             },
         );
     cx.spawn(async move |cx| {
-        let handle = opening.await?;
+        let (handle, viewer) = opening.await?;
         cx.update(|cx| {
-            touch::install(handle, cx);
+            touch::install(handle, viewer, cx);
             cx.activate(true);
         });
         Ok::<_, anyhow::Error>(())
@@ -55,7 +105,7 @@ pub fn open_window(cx: &mut App) {
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub fn run() {
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,e_midi=info,zeroconf=info")).try_init();
-    gpui_platform::application().run(open_window);
+    gpui_platform::application().with_assets(gpui_kit::assets::Assets::new("")).run(open_window);
 }
 
 #[cfg(target_family = "wasm")]
@@ -65,7 +115,7 @@ pub fn start() {
     wasm_bindgen_futures::spawn_local(async {
         if web_recovery::ready().await {
             gpui_platform::web_init();
-            gpui_platform::single_threaded_web().run(open_window);
+            gpui_platform::single_threaded_web().with_assets(gpui_kit::assets::Assets::new("")).run(open_window);
         }
     });
 }
@@ -87,7 +137,7 @@ fn android_main(app: android_activity::AndroidApp) {
     gpui_mobile::android::jni::install_panic_hook();
     let _platform = gpui_mobile::android::jni::init_platform(&app);
     if let Some(shared) = gpui_mobile::android::jni::shared_platform() {
-        gpui::Application::with_platform(shared.into_rc()).run(open_window);
+        gpui::Application::with_platform(shared.into_rc()).with_assets(gpui_kit::assets::Assets::new("")).run(open_window);
     }
 }
 

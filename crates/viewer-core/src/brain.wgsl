@@ -1,18 +1,39 @@
-struct Camera { right: vec4<f32>, up: vec4<f32>, direction: vec4<f32>, light: vec4<f32>, params: vec4<f32>, cuts: vec4<f32>, pan: vec4<f32> };
+struct Camera { right: vec4<f32>, up: vec4<f32>, direction: vec4<f32>, light: vec4<f32>, params: vec4<f32>, cuts: vec4<f32>, pan: vec4<f32>, slice: vec4<f32>, low: vec4<f32>, high: vec4<f32>, texture_x: vec4<f32>, texture_y: vec4<f32>, texture_z: vec4<f32>, models: array<mat4x4<f32>,3>, top_cuts: vec4<f32> };
 @group(0) @binding(0) var<uniform> camera: Camera;
-struct Out { @builtin(position) position: vec4<f32>, @location(0) world: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) color: vec3<f32>, @location(3) layer: f32 };
+struct Out { @builtin(position) position: vec4<f32>, @location(0) world: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) color: vec3<f32>, @location(3) clip: vec3<f32>, @location(4) @interpolate(flat) quarter: u32, @location(5) top: f32, @location(6) ghost: f32 };
 @vertex fn vs(@location(0) position: vec3<f32>, @location(1) normal: vec4<f32>, @location(2) color: vec4<f32>) -> Out {
     var out: Out;
-    out.position = vec4((dot(position,camera.right.xyz)+camera.pan.x)/(camera.params.x*camera.params.y),
-                        (dot(position,camera.up.xyz)+camera.pan.y)/camera.params.y,
-                        0.5-dot(position,camera.direction.xyz)/6.,1.);
-    out.world=position;out.normal=normal.xyz;out.color=color.xyz;out.layer=color.w*255.;return out;
+    let layer=u32(round(color.w*255.));
+    let node=select(layer,u32(max(0.,camera.params.w-1.)),camera.params.w>0.5);
+    let transform=camera.models[min(node,2u)];
+    let world=(transform*vec4(position,1.)).xyz;
+    out.position=vec4((dot(world,camera.right.xyz)+camera.pan.x)/(camera.params.x*camera.params.y),
+        (dot(world,camera.up.xyz)+camera.pan.y)/camera.params.y,0.5-dot(world,camera.direction.xyz)/6.,1.);
+    out.world=world;out.normal=(transform*vec4(normal.xyz,0.)).xyz;out.color=color.xyz;
+    // Compute signed cut distances before interpolation. Keep the fragment-stage
+    // decision independent of uniform-buffer reads on mobile GPU drivers.
+    out.ghost=select(-100.,dot(world,camera.direction.xyz)-camera.top_cuts.x,node==1u);
+    out.top=select(-1.,position.y-camera.top_cuts.z,node==2u);
+    out.quarter=0u;
+    out.clip=vec3(select(-1.,position.x-camera.cuts.x,layer==1u),select(-1.,position.x-camera.cuts.y,layer==2u),-1.);
+    if camera.slice.z>0.5 {
+        out.quarter=1u;
+        out.clip=vec3((position.x-camera.slice.x)*camera.cuts.z,
+            (position.z-camera.slice.y)*camera.cuts.w,
+            select(-1.,position.y-camera.low.w,camera.high.w>0.5));
+    }
+    return out;
 }
-@fragment fn fs(input: Out, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    // Staggered cutaways expose all three registered layers in the integrated view only.
-    if (input.layer > 0.5 && input.layer < 1.5 && input.world.x > camera.cuts.x) { discard; }
-    if (input.layer > 1.5 && input.world.x > camera.cuts.y) { discard; }
+// Use the depth test for clipping; discard is ineffective on the phone GPU.
+struct Fragment { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: f32 };
+fn rejected() -> Fragment { return Fragment(vec4(0.),1.); }
+fn shade(input: Out) -> Fragment {
+    // Derivatives must execute before divergent clipping on browser WebGPU.
     let faceted=normalize(cross(dpdx(input.world),dpdy(input.world)));
+    if input.top>0. {return rejected();}
+    if input.quarter==1u {
+        if input.clip.z>0. || (input.clip.x>0. && input.clip.y>0.) {return rejected();}
+    } else if max(input.clip.x,input.clip.y)>0. {return rejected();}
     var n=normalize(input.normal);
     if camera.params.z>0.5 { n=faceted; }
     if dot(n,camera.direction.xyz)<0. {n=-n;}
@@ -20,5 +41,17 @@ struct Out { @builtin(position) position: vec4<f32>, @location(0) world: vec3<f3
     let fill=max(0.,dot(n,normalize(camera.direction.xyz-camera.light.xyz*.55)));
     let spec=pow(max(0.,dot(n,normalize(camera.light.xyz+camera.direction.xyz))),32.)*.12;
     let tone=.18+.68*diffuse+.14*fill;
-    return vec4(input.color*tone+vec3(spec),1.);
+    return Fragment(vec4(input.color*tone+vec3(spec),1.),input.position.z);
+}
+
+@fragment fn fs(input: Out) -> Fragment {
+    let result=shade(input);
+    if camera.top_cuts.w>0. && input.ghost>0. {return rejected();}
+    return result;
+}
+@fragment fn fs_transparent(input: Out) -> Fragment {
+    var result=shade(input);
+    if camera.top_cuts.w<=0. || input.ghost<=0. {return rejected();}
+    result.color.a=1.-0.5*camera.top_cuts.w;
+    return result;
 }

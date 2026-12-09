@@ -1,0 +1,771 @@
+//! Deterministic presentation clock shared by script-driven and future export playback.
+use crate::{Camera, Model, cutaway::Surface};
+use anyhow::{Result, ensure};
+use std::collections::VecDeque;
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub enum Cue {
+    Model { model:Model, pose:crate::model_pose::ModelPose, seconds:f64 },
+    Dicom,
+    DicomShot {
+        yaw: f32,
+        pitch: f32,
+        zoom: f32,
+        position: [f32; 3],
+        seconds: f64,
+    },
+    SceneShot {
+        yaw: f32,
+        pitch: f32,
+        zoom: f32,
+        cutaway: f32,
+        seconds: f64,
+    },
+    Slices {
+        position: [f32; 3],
+        seconds: f64,
+    },
+    View(Model, bool),
+    Camera {
+        yaw: f32,
+        pitch: f32,
+        zoom: f32,
+        seconds: f64,
+    },
+    Shot {
+        yaw: f32,
+        pitch: f32,
+        zoom: f32,
+        offset: [f32; 2],
+        seconds: f64,
+    },
+    Pan {
+        position: [f32; 2],
+        seconds: f64,
+    },
+    Cut {
+        offset: [f32; 2],
+        seconds: f64,
+    },
+    Surface(Surface),
+    Caption(String),
+    Wait(f64),
+    Loop,
+}
+#[derive(Clone, Debug)]
+pub enum Action {
+    Dicom,
+    View(Model, bool),
+    Camera(Camera),
+    Surface(Surface),
+    Caption(String),
+}
+struct Transition {
+    from: Camera,
+    to: Camera,
+    elapsed: f64,
+    duration: f64,
+}
+pub struct Player {
+    original: Vec<Cue>,
+    pending: VecDeque<Cue>,
+    transition: Option<Transition>,
+    hold: f64,
+    pub paused: bool,
+    pub complete: bool,
+    pub caption: String,
+    pub looping: bool,
+    pub cycle: u64,
+}
+impl Player {
+    pub fn new(cues: Vec<Cue>) -> Result<Self> {
+        ensure!(
+            !cues.is_empty() && cues.len() <= 2048,
+            "A cinema script must queue 1–2048 cues"
+        );
+        for cue in &cues {
+            cue.validate()?;
+        }
+        let looping = cues.iter().any(|cue| matches!(cue, Cue::Loop));
+        let cues: Vec<_> = cues
+            .into_iter()
+            .filter(|cue| !matches!(cue, Cue::Loop))
+            .collect();
+        ensure!(!cues.is_empty(), "A looping script needs presentation cues");
+        Ok(Self {
+            looping,
+            cycle: 0,
+            pending: cues.iter().cloned().collect(),
+            original: cues,
+            transition: None,
+            hold: 0.,
+            paused: false,
+            complete: false,
+            caption: String::new(),
+        })
+    }
+    pub fn restart(&mut self) {
+        self.pending = self.original.iter().cloned().collect();
+        self.transition = None;
+        self.hold = 0.;
+        self.paused = false;
+        self.complete = false;
+        self.caption.clear();
+        self.cycle = 0;
+    }
+    /// Loading and pause consume no presentation time. Call once per presentation frame.
+    pub fn tick(&mut self, dt: f64, loading: bool, camera: Camera) -> Result<Option<Action>> {
+        if loading || self.paused || self.complete {
+            return Ok(None);
+        }
+        ensure!(
+            dt.is_finite() && dt >= 0.,
+            "Invalid presentation clock delta"
+        );
+        if let Some(t) = &mut self.transition {
+            t.elapsed = (t.elapsed + dt).min(t.duration);
+            let x = (t.elapsed / t.duration) as f32;
+            let camera = if t.elapsed >= t.duration {
+                t.to
+            } else {
+                interpolate(t.from, t.to, x * x * (3. - 2. * x))
+            };
+            if t.elapsed >= t.duration {
+                self.transition = None;
+            }
+            return Ok(Some(Action::Camera(camera)));
+        }
+        if self.hold > 0. {
+            self.hold = (self.hold - dt).max(0.);
+            if self.hold > 0. {
+                return Ok(None);
+            }
+        }
+        let Some(cue) = self.pending.pop_front() else {
+            if self.looping {
+                self.pending = self.original.iter().cloned().collect();
+                self.cycle += 1;
+            } else {
+                self.complete = true;
+            }
+            return Ok(None);
+        };
+        let (to, duration) = match cue {
+            Cue::Loop => unreachable!("loop markers are removed at load"),
+            Cue::Model {model,pose,seconds} => {
+                ensure!(camera.slice.is_none(),"model() animation requires Scene or an individual model view");
+                let layer=match model {Model::Tissue=>0,Model::Skin=>1,Model::Skull=>2,_=>unreachable!()};
+                let mut to=camera;to.models[layer]=pose;to.auto_fit=false;
+                (to,seconds)
+            },
+            Cue::Dicom => return Ok(Some(Action::Dicom)),
+            Cue::DicomShot {
+                yaw,
+                pitch,
+                zoom,
+                position,
+                seconds,
+            } => {
+                let mut to = Camera {
+                    yaw,
+                    pitch,
+                    zoom,
+                    auto_fit: false,
+                    ..camera
+                };
+                let slice = to
+                    .slice
+                    .as_mut()
+                    .ok_or_else(|| anyhow::anyhow!("dicomShot() requires the DICOM view"))?;
+                ensure!(
+                    slice.height.is_some(),
+                    "dicomShot() requires the DICOM view"
+                );
+                slice.offset = [position[0], position[2]];
+                slice.height = Some(position[1]);
+                (to, seconds)
+            }
+            Cue::SceneShot {
+                yaw,
+                pitch,
+                zoom,
+                cutaway,
+                seconds,
+            } => {
+                ensure!(
+                    camera.slice.is_none(),
+                    "sceneShot() requires the Scene view"
+                );
+                (
+                    Camera {
+                        yaw,
+                        pitch,
+                        zoom,
+                        cutaway_percent: cutaway,
+                        auto_fit: false,
+                        ..camera
+                    },
+                    seconds,
+                )
+            }
+            Cue::Slices { position, seconds } => {
+                let mut to = camera;
+                let slice = to
+                    .slice
+                    .as_mut()
+                    .ok_or_else(|| anyhow::anyhow!("slices() requires a cutaway or DICOM view"))?;
+                ensure!(slice.height.is_some(), "slices() requires the DICOM view");
+                slice.offset = [position[0], position[2]];
+                slice.height = Some(position[1]);
+                (to, seconds)
+            }
+            Cue::View(model, cutaway) => return Ok(Some(Action::View(model, cutaway))),
+            Cue::Caption(text) => {
+                self.caption = text.clone();
+                return Ok(Some(Action::Caption(text)));
+            }
+            Cue::Surface(surface) => {
+                ensure!(
+                    camera.slice.is_some(),
+                    "surface() requires the Cutaway view"
+                );
+                return Ok(Some(Action::Surface(surface)));
+            }
+            Cue::Wait(seconds) => {
+                self.hold = seconds;
+                return Ok(None);
+            }
+            Cue::Camera {
+                yaw,
+                pitch,
+                zoom,
+                seconds,
+            } => (
+                Camera {
+                    yaw,
+                    pitch,
+                    zoom,
+                    auto_fit: false,
+                    ..camera
+                },
+                seconds,
+            ),
+            Cue::Shot {
+                yaw,
+                pitch,
+                zoom,
+                offset,
+                seconds,
+            } => {
+                let mut to = Camera {
+                    yaw,
+                    pitch,
+                    zoom,
+                    auto_fit: false,
+                    ..camera
+                };
+                to.slice
+                    .as_mut()
+                    .ok_or_else(|| anyhow::anyhow!("shot() requires the Cutaway view"))?
+                    .offset = offset;
+                (to, seconds)
+            }
+            Cue::Pan { position, seconds } => (
+                Camera {
+                    pan: position,
+                    auto_fit: false,
+                    ..camera
+                },
+                seconds,
+            ),
+            Cue::Cut { offset, seconds } => {
+                let mut to = camera;
+                let slice = to
+                    .slice
+                    .as_mut()
+                    .ok_or_else(|| anyhow::anyhow!("cut() requires the Cutaway view"))?;
+                slice.offset = offset;
+                (to, seconds)
+            }
+        };
+        if duration == 0. {
+            return Ok(Some(Action::Camera(to)));
+        }
+        self.transition = Some(Transition {
+            from: camera,
+            to,
+            elapsed: 0.,
+            duration,
+        });
+        Ok(Some(Action::Camera(camera)))
+    }
+}
+/// The standalone Exploded view uses the same validated model-animation engine.
+pub fn exploded_player(portrait:bool) -> Result<Player> {
+    use crate::model_pose::ModelPose;
+    let scale=if portrait {0.8} else {1.};
+    let skin=ModelPose {position:if portrait {[-45.,170.,-160.]} else {[-160.,0.,0.]},scale,ghost:1.,..Default::default()};
+    let skull=ModelPose {position:if portrait {[45.,-170.,-55.]} else {[160.,0.,0.]},scale,open_top:1.,..Default::default()};
+    let brain=ModelPose {scale,..Default::default()};
+    let open=ModelPose {scale,open_top:1.,..Default::default()};
+    let closed=ModelPose {scale,..Default::default()};
+    Player::new(vec![
+        Cue::Camera {yaw:0.,pitch:0.12,zoom:2.8,seconds:2.},
+        Cue::Model {model:Model::Tissue,pose:brain,seconds:1.},
+        Cue::Model {model:Model::Skin,pose:skin,seconds:3.},
+        Cue::Model {model:Model::Skull,pose:skull,seconds:3.},
+        Cue::Wait(3.),
+        Cue::Model {model:Model::Tissue,pose:ModelPose {position:[0.,140.,0.],..brain},seconds:3.},
+        Cue::Model {model:Model::Skull,pose:open,seconds:3.},
+        Cue::Model {model:Model::Tissue,pose:brain,seconds:4.},
+        Cue::Wait(2.),
+        Cue::Model {model:Model::Skull,pose:closed,seconds:2.},
+        Cue::Model {model:Model::Skin,pose:ModelPose {ghost:1.,..closed},seconds:4.},
+        Cue::Model {model:Model::Skin,pose:ModelPose {ghost:1.,..Default::default()},seconds:1.},
+        Cue::Model {model:Model::Skull,pose:ModelPose::default(),seconds:1.},
+        Cue::Model {model:Model::Tissue,pose:ModelPose::default(),seconds:1.},
+        Cue::Wait(2.),Cue::Loop,
+    ])
+}
+
+impl Cue {
+    pub fn validate(&self) -> Result<()> {
+        let duration = match self {
+            Self::Model {model,pose,seconds} => {
+                ensure!(matches!(model,Model::Skin|Model::Skull|Model::Tissue),"model() accepts skin, skull or brain");
+                ensure!(pose.position.iter().all(|v|v.is_finite() && v.abs()<=500.),"Model positions must be within 500 mm");
+                ensure!(pose.rotation.iter().all(|v|v.is_finite() && v.abs()<=64.),"Model rotations must be finite radians within -64 to 64");
+                ensure!(pose.ghost.is_finite() && (0. ..=1.).contains(&pose.ghost), "Skin ghosting must be between 0 and 1");
+                ensure!(pose.open_top.is_finite() && (0. ..=1.).contains(&pose.open_top), "Skull opening must be between 0 and 1");
+                ensure!(pose.scale.is_finite() && (0.1..=4.).contains(&pose.scale),"Model scale must be between 0.1 and 4");
+                *seconds
+            },
+            Self::Camera {
+                yaw,
+                pitch,
+                zoom,
+                seconds,
+            } => {
+                ensure!(
+                    yaw.is_finite() && pitch.is_finite() && (-1.56..=1.56).contains(pitch),
+                    "Camera angles must be finite; pitch must be between -1.56 and 1.56 radians"
+                );
+                ensure!(
+                    (0.25..=3.).contains(zoom),
+                    "Camera zoom must be between 0.25 and 3"
+                );
+                *seconds
+            }
+            Self::Shot {
+                yaw,
+                pitch,
+                zoom,
+                offset,
+                seconds,
+            } => {
+                Self::Camera {
+                    yaw: *yaw,
+                    pitch: *pitch,
+                    zoom: *zoom,
+                    seconds: *seconds,
+                }
+                .validate()?;
+                Self::Cut {
+                    offset: *offset,
+                    seconds: *seconds,
+                }
+                .validate()?;
+                *seconds
+            }
+            Self::Pan { position, seconds } => {
+                ensure!(
+                    position.iter().all(|p| p.is_finite() && p.abs() <= 10.),
+                    "Pan values must be finite and within -10 to 10"
+                );
+                *seconds
+            }
+            Self::Cut { offset, seconds } => {
+                ensure!(
+                    offset
+                        .iter()
+                        .all(|p| p.is_finite() && (-0.98..=0.98).contains(p)),
+                    "Cut positions must be between -0.98 and 0.98"
+                );
+                *seconds
+            }
+            Self::Wait(seconds) => *seconds,
+            Self::Caption(text) => {
+                ensure!(
+                    text.chars().count() <= 240,
+                    "Captions are limited to 240 characters"
+                );
+                0.
+            }
+            Self::View(model, cutaway) => {
+                ensure!(
+                    !cutaway || *model == Model::All,
+                    "Cutaway requires all layers"
+                );
+                0.
+            }
+            Self::Slices { position, seconds } => {
+                ensure!(
+                    position
+                        .iter()
+                        .all(|p| p.is_finite() && (-0.98..=0.98).contains(p)),
+                    "Slice positions must be between -0.98 and 0.98"
+                );
+                *seconds
+            }
+            Self::DicomShot {
+                yaw,
+                pitch,
+                zoom,
+                position,
+                seconds,
+            } => {
+                Self::Camera {
+                    yaw: *yaw,
+                    pitch: *pitch,
+                    zoom: *zoom,
+                    seconds: *seconds,
+                }
+                .validate()?;
+                Self::Slices {
+                    position: *position,
+                    seconds: *seconds,
+                }
+                .validate()?;
+                *seconds
+            }
+            Self::SceneShot {
+                yaw,
+                pitch,
+                zoom,
+                cutaway,
+                seconds,
+            } => {
+                Self::Camera {
+                    yaw: *yaw,
+                    pitch: *pitch,
+                    zoom: *zoom,
+                    seconds: *seconds,
+                }
+                .validate()?;
+                ensure!(
+                    (0. ..=100.).contains(cutaway),
+                    "Scene cutaway must be between 0 and 100 percent"
+                );
+                *seconds
+            }
+            Self::Surface(_) | Self::Loop | Self::Dicom => 0.,
+        };
+        ensure!(
+            duration.is_finite() && (0. ..=600.).contains(&duration),
+            "Cue durations must be between 0 and 600 seconds"
+        );
+        Ok(())
+    }
+}
+fn interpolate(from: Camera, to: Camera, t: f32) -> Camera {
+    let blend = |a: f32, b: f32| a + (b - a) * t;
+    let mut camera = to;
+    camera.yaw = blend(from.yaw, to.yaw);
+    camera.pitch = blend(from.pitch, to.pitch);
+    camera.zoom = blend(from.zoom, to.zoom);
+    camera.cutaway_percent = blend(from.cutaway_percent, to.cutaway_percent);
+    camera.pan = std::array::from_fn(|i| blend(from.pan[i], to.pan[i]));
+    for i in 0..3 {
+        camera.models[i].position=std::array::from_fn(|axis|blend(from.models[i].position[axis],to.models[i].position[axis]));
+        camera.models[i].rotation=std::array::from_fn(|axis|blend(from.models[i].rotation[axis],to.models[i].rotation[axis]));
+        camera.models[i].scale=blend(from.models[i].scale,to.models[i].scale);
+        camera.models[i].ghost=blend(from.models[i].ghost,to.models[i].ghost);
+        camera.models[i].open_top=blend(from.models[i].open_top,to.models[i].open_top);
+    }
+    if let (Some(a), Some(b)) = (from.slice, camera.slice.as_mut()) {
+        b.offset = std::array::from_fn(|i| blend(a.offset[i], b.offset[i]));
+        if let (Some(from), Some(to)) = (a.height, b.height) {
+            b.height = Some(blend(from, to));
+        }
+    }
+    camera
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn standalone_explosion_separates_reassembles_and_repeats() {
+        for portrait in [false,true] {
+            let mut player=exploded_player(portrait).unwrap();
+            let mut camera=Camera {cutaway_percent:0.,zoom:2.8,..Default::default()};
+            let mut separated=false;let mut reassembled=false;
+            for _ in 0..1200 {
+                if let Some(Action::Camera(next))=player.tick(0.1,false,camera).unwrap() {camera=next;}
+                let distance=camera.models[1].position.iter().chain(camera.models[2].position.iter()).map(|v|v.abs()).sum::<f32>();
+                separated|=distance>300.;
+                if separated && distance<0.01 {reassembled=true;}
+                if player.cycle>0 {break;}
+            }
+            assert!(separated && reassembled && player.cycle>0);
+        }
+    }
+    #[test]
+    fn model_transitions_move_one_layer_and_hold_for_loading() {
+        let pose=crate::model_pose::ModelPose {position:[90.,20.,0.],rotation:[0.,1.,0.],scale:0.8,open_top:0.,ghost:0.};
+        let cue=Cue::Model {model:Model::Skull,pose,seconds:4.};
+        let mut player=Player::new(vec![cue.clone()]).unwrap();
+        let start=Camera::default();
+        assert!(matches!(player.tick(0.,false,start).unwrap(),Some(Action::Camera(_))));
+        assert!(player.tick(10.,true,start).unwrap().is_none());
+        let Some(Action::Camera(mid))=player.tick(2.,false,start).unwrap() else {panic!("Missing model animation")};
+        assert_eq!(mid.models[2].position,[45.,10.,0.]);
+        assert_eq!(mid.models[2].rotation,[0.,0.5,0.]);
+        assert_eq!(mid.models[1].position,[0.;3]);
+        let Some(Action::Camera(end))=player.tick(2.,false,mid).unwrap() else {panic!("Missing model endpoint")};
+        assert_eq!(end.models[2].position,pose.position);
+        let mut invalid=pose;invalid.scale=f32::NAN;
+        assert!(Player::new(vec![Cue::Model {model:Model::Skin,pose:invalid,seconds:1.}]).is_err());
+        let mut player=Player::new(vec![cue]).unwrap();
+        assert!(player.tick(0.,false,Camera {slice:Some(Default::default()),..start}).is_err());
+    }
+    #[test]
+    fn playback_waits_for_loading_and_pause_and_reaches_exact_targets() {
+        let mut p = Player::new(vec![
+            Cue::Camera {
+                yaw: 2.,
+                pitch: 0.4,
+                zoom: 1.2,
+                seconds: 2.,
+            },
+            Cue::Wait(1.),
+            Cue::Caption("Done".into()),
+        ])
+        .unwrap();
+        let camera = Camera {
+            yaw: 0.,
+            ..Default::default()
+        };
+        p.tick(0., false, camera).unwrap();
+        assert!(p.tick(30., true, camera).unwrap().is_none());
+        p.paused = true;
+        assert!(p.tick(30., false, camera).unwrap().is_none());
+        p.paused = false;
+        let Some(Action::Camera(mid)) = p.tick(1., false, camera).unwrap() else {
+            panic!("camera");
+        };
+        assert!((mid.yaw - 1.).abs() < 1e-6);
+        let Some(Action::Camera(end)) = p.tick(1., false, mid).unwrap() else {
+            panic!("camera");
+        };
+        assert_eq!(end.yaw, 2.);
+        assert_eq!(end.zoom, 1.2);
+        p.tick(0., false, end).unwrap();
+        assert!(p.tick(0.5, false, end).unwrap().is_none());
+        assert!(matches!(
+            p.tick(0.5, false, end).unwrap(),
+            Some(Action::Caption(_))
+        ));
+        p.tick(0., false, end).unwrap();
+        assert!(p.complete);
+        p.restart();
+        assert!(!p.complete && p.caption.is_empty());
+    }
+    #[test]
+    fn shot_moves_camera_and_slice_together() {
+        let mut p = Player::new(vec![Cue::Shot {
+            yaw: 2.,
+            pitch: 0.4,
+            zoom: 2.,
+            offset: [0.4, -0.6],
+            seconds: 2.,
+        }])
+        .unwrap();
+        let camera = Camera {
+            yaw: 0.,
+            pitch: 0.,
+            zoom: 1.,
+            slice: Some(Default::default()),
+            ..Default::default()
+        };
+        p.tick(0., false, camera).unwrap();
+        let Some(Action::Camera(mid)) = p.tick(1., false, camera).unwrap() else {
+            panic!("camera")
+        };
+        assert_eq!(mid.yaw, 1.);
+        assert_eq!(mid.slice.unwrap().offset, [0.2, -0.3]);
+        let Some(Action::Camera(end)) = p.tick(1., false, mid).unwrap() else {
+            panic!("camera")
+        };
+        assert_eq!(end.yaw, 2.);
+        assert_eq!(end.slice.unwrap().offset, [0.4, -0.6]);
+        assert!(
+            Cue::Shot {
+                yaw: 0.,
+                pitch: 0.,
+                zoom: 1.,
+                offset: [2., 0.],
+                seconds: 1.
+            }
+            .validate()
+            .is_err()
+        );
+    }
+    #[test]
+    fn dicom_shot_rotates_while_moving_all_slice_planes() {
+        let mut p = Player::new(vec![Cue::DicomShot {
+            yaw: 2.,
+            pitch: 0.5,
+            zoom: 1.2,
+            position: [0.4, 0.6, -0.2],
+            seconds: 2.,
+        }])
+        .unwrap();
+        let camera = Camera {
+            yaw: 0.,
+            slice: Some(crate::cutaway::Cutaway {
+                height: Some(0.),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        p.tick(0., false, camera).unwrap();
+        let Some(Action::Camera(mid)) = p.tick(1., false, camera).unwrap() else {
+            panic!("midpoint")
+        };
+        assert_eq!(mid.yaw, 1.);
+        assert_eq!(mid.slice.unwrap().offset, [0.2, -0.1]);
+        assert_eq!(mid.slice.unwrap().height, Some(0.3));
+        let Some(Action::Camera(end)) = p.tick(1., false, mid).unwrap() else {
+            panic!("endpoint")
+        };
+        assert_eq!(end.yaw, 2.);
+        assert_eq!(end.slice.unwrap().height, Some(0.6));
+    }
+    #[test]
+    fn scene_shot_moves_camera_and_peels_layers_together() {
+        let mut p = Player::new(vec![Cue::SceneShot {
+            yaw: 2.,
+            pitch: 0.4,
+            zoom: 1.5,
+            cutaway: 80.,
+            seconds: 2.,
+        }])
+        .unwrap();
+        let camera = Camera {
+            yaw: 0.,
+            cutaway_percent: 0.,
+            ..Default::default()
+        };
+        p.tick(0., false, camera).unwrap();
+        let Some(Action::Camera(mid)) = p.tick(1., false, camera).unwrap() else {
+            panic!("midpoint")
+        };
+        assert_eq!(mid.yaw, 1.);
+        assert_eq!(mid.cutaway_percent, 40.);
+        let Some(Action::Camera(end)) = p.tick(1., false, mid).unwrap() else {
+            panic!("endpoint")
+        };
+        assert_eq!(end.cutaway_percent, 80.);
+        assert!(
+            Cue::SceneShot {
+                yaw: 0.,
+                pitch: 0.,
+                zoom: 1.,
+                cutaway: 101.,
+                seconds: 1.
+            }
+            .validate()
+            .is_err()
+        );
+    }
+    #[test]
+    fn dicom_sweeps_interpolate_all_three_registered_planes() {
+        let mut p = Player::new(vec![
+            Cue::Dicom,
+            Cue::Slices {
+                position: [0.4, 0.6, -0.2],
+                seconds: 2.,
+            },
+        ])
+        .unwrap();
+        let camera = Camera {
+            slice: Some(crate::cutaway::Cutaway {
+                height: Some(0.),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(matches!(
+            p.tick(0., false, camera).unwrap(),
+            Some(Action::Dicom)
+        ));
+        p.tick(0., false, camera).unwrap();
+        let Some(Action::Camera(mid)) = p.tick(1., false, camera).unwrap() else {
+            panic!("midpoint")
+        };
+        assert_eq!(mid.slice.unwrap().offset, [0.2, -0.1]);
+        assert_eq!(mid.slice.unwrap().height, Some(0.3));
+        let Some(Action::Camera(end)) = p.tick(1., false, mid).unwrap() else {
+            panic!("endpoint")
+        };
+        assert_eq!(end.slice.unwrap().offset, [0.4, -0.2]);
+        assert_eq!(end.slice.unwrap().height, Some(0.6));
+        assert!(
+            Cue::Slices {
+                position: [0., f32::NAN, 0.],
+                seconds: 2.
+            }
+            .validate()
+            .is_err()
+        );
+        let mut invalid = Player::new(vec![Cue::Slices {
+            position: [0.; 3],
+            seconds: 1.,
+        }])
+        .unwrap();
+        assert!(invalid.tick(0., false, Camera::default()).is_err());
+    }
+    #[test]
+    fn repeat_restarts_without_completing_and_respects_pause_and_loading() {
+        let mut p =
+            Player::new(vec![Cue::View(Model::All, false), Cue::Wait(0.), Cue::Loop]).unwrap();
+        let camera = Camera::default();
+        for cycle in 0..3 {
+            assert!(matches!(
+                p.tick(0., false, camera).unwrap(),
+                Some(Action::View(Model::All, false))
+            ));
+            p.tick(0., false, camera).unwrap();
+            p.paused = true;
+            p.tick(10., false, camera).unwrap();
+            assert_eq!(p.cycle, cycle);
+            p.paused = false;
+            p.tick(10., true, camera).unwrap();
+            assert_eq!(p.cycle, cycle);
+            p.tick(0., false, camera).unwrap();
+            assert_eq!(p.cycle, cycle + 1);
+            assert!(!p.complete);
+        }
+        p.restart();
+        assert_eq!(p.cycle, 0);
+        assert!(Player::new(vec![Cue::Loop]).is_err());
+    }
+    #[test]
+    fn invalid_cues_and_cut_on_regular_views_are_rejected() {
+        assert!(Player::new(vec![Cue::Wait(f64::NAN)]).is_err());
+        assert!(
+            Player::new(vec![Cue::Cut {
+                offset: [2., 0.],
+                seconds: 1.
+            }])
+            .is_err()
+        );
+        let mut p = Player::new(vec![Cue::Cut {
+            offset: [0.2, 0.],
+            seconds: 1.,
+        }])
+        .unwrap();
+        assert!(p.tick(0., false, Camera::default()).is_err());
+    }
+}

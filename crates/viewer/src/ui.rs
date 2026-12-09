@@ -1,9 +1,68 @@
+#[path = "script_editor.rs"]
+mod script_editor;
+#[path = "dicom_ui.rs"]
+mod dicom_ui;
+use brain_viewer_core::cutaway::{Cutaway, Quarter, Surface};
 use brain_viewer_core::{Camera, Mesh, Model, Renderer};
 use gpui::{img, prelude::*, *};
+use gpui_kit::component::{button::{Button, ButtonVariants, ButtonCustomVariant}, Sizable, Selectable, Disableable};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants};
 use std::sync::Arc;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RequestedView { Model(Model, bool), Dicom, Exploded }
+impl RequestedView {
+    fn label(self) -> &'static str {match self {
+        Self::Exploded=>"Exploded",Self::Dicom=>"DICOM",Self::Model(_,true)=>"Cutaway",Self::Model(model,false)=>match model {
+            Model::All=>"Scene",Model::Skin=>"Skin",Model::Skull=>"Skull",Model::Tissue=>"Brain",Model::BrainMask=>"Mask",
+        }
+    }}
+    #[cfg(target_family="wasm")]
+    fn query(self) -> &'static str {match self {
+        Self::Exploded=>"exploded",Self::Dicom=>"dicom",Self::Model(_,true)=>"cutaway",Self::Model(model,false)=>match model {
+            Model::All=>"scene",Model::Skin=>"skin",Model::Skull=>"skull",Model::Tissue=>"brain",Model::BrainMask=>"mask",
+        }
+    }}
+}
 
 pub struct Viewer {
     model: Model,
+    requested_view: Option<RequestedView>,
+    loading: bool,
+    load_task: Option<Task<()>>,
+    preparation_task: Option<Task<()>>,
+    cutaway_view: bool,
+    exploded_view: bool,
+    exploded_portrait: bool,
+    exploded_player: Option<brain_viewer_core::cinema::Player>,
+    exploded_clock: web_time::Instant,
+    dicom_mode: bool,
+    slice_volume: Option<Arc<brain_viewer_core::cutaway::SliceVolume>>,
+    dicom_world_bounds: [[f32;3];2],
+    dicom_bounds: [[f32;4];3],
+    dicom_images: [Option<Arc<RenderImage>>;3],
+    dicom_image_sizes: [[u32;2];3],
+    dicom_last_cut: Option<[u32;3]>,
+    dicom_drag: Option<usize>,
+    drag_buttons: crate::drag::Buttons,
+    slice_tool: bool,
+    cinema: Option<brain_viewer_core::cinema::Player>,
+    cinema_clock: web_time::Instant,
+    transition_image: Option<Arc<RenderImage>>,
+    transition_started: Option<web_time::Instant>,
+    script_loading: bool,
+    script_generation: u64,
+    script_source: Option<String>,
+    script_editor: Option<Entity<gpui_kit::base::input::EditorState>>,
+    script_editor_open: bool,
+    script_editor_was_paused: bool,
+    script_editor_error: Option<String>,
+    script_edit_path: Option<std::path::PathBuf>,
+    #[cfg(all(feature = "scripting", not(any(target_family = "wasm", target_os = "android"))))]
+    shell_session: Option<crate::scripting::Session>,
+    #[cfg(all(feature = "scripting", not(any(target_family = "wasm", target_os = "android"))))]
+    script_path: Option<std::path::PathBuf>,
     cameras: [Camera; 3],
     active_view: usize,
     view_count: usize,
@@ -19,7 +78,6 @@ pub struct Viewer {
     rendering: bool,
     generation: u64,
     touches: [crate::touch::Tracker; 3],
-    pan_drag: bool,
     renderer: Option<Renderer>,
     camera_fit: Option<brain_viewer_core::renderer::CameraFit>,
     last_animation_tick: web_time::Instant,
@@ -29,11 +87,15 @@ pub struct Viewer {
     images: [Option<Arc<RenderImage>>; 3],
     retired_images: Vec<Arc<RenderImage>>,
     busy: bool,
+    preparing: bool,
+    preparation_status: String,
+    prepared_threshold: Option<u32>,
     dirty: bool,
     error: Option<String>,
     details: String,
     last_pointer: Option<Point<Pixels>>,
     mesh: Option<Arc<Mesh>>,
+    view_cache: brain_viewer_core::view_cache::ViewCache,
     threshold_percent: f32,
     export_status: Option<String>,
     export_after_load: bool,
@@ -42,6 +104,7 @@ pub struct Viewer {
     music: crate::music::Player,
     music_menu: bool,
     header_bottom: f32,
+    page_scroll: ScrollHandle,
     #[cfg(target_family = "wasm")]
     last_snapshot: web_time::Instant,
     #[cfg(target_os = "android")]
@@ -60,7 +123,26 @@ impl Viewer {
         );
         #[cfg(not(target_family = "wasm"))]
         let initial_model = crate::native_mesh::selection().0;
+        #[cfg(target_family = "wasm")]
+        let cutaway_view = Cutaway::from_query(&web_sys::window().and_then(|w|w.location().search().ok()).unwrap_or_default());
+        #[cfg(not(target_family = "wasm"))]
+        let cutaway_view = std::env::args().any(|v|v=="--cutaway-view");
+        #[cfg(target_family="wasm")]
+        let dicom_mode=Cutaway::dicom_from_query(&web_sys::window().and_then(|w|w.location().search().ok()).unwrap_or_default());
+        #[cfg(not(target_family="wasm"))]
+        let dicom_mode=std::env::args().any(|v|v=="--dicom-view");
+        let cutaway_view=cutaway_view || dicom_mode;
+        #[cfg(target_family="wasm")]
+        let exploded_view=web_sys::window().and_then(|w|w.location().search().ok()).is_some_and(|q|q.trim_start_matches('?').split('&').any(|f|f.split('=').next()==Some("exploded")));
+        #[cfg(not(target_family="wasm"))]
+        let exploded_view=std::env::args().any(|arg|arg=="--exploded-view");
+        let initial_model = if cutaway_view || exploded_view { Model::All } else { initial_model };
+        #[cfg(target_family = "wasm")]
+        let phone_preview = crate::web_worker::phone_preview();
+        #[cfg(not(target_family = "wasm"))]
+        let phone_preview = false;
         let base = Camera {
+            slice: cutaway_view.then(||Cutaway {height:dicom_mode.then_some(0.),..Default::default()}),
             zoom: if matches!(initial_model, Model::All | Model::Skin | Model::Skull) {
                 1.55
             } else {
@@ -83,14 +165,49 @@ impl Viewer {
         ];
         let mut viewer = Self {
             model: initial_model,
+            requested_view: None,
+            loading: false,
+            load_task: None,
+            preparation_task: None,
+            cutaway_view,
+            exploded_view,
+            exploded_portrait: phone_preview,
+            exploded_player: None,
+            exploded_clock: web_time::Instant::now(),
+            dicom_mode,
+            slice_volume:None,
+            dicom_world_bounds:[[-1.;3],[1.;3]],
+            dicom_bounds:[[0.;4];3],
+            dicom_images:std::array::from_fn(|_|None),
+            dicom_image_sizes:[[256;2];3],
+            dicom_last_cut:None,
+            dicom_drag:None,
+            drag_buttons:Default::default(),
+            slice_tool: true,
+            cinema: None,
+            cinema_clock: web_time::Instant::now(),
+            transition_image: None,
+            transition_started: None,
+            script_loading: false,
+            script_generation: 0,
+            script_source:None,
+            script_editor:None,
+            script_editor_open:false,
+            script_editor_was_paused:false,
+            script_editor_error:None,
+            script_edit_path:None,
+            #[cfg(all(feature = "scripting", not(any(target_family = "wasm", target_os = "android"))))]
+            shell_session: None,
+            #[cfg(all(feature = "scripting", not(any(target_family = "wasm", target_os = "android"))))]
+            script_path: None,
             cameras,
             active_view: 0,
             view_count: 1,
             vertical_views: false,
             panel_extent: 120.,
             render_size: [1000, 720],
-            animate: [true; 3],
-            animation_enabled: [true; 3],
+            animate: [!cutaway_view; 3],
+            animation_enabled: [!cutaway_view; 3],
             last_interaction: [None; 3],
             resuming: [false; 3],
             animation_bases: cameras,
@@ -98,21 +215,19 @@ impl Viewer {
             rendering: false,
             generation: 0,
             touches: std::array::from_fn(|_| crate::touch::Tracker::default()),
-            pan_drag: false,
             renderer: None,
             camera_fit: None,
             last_animation_tick: web_time::Instant::now(),
             render_mode: crate::render_mode::RenderMode::load(),
             render_menu: false,
-            phone_preview: {
-                #[cfg(target_family = "wasm")]
-                { crate::web_worker::phone_preview() }
-                #[cfg(not(target_family = "wasm"))]
-                { false }
-            },
+            phone_preview,
+            view_cache: brain_viewer_core::view_cache::ViewCache::for_previews(phone_preview || cfg!(target_os="android")),
             images: std::array::from_fn(|_| None),
             retired_images: Vec::new(),
             busy: false,
+            preparing: false,
+            preparation_status: String::new(),
+            prepared_threshold: None,
             dirty: true,
             error: None,
             details: "Loading the MRI tissue export…".into(),
@@ -129,6 +244,7 @@ impl Viewer {
             music: crate::music::player(),
             music_menu: false,
             header_bottom: 200.,
+            page_scroll:ScrollHandle::new(),
             #[cfg(target_family = "wasm")]
             last_snapshot: web_time::Instant::now(),
             #[cfg(target_os = "android")]
@@ -149,6 +265,10 @@ impl Viewer {
             viewer.threshold_percent = threshold.clamp(5., 80.);
             viewer.webp_size = webp_size.min(3);
         }
+        if cutaway_view {
+            viewer.model = Model::All;
+            for camera in &mut viewer.cameras { let slice=camera.slice.get_or_insert_with(Cutaway::default); if dicom_mode {slice.height.get_or_insert(0.);} }
+        }
         cx.spawn(async move |this, cx| {
             loop {
                 let Ok(poll_ms) = this.update(cx, |this, _| this.render_budget().frame_ms.min(50)) else { break; };
@@ -157,7 +277,10 @@ impl Viewer {
                     .await;
                 if this
                     .update(cx, |this, cx| {
-                        if this.music.poll() { cx.notify(); }
+                        this.follow_requested_view(cx);
+                        this.tick_exploded(cx);
+                        this.tick_cinema(cx);
+                        if crate::music::poll_playlist(&mut this.music) { cx.notify(); }
                         let frame_ms = u128::from(this.render_budget().frame_ms);
                         if !this.busy && this.camera_fit.is_some()
                             && this.last_animation_tick.elapsed().as_millis() >= frame_ms
@@ -205,17 +328,400 @@ impl Viewer {
             }
         })
         .detach();
+        if exploded_view {viewer.apply_exploded_layout(phone_preview);}
         viewer.load(viewer.model, cx);
         viewer
     }
-    fn load(&mut self, model: Model, cx: &mut Context<Self>) {
-        if self.busy {
+    #[cfg(all(feature = "scripting", not(any(target_family = "wasm", target_os = "android"))))]
+    pub(crate) fn start_script(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_dicom();
+        match crate::scripting::load(path, window, cx) {
+            Ok((session, player)) => {
+                log::info!("Cinema script loaded: {}", path.display());
+                self.script_editor_open=false;
+                self.script_editor=None;
+                self.script_editor_error=None;
+                self.script_path = Some(path.to_path_buf());
+                self.shell_session = Some(session);
+                self.cinema = Some(player);
+                self.cinema_clock = web_time::Instant::now();
+                self.active_view = 0;
+                self.animate = [false; 3];
+                self.animation_enabled = [false; 3];
+                self.error = None;
+                if self.renderer.is_none() && !self.busy {
+                    self.cutaway_view=false;
+                    for camera in &mut self.cameras {camera.slice=None;}
+                    self.load(Model::All,cx);
+                }
+                self.prepare_views(cx);
+            }
+            Err(error) => {if let Some(player)=&mut self.cinema {player.paused=true;} self.script_editor_error=Some(format!("{error:#}")); self.error = Some(format!("Cinema script: {error:#}"));},
+        }
+        cx.notify();
+    }
+    fn clear_transition(&mut self) {
+        if let Some(image)=self.transition_image.take() {
+            if !self.images.iter().flatten().any(|current|Arc::ptr_eq(current,&image)) {
+                self.retired_images.push(image);
+            }
+        }
+        self.transition_started=None;
+    }
+    fn stop_cinema(&mut self) {
+        self.clear_transition();
+        self.script_generation += 1;
+        self.script_loading = false;
+        self.cinema = None;
+        #[cfg(all(feature = "scripting", not(any(target_family = "wasm", target_os = "android"))))]
+        { self.shell_session = None; }
+    }
+    fn tick_cinema(&mut self, cx: &mut Context<Self>) {
+        let now = web_time::Instant::now();
+        let dt = now.duration_since(self.cinema_clock).as_secs_f64();
+        self.cinema_clock = now;
+        if self.cinema.as_ref().is_some_and(|player|player.paused) && self.transition_image.is_some() {
+            if let Some(start)=&mut self.transition_started {
+                *start += std::time::Duration::from_secs_f64(dt);
+            }
             return;
         }
+        if self.transition_image.is_some() {
+            if self.transition_started.is_some_and(|start|start.elapsed().as_secs_f32()>=0.7) {
+                self.clear_transition();
+                cx.notify();
+            } else {
+                cx.notify();
+                return;
+            }
+        }
+        let Some(player) = self.cinema.as_mut() else { return; };
+        let was_complete = player.complete;
+        let previous_cycle=player.cycle;
+        let action = player.tick(dt, self.busy || self.requested_view.is_some() || self.script_loading || self.renderer.is_none(), self.cameras[0]);
+        if player.cycle!=previous_cycle {log::info!("Cinema loop completed: {}",player.cycle);}
+        if player.complete && !was_complete { log::info!("Cinema script completed"); cx.notify(); }
+        use brain_viewer_core::cinema::Action;
+        match action {
+            Ok(Some(Action::Dicom)) => {
+                self.requested_view=Some(RequestedView::Dicom);
+                self.follow_requested_view(cx);
+            },
+            Ok(Some(Action::View(model, cutaway))) => {
+                log::info!("Cinema view: {model:?}, cutaway={cutaway}");
+                self.requested_view=Some(RequestedView::Model(model,cutaway));
+                self.follow_requested_view(cx);
+            }
+            Ok(Some(Action::Camera(camera))) => { self.cameras[0]=camera; self.change(cx); }
+            Ok(Some(Action::Surface(surface))) => {
+                log::info!("Cinema surface: {surface:?}");
+                if self.cameras[0].slice.is_some_and(|slice|slice.surface!=surface) {
+                    self.clear_transition();
+                    self.transition_image=self.images[0].clone();
+                }
+                if let Some(slice)=&mut self.cameras[0].slice { slice.surface=surface; }
+                self.change(cx);
+            }
+            Ok(Some(Action::Caption(_))) => cx.notify(),
+            Ok(None) => (),
+            Err(error) => { if let Some(player)=&mut self.cinema {player.paused=true;} self.error=Some(format!("Cinema: {error:#}")); cx.notify(); }
+        }
+    }
+    fn cinema_controls(&self, cx: &mut Context<Self>) -> Div {
+        let Some(player)=&self.cinema else { return div(); };
+        div().flex().flex_col().gap_1().p_2().rounded_lg().bg(rgb(0x152d31))
+            .child(div().flex().flex_wrap().items_center().gap_1()
+                .child(div().text_xs().text_color(rgb(0x79e3cf)).child(if player.paused {"Cinema · Paused"} else if player.complete {"Cinema · Complete"} else if self.preparing {"Cinema · Playing · preparing views"} else {"Cinema · Playing"}))
+                .when(player.looping,|bar|bar.child(div().text_xs().child(format!("Loop {}",player.cycle+1))))
+                .child(self.button("cinema-pause",if player.paused {"Resume"} else {"Pause"},false).disabled(player.complete)
+                    .on_click(cx.listener(|this,_,_,cx| {if let Some(p)=&mut this.cinema {p.paused=!p.paused;}cx.notify();})))
+                .child(self.button("cinema-replay","Replay",false)
+                    .on_click(cx.listener(|this,_,_,cx| {if let Some(p)=&mut this.cinema {p.restart();}this.error=None;cx.notify();})))
+                .child(self.script_edit_button(cx))
+                .child(self.button("cinema-stop","Stop",false)
+                    .on_click(cx.listener(|this,_,_,cx| {this.stop_cinema();cx.notify();}))))
+            .child(div().text_sm().min_h(px(20.)).child(player.caption.clone()))
+    }
+    fn status_bar(&self, _compact: bool) -> Div {
+        let label = if self.exploded_view {"Exploded"} else if self.dicom_mode {"DICOM + cutaway"} else if self.cutaway_view {"Cutaway"} else {match self.model {
+            Model::All=>"Scene",Model::Skin=>"Skin",Model::Skull=>"Skull",Model::Tissue=>"Brain",Model::BrainMask=>"Mask",
+        }};
+        let (message,color) = if let Some(view)=self.requested_view {(format!("Switching to {}...",view.label()),0xf2d18b)}
+            else if let Some(error)=&self.error {(error.clone(),0xffb6ab)}
+            else if self.preparing {(self.preparation_status.clone(),0xf2d18b)}
+            else if self.busy {(self.export_status.clone().unwrap_or_else(||format!("Loading {label}...")),0xf2d18b)}
+            else if self.script_loading {("Loading cinema script...".into(),0xf2d18b)}
+            else if let Some(status)=&self.export_status {(status.clone(),0x79e3cf)}
+            else if self.prepared_threshold.is_some() {("Ready - all views prepared".into(),0x79e3cf)}
+            else {("Ready".into(),0x79e3cf)};
+        let demo = self.cinema.as_ref().map(|p| if p.paused {"Demo paused"} else if p.complete {"Demo complete"} else if self.preparing {"Demo playing · preparing views"} else {"Demo playing"});
+        let detail = self.mesh.as_ref().map(|mesh| format!("{label} - {} triangles",mesh.indices.len()/3)).unwrap_or_else(||label.into());
+        div().flex().flex_shrink_0().items_center().w_full().h(px(28.))
+            .justify_between().px_2().py_1().gap_1()
+            .border_t_1().border_color(rgb(0x26364c)).bg(rgb(0x101d2e)).text_xs()
+            .child(div().flex().flex_1().items_center().gap_2().min_w_0().overflow_hidden()
+                .child(div().flex_shrink_0().w(px(6.)).h(px(6.)).rounded_full().bg(rgb(color)))
+                .child(div().min_w_0().truncate().text_color(rgb(color)).child(message))
+                .when_some(demo,|bar,text|bar.child(div().flex_shrink_0().text_color(rgb(0xc1d2e8)).child(text))))
+            .child(div().flex_shrink_0().max_w(relative(0.5)).text_right().truncate().text_color(rgb(0x8fa4bf)).child(detail))
+    }
+    fn demo_button(&self, cx: &mut Context<Self>) -> Div {
+        #[cfg(any(target_family="wasm",target_os="android",all(feature="scripting",not(target_os="android"))))]
+        { div().child(self.button("nav-demo",if self.script_loading {"Loading demo"} else {"Demo"},self.cinema.is_some())
+            .on_click(cx.listener(|this,_,window,cx|this.start_demo(window,cx)))) }
+        #[cfg(not(any(target_family="wasm",target_os="android",all(feature="scripting",not(target_os="android")))))]
+        {let _=cx;div()}
+    }
+    #[cfg(any(target_family="wasm",target_os="android",all(feature="scripting",not(target_os="android"))))]
+    pub(crate) fn start_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_cinema();
+        self.cancel_view_calculation();
+        self.requested_view = None;
+        self.exploded_view = false;
+        self.exploded_player=None;
+        self.start_music();
+        #[cfg(target_family = "wasm")]
+        crate::web_recovery::set_view_url("demo");
+        self.leave_dicom();
+        #[cfg(target_family="wasm")]
+        {let _=window; self.start_browser_demo(self.script_source.clone(),cx);}
+        #[cfg(all(feature="scripting",not(any(target_family="wasm",target_os="android"))))]
+        match crate::scripting::bundled_demo() {
+            Ok(path)=>self.start_script(&path,window,cx),
+            Err(error)=>{self.error=Some(format!("Cinema: {error:#}"));cx.notify();}
+        }
+        #[cfg(target_os="android")]
+        {
+            let portrait=window.viewport_size().width<window.viewport_size().height;
+            let source=if portrait {include_str!("../../../scripts/cinema-demo/android/portrait.json")} else {include_str!("../../../scripts/cinema-demo/android/wide.json")};
+            match serde_json::from_str::<Vec<brain_viewer_core::cinema::Cue>>(source)
+                .map_err(anyhow::Error::from).and_then(brain_viewer_core::cinema::Player::new) {
+                Ok(player)=>{
+                    self.cinema=Some(player);self.cinema_clock=web_time::Instant::now();
+                    self.active_view=0;self.animate=[false;3];self.animation_enabled=[false;3];
+                    self.error=None;
+                    if self.renderer.is_none() && !self.busy {self.cutaway_view=false;self.load(Model::All,cx);}
+                    self.prepare_views(cx);
+                }
+                Err(error)=>self.error=Some(format!("Cinema: {error:#}")),
+            }
+            cx.notify();
+        }
+    }
+    fn script_edit_button(&self, cx: &mut Context<Self>) -> Div {
+        div().child(self.button("cinema-edit","Edit script",false).disabled(self.script_loading)
+            .on_click(cx.listener(|this,_,window,cx|this.open_script_editor(window,cx))))
+    }
+    fn cancel_view_calculation(&mut self) {
+        if !self.loading && !self.preparing {return;}
+        #[cfg(target_family="wasm")]
+        crate::web_worker::cancel_reconstruction();
+        self.load_task.take();
+        self.preparation_task.take();
+        if self.loading {
+            self.generation+=1;
+            self.loading=false;
+            self.busy=false;
+        }
+        if self.preparing {self.prepared_threshold=None;}
+        self.preparing=false;
+        self.export_after_load=false;
+    }
+    fn enable_model_animation(&mut self) {
+        self.animate=[true;3];
+        self.animation_enabled=[true;3];
+        self.last_interaction=[None;3];
+        self.resuming=[false;3];
+        for camera in &mut self.cameras {camera.models=[Default::default();3];}
+        self.animation_bases=self.cameras;
+        self.animation_started=[web_time::Instant::now();3];
+        self.dirty=true;
+    }
+    fn request_view(&mut self, view: RequestedView, cx: &mut Context<Self>) {
+        let leaving_cinema=self.cinema.is_some() || self.script_loading;
+        self.stop_cinema();
+        if leaving_cinema && matches!(view,RequestedView::Model(_,false)) {self.enable_model_animation();}
+        self.cancel_view_calculation();
+        self.requested_view=Some(view);
+        self.export_status=None;
+        #[cfg(target_family="wasm")]
+        crate::web_recovery::set_view_url(view.query());
+        self.follow_requested_view(cx);
+        cx.notify();
+    }
+    fn view_is_cached(&mut self, view: RequestedView) -> bool {
+        let model=match view {RequestedView::Dicom|RequestedView::Exploded=>Model::All,RequestedView::Model(model,_)=>model};
+        self.view_cache.get(model,self.threshold_percent,self.phone_preview,model==Model::All).is_some()
+    }
+    fn follow_requested_view(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.script_loading {return;}
+        if self.preparing && self.requested_view.is_some_and(|view|!self.view_is_cached(view)) {return;}
+        if let Some(view)=self.requested_view.take() {
+            match view {
+                RequestedView::Model(model,cutaway)=>self.select_view(model,cutaway,cx),
+                RequestedView::Dicom=>self.open_dicom(cx),
+                RequestedView::Exploded=>self.open_exploded(cx),
+            }
+            cx.notify();
+        }
+    }
+    fn apply_exploded_layout(&mut self, portrait: bool) {
+        self.exploded_portrait=portrait;
+        self.animate=[false;3];self.animation_enabled=[false;3];
+        self.exploded_player=Some(brain_viewer_core::cinema::exploded_player(portrait).expect("valid exploded animation"));
+        self.exploded_clock=web_time::Instant::now();
+        let camera=Camera {zoom:2.8,cutaway_percent:0.,auto_fit:false,..Default::default()};
+        self.cameras=[camera;3];self.animation_bases=self.cameras;self.active_view=0;self.dirty=true;
+    }
+    fn tick_exploded(&mut self, cx: &mut Context<Self>) {
+        let now=web_time::Instant::now();let dt=now.duration_since(self.exploded_clock).as_secs_f64();self.exploded_clock=now;
+        if !self.exploded_view {return;}
+        let Some(player)=&mut self.exploded_player else {return;};
+        match player.tick(dt,self.busy || self.script_editor_open || self.renderer.is_none(),self.cameras[0]) {
+            Ok(Some(brain_viewer_core::cinema::Action::Camera(camera)))=>{self.cameras[0]=camera;self.change(cx);},
+            Err(error)=>{player.paused=true;self.error=Some(format!("Exploded animation: {error:#}"));cx.notify();},
+            _=>{},
+        }
+    }
+    fn exploded_controls(&self, cx: &mut Context<Self>) -> GroupBox {
+        let paused=self.exploded_player.as_ref().is_some_and(|p|p.paused);
+        self.controls_group("controls-exploded","Exploded animation",div().flex().flex_col().gap_2()
+            .child(div().flex().flex_wrap().gap_1()
+                .child(self.button("exploded-pause",if paused {"Resume"} else {"Pause"},false)
+                    .on_click(cx.listener(|this,_,_,cx| {if let Some(p)=&mut this.exploded_player {p.paused=!p.paused;}cx.notify();})))
+                .child(self.button("exploded-replay","Replay",false)
+                    .on_click(cx.listener(|this,_,_,cx| {this.apply_exploded_layout(this.exploded_portrait);cx.notify();}))))
+            .child("Layers separate, rotate and reassemble continuously. Drag to pause and inspect."))
+    }
+    fn open_exploded(&mut self, cx: &mut Context<Self>) {
+        self.select_view(Model::All,false,cx);
+        self.exploded_view=true;
+        self.apply_exploded_layout(self.exploded_portrait);
+        #[cfg(target_family="wasm")]
+        crate::web_recovery::set_view_url("exploded");
+        cx.notify();
+    }
+    fn select_view(&mut self, model: Model, cutaway: bool, cx: &mut Context<Self>) {
+        #[cfg(target_family="wasm")]
+        if !self.busy && !self.preparing && self.cinema.is_none() {
+            crate::web_recovery::set_view_url(if cutaway {"cutaway"} else {match model {
+                Model::All=>"scene",Model::Skin=>"skin",Model::Skull=>"skull",Model::Tissue=>"brain",Model::BrainMask=>"mask",
+            }});
+        }
+        if self.busy || (self.preparing && !self.view_is_cached(RequestedView::Model(model,cutaway))) || (!self.dicom_mode && !self.exploded_view && self.model == model && self.cutaway_view == cutaway && self.mesh.is_some() && self.error.is_none()) { return; }
+        self.leave_dicom();
+        self.exploded_view=false;
+        self.exploded_player=None;
+        self.cutaway_view = cutaway;
+        self.last_pointer = None;
+        self.drag_buttons=Default::default();
+        if self.cinema.is_some() {
+            self.slice_tool = true;
+            for camera in &mut self.cameras {
+                camera.slice = cutaway.then(Cutaway::default);
+                if cutaway {camera.models=[Default::default();3];}
+                camera.auto_fit = false;
+            }
+        } else if cutaway {
+            self.slice_tool = true;
+            self.animate = [false; 3];
+            self.animation_enabled = [false; 3];
+            let base = Camera { slice: Some(Cutaway::default()), zoom: 1.55, auto_fit: true, ..Camera::default() };
+            self.cameras = [base, Camera { yaw: -0.8, pitch: 0.45, ..base }, Camera { yaw: 2.3, pitch: -0.15, ..base }];
+        } else {
+            for camera in &mut self.cameras { camera.slice = None; camera.auto_fit = true; }
+            self.enable_model_animation();
+        }
+        self.load(model, cx);
+    }
+    fn view_navigation(&self, cx: &mut Context<Self>) -> Div {
+        div().flex().flex_wrap().items_center().gap_1().p_1().rounded_lg()
+            .bg(rgb(0x101d2e)).border_1().border_color(rgb(0x26364c))
+            .child(self.demo_button(cx))
+            .children([
+                ("nav-scene", "Scene", Model::All, false),
+                ("nav-cutaway", "Cutaway", Model::All, true),
+                ("nav-exploded", "Exploded", Model::All, false),
+                ("nav-skin", "Skin", Model::Skin, false),
+                ("nav-skull", "Skull", Model::Skull, false),
+                ("nav-brain", "Brain", Model::Tissue, false),
+            ].map(|(id,label,model,cutaway)| {
+                if id=="nav-exploded" {
+                    return self.button(id,label,self.requested_view.map_or(self.exploded_view,|view|view==RequestedView::Exploded))
+                        .on_click(cx.listener(|this,_,_,cx|this.request_view(RequestedView::Exploded,cx)));
+                }
+                let active = self.requested_view.map_or(!self.dicom_mode && !self.exploded_view && self.cutaway_view == cutaway && (self.model == model || (model == Model::Tissue && self.model == Model::BrainMask)),|view|view==RequestedView::Model(model,cutaway));
+                self.button(id,label,active)
+                    .on_click(cx.listener(move |this,_,_,cx| this.request_view(RequestedView::Model(model,cutaway),cx)))
+            }))
+            .child(self.button("nav-dicom","DICOM",self.requested_view.map_or(self.dicom_mode,|view|view==RequestedView::Dicom))
+                .on_click(cx.listener(|this,_,_,cx|this.request_view(RequestedView::Dicom,cx))))
+    }
+    /// One preparation pass per threshold, keeping the visible renderer alive.
+    fn prepare_views(&mut self, cx: &mut Context<Self>) {
+        if self.cinema.is_none() || self.busy || self.preparing || self.prepared_threshold == Some(self.threshold_percent.to_bits()) { return; }
+        self.preparing = true;
+        self.prepared_threshold = Some(self.threshold_percent.to_bits());
+        let threshold = self.threshold_percent;
+        let preview = self.phone_preview;
+        self.preparation_task=Some(cx.spawn(async move |this, cx| {
+            let models = [Model::All, Model::Skin, Model::Skull, Model::Tissue];
+            let total=models.len();
+            let mut failure = None;
+            let mut cancelled = false;
+            for (i, model) in models.into_iter().enumerate() {
+                if !this.update(cx, |this,_|this.cinema.is_some()).unwrap_or(false) {
+                    cancelled=true;
+                    break;
+                }
+                let slices = model == Model::All;
+                let Ok(cached) = this.update(cx, |this,cx| {
+                    this.preparation_status = format!("Preparing all views - {}/{total} - {}", i+1, model.title());
+                    cx.notify();
+                    this.view_cache.get(model,threshold,preview,slices).is_some()
+                }) else { break; };
+                if cached {
+                    cx.background_executor().timer(std::time::Duration::from_millis(1)).await;
+                    continue;
+                }
+                #[cfg(target_family="wasm")]
+                let result = crate::web_worker::reconstruct_prepared(model,threshold,slices,true).await
+                    .map(|(mesh,volume)| brain_viewer_core::view_cache::CachedView {mesh:Arc::new(mesh),volume:volume.map(Arc::new)});
+                #[cfg(not(target_family="wasm"))]
+                let result = cx.background_executor().spawn(async move {
+                    let mesh=crate::native_mesh::reconstruct(model,threshold)?;
+                    let volume=if slices {Some(Arc::new(brain_viewer_core::reconstruction::slice_volume(&mesh,threshold,false)?))} else {None};
+                    Ok::<_,anyhow::Error>(brain_viewer_core::view_cache::CachedView {mesh,volume})
+                }).await;
+                match result {
+                    Ok(view) => { if this.update(cx,|this,_|this.view_cache.insert(model,threshold,preview,view)).is_err() {break;} }
+                    Err(error) => {failure=Some(format!("View preparation: {error:#}. Other views can still load on demand."));break;}
+                }
+            }
+            #[cfg(target_family="wasm")]
+            crate::web_worker::finish_preparation();
+            let _=this.update(cx,|this,cx| {
+                this.preparing=false;
+                this.preparation_status=if cancelled {"View preparation stopped"} else {"All views prepared"}.into();
+                if cancelled {this.prepared_threshold=None;}
+                if let Some(error)=failure {this.error=Some(error);this.prepared_threshold=None;}
+                if this.threshold_percent.to_bits()!=threshold.to_bits() {this.load(this.model,cx);}
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+    fn load(&mut self, model: Model, cx: &mut Context<Self>) {
+        if self.busy || (self.preparing && !self.view_is_cached(RequestedView::Model(model,self.cutaway_view))) {
+            return;
+        }
+        self.clear_transition();
+        if self.cinema.is_some() {self.transition_image=self.images[0].clone();}
         self.busy = true;
+        self.loading = true;
         self.generation += 1;
         self.rendering = false;
-        if self.model != model {
+        if self.model != model && self.cinema.is_none() {
             for camera in &mut self.cameras {
                 camera.zoom = if matches!(model, Model::All | Model::Skin | Model::Skull) {
                     1.55
@@ -225,15 +731,22 @@ impl Viewer {
                 camera.pan = [0.; 2];
             }
         }
+        if self.cutaway_view && model != Model::All {
+            self.cutaway_view = false;
+            for camera in &mut self.cameras { camera.slice = None; }
+        }
         self.model = model;
+        for camera in &mut self.cameras {
+            camera.model_override=match model {Model::Skin=>Some(1),Model::Skull=>Some(2),_=>None};
+        }
+        #[cfg(target_family = "wasm")]
+        crate::web_recovery::set_view_url(if self.cinema.is_some() || self.script_loading {"demo"} else if self.exploded_view {"exploded"} else if self.dicom_mode {"dicom"} else if self.cutaway_view { "cutaway" } else { match model {
+            Model::All => "scene", Model::Skin => "skin", Model::Skull => "skull", Model::Tissue => "brain", Model::BrainMask => "mask",
+        }});
         self.error = None;
         self.renderer = None;
         self.camera_fit = None;
-        for image in &mut self.images {
-            if let Some(image) = image.take() {
-                self.retired_images.push(image);
-            }
-        }
+        // Keep the previous image until the replacement's first frame is ready.
         self.mesh = None;
         self.details = if model == Model::Skull {
             "Segmenting the skull locally in Rust from the embedded MRI...".into()
@@ -244,14 +757,63 @@ impl Viewer {
             )
         };
         let threshold = self.threshold_percent;
+        let cutaway = self.cutaway_view;
+        let slices = model == Model::All;
+        let preview = self.phone_preview;
+        let cached = self.view_cache.get(model,threshold,preview,slices);
+        #[cfg(target_family = "wasm")]
+        if cached.is_some() { crate::web_worker::report_cache_hit(); }
+        let early_dicom = self.dicom_mode && cached.is_none() && self.slice_volume.is_none();
+        let generation = self.generation;
         #[cfg(not(target_family = "wasm"))]
-        let reconstruction = cx.background_spawn(async move { crate::native_mesh::reconstruct(model,threshold) });
-        cx.spawn(async move |this, cx| {
+        if early_dicom {
+            let preview = cx.background_spawn(async { brain_viewer_core::reconstruction::dicom_preview() });
+            cx.spawn(async move |this, cx| {
+                if let Ok((volume,bounds))=preview.await {
+                    let _=this.update(cx,|this,cx| {
+                        if this.dicom_mode && this.generation==generation && this.renderer.is_none() {
+                            this.slice_volume=Some(Arc::new(volume));
+                            this.dicom_world_bounds=bounds;
+                            this.dicom_last_cut=None;
+                            cx.notify();
+                        }
+                    });
+                }
+            }).detach();
+        }
+        #[cfg(not(target_family = "wasm"))]
+        let reconstruction = cx.background_spawn(async move {
+            if let Some(cached)=cached { return Ok::<_,anyhow::Error>(cached); }
+            let mesh = crate::native_mesh::reconstruct(model,threshold)?;
+            let volume = if slices { Some(Arc::new(brain_viewer_core::reconstruction::slice_volume(&mesh,threshold,false)?)) } else { None };
+            Ok(brain_viewer_core::view_cache::CachedView {mesh,volume})
+        });
+        self.load_task=Some(cx.spawn(async move |this, cx| {
             let result = async {
                 #[cfg(target_family = "wasm")]
-                let mesh = Arc::new(crate::web_worker::reconstruct(model, threshold).await?);
+                let loaded = if let Some(cached)=cached { cached } else {
+                    if early_dicom {
+                        if let Ok((volume,bounds))=crate::web_worker::dicom_preview().await {
+                            let _=this.update(cx,|this,cx| {
+                                if this.dicom_mode && this.generation==generation && this.renderer.is_none() {
+                                    this.slice_volume=Some(Arc::new(volume));
+                                    this.dicom_world_bounds=bounds;
+                                    this.dicom_last_cut=None;
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    }
+                    let (mesh,volume) = if early_dicom {
+                        let result=crate::web_worker::reconstruct_prepared(model,threshold,slices,true).await;
+                        crate::web_worker::finish_preparation();
+                        result?
+                    } else {crate::web_worker::reconstruct(model,threshold,slices).await?};
+                    brain_viewer_core::view_cache::CachedView {mesh:Arc::new(mesh),volume:volume.map(Arc::new)}
+                };
                 #[cfg(not(target_family = "wasm"))]
-                let mesh = reconstruction.await?;
+                let loaded = reconstruction.await?;
+                let mesh=&loaded.mesh;
                 let info = format!(
                     "{} triangles · {:0.1} × {:0.1} × {:0.1} mm · {}",
                     mesh.indices.len() / 3,
@@ -268,37 +830,48 @@ impl Viewer {
                 let info = if crate::web_worker::phone_preview() {
                     format!("{info} · Phone preview; STL downloads use full resolution")
                 } else { info };
-                let renderer = Renderer::new(&mesh).await?;
+                let renderer = Renderer::new_with_slices(mesh,if cutaway {loaded.volume.as_deref()} else {None}).await?;
                 #[cfg(target_family = "wasm")]
                 crate::web_worker::report_memory();
-                Ok::<_, anyhow::Error>((renderer, info, mesh))
+                Ok::<_, anyhow::Error>((renderer, info, loaded))
             }
             .await;
             let _ = this.update(cx, |this, cx| {
+                if this.generation != generation {return;}
+                this.loading = false;
                 this.busy = false;
                 match result {
-                    Ok((renderer, info, mesh)) => {
-                        this.mesh = Some(mesh);
+                    Ok((renderer, info, loaded)) => {
+                        this.mesh = Some(loaded.mesh.clone());
+                        this.slice_volume=if this.dicom_mode {loaded.volume.clone()} else {None};
+                        this.dicom_last_cut=None;
+                        this.dicom_world_bounds=loaded.mesh.vertices.iter().fold([[f32::INFINITY;3],[f32::NEG_INFINITY;3]],|mut bounds,v| {
+                            for axis in 0..3 {bounds[0][axis]=bounds[0][axis].min(v.position[axis]);bounds[1][axis]=bounds[1][axis].max(v.position[axis]);} bounds
+                        });
+                        this.view_cache.insert(model,threshold,preview,loaded);
                         this.details = info;
                         this.camera_fit = Some(renderer.camera_fit());
                         this.renderer = Some(renderer);
                         this.animation_bases = this.cameras;
                         this.animation_started = [web_time::Instant::now(); 3];
                         this.dirty = true;
+                        this.prepare_views(cx);
                         if this.export_after_load {
                             this.export_after_load = false;
                             this.export(cx);
                         }
                     }
                     Err(error) => {
+                        this.clear_transition();
                         this.export_after_load = false;
-                        this.error = Some(format!("{error:#}"));
+                        if let Some(player)=&mut this.cinema {player.paused=true;}
+                        let previous = if this.images.iter().any(Option::is_some) { " The previous view remains visible." } else { "" };
+                        this.error = Some(format!("{error:#}{previous}"));
                     }
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
         cx.notify();
     }
     fn paint(&mut self, cx: &mut Context<Self>) {
@@ -335,8 +908,18 @@ impl Viewer {
                 }
                 this.rendering = false;
                 this.renderer = Some(renderer);
+                // A resize or panel-count change invalidates an in-flight readback.
+                // Keep the displayed frame until its correctly sized replacement arrives.
+                if this.render_size != [width,height] || this.view_count != count {
+                    this.dirty = true;
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(frames) => {
+                        if this.transition_image.is_some() && this.transition_started.is_none() {
+                            this.transition_started=Some(web_time::Instant::now());
+                        }
                         for (i, mut rgba) in frames.into_iter().enumerate() {
                             for p in rgba.chunks_exact_mut(4) {
                                 p.swap(0, 2);
@@ -344,7 +927,9 @@ impl Viewer {
                             let buffer =
                                 image::RgbaImage::from_raw(width, height, rgba).expect("RGBA size");
                             if let Some(old) = this.images[i].take() {
-                                this.retired_images.push(old);
+                                if !this.transition_image.as_ref().is_some_and(|image|Arc::ptr_eq(image,&old)) {
+                                    this.retired_images.push(old);
+                                }
                             }
                             this.images[i] = Some(Arc::new(RenderImage::new(smallvec::smallvec![
                                 image::Frame::new(buffer)
@@ -352,6 +937,8 @@ impl Viewer {
                         }
                     }
                     Err(error) => {
+                        this.clear_transition();
+                        if let Some(player)=&mut this.cinema {player.paused=true;}
                         this.error = Some(format!("{error:#}"));
                         this.animate = [false; 3];
                     }
@@ -362,12 +949,18 @@ impl Viewer {
         .detach();
     }
     fn manual_change(&mut self, cx: &mut Context<Self>) {
+        if let Some(p)=&mut self.exploded_player {p.paused=true;}
+        if let Some(player)=&mut self.cinema {player.paused=true;}
         self.animate[self.active_view] = false;
         self.last_interaction[self.active_view] = Some(web_time::Instant::now());
         self.cameras[self.active_view].auto_fit = false;
         self.change(cx);
     }
+    fn model_animation_enabled(&self)->bool {
+        if self.exploded_view {self.exploded_player.as_ref().is_some_and(|p|!p.paused)} else {self.animation_enabled[self.active_view]}
+    }
     fn toggle_animation(&mut self, cx: &mut Context<Self>) {
+        if self.exploded_view {if let Some(p)=&mut self.exploded_player {p.paused=!p.paused;}cx.notify();return;}
         let i = self.active_view;
         self.animation_enabled[i] = !self.animation_enabled[i];
         self.animate[i] = self.animation_enabled[i];
@@ -391,6 +984,11 @@ impl Viewer {
         if let Some(motion) = self.touches[i].apply(event) {
             match motion {
                 crate::touch::Motion::Orbit(d) => {
+                    if self.cutaway_view && self.slice_tool {
+                        if let Some(slice)=&mut self.cameras[i].slice { slice.drag(d[0],d[1],crate::touch::height(i)); }
+                        self.change(cx);
+                        return;
+                    }
                     self.cameras[i].yaw -= d[0] * 0.008;
                     self.cameras[i].pitch =
                         (self.cameras[i].pitch + d[1] * 0.008).clamp(-1.56, 1.56);
@@ -417,13 +1015,14 @@ impl Viewer {
         let model = self.model.export_model();
         let threshold = self.threshold_percent;
         let cut = self.cameras[self.active_view].cutaway_percent;
-        let filename = if model == Model::All {
+        let quarter = self.export_cut();
+        let filename = if let Some(quarter) = quarter { Self::cut_filename(quarter, threshold) } else if model == Model::All {
             format!("scene-cutaway-{cut:03.0}pct-threshold-{threshold:02.0}-life-size-mm.stl")
         } else { model.export_filename(threshold) };
         self.busy = true;
         self.export_status = Some("Calculating STL in a temporary worker…".into());
         cx.spawn(async move |this, cx| {
-            let result = crate::web_worker::export_stl(model, threshold, cut, &filename).await;
+            let result = crate::web_worker::export_stl(model, threshold, cut, &filename, quarter).await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 this.export_status = Some(match result { Ok(status) => status, Err(e) => format!("Export failed: {e:#}") });
@@ -452,12 +1051,15 @@ impl Viewer {
             self.busy = true;
             let threshold = self.threshold_percent;
             let cut = self.cameras[self.active_view].cutaway_percent;
-            let filename =
-                format!("scene-cutaway-{cut:03.0}pct-threshold-{threshold:02.0}-life-size-mm.stl");
+            let quarter = self.export_cut();
+            let filename = if let Some(quarter) = quarter { Self::cut_filename(quarter, threshold) } else {
+                format!("scene-cutaway-{cut:03.0}pct-threshold-{threshold:02.0}-life-size-mm.stl") };
             self.export_status =
                 Some("Preparing capped scene STL at the current cutaway...".into());
             let task = cx.background_spawn(async move {
-                brain_viewer_core::reconstruction::reconstruct_scene(&mesh, threshold, cut)
+                if let Some(quarter) = quarter {
+                    brain_viewer_core::reconstruction::reconstruct_quarter(&mesh, threshold, quarter)
+                } else { brain_viewer_core::reconstruction::reconstruct_scene(&mesh, threshold, cut) }
             });
             cx.spawn(async move |this, cx| {
                 let result = task.await;
@@ -522,6 +1124,71 @@ impl Viewer {
             cx.notify();
         }
     }
+    fn cutaway_actions(&self, cx: &mut Context<Self>) -> Div {
+        let selected = self.cameras[self.active_view].slice.unwrap_or_default().quarter;
+        let weak = cx.entity().downgrade();
+        div().flex().flex_wrap().gap_1()
+            .child(self.button("cut-quarter", format!("Remove: {}", selected.label()), false)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for quarter in Quarter::ALL {
+                        let weak = weak.clone();
+                        menu = menu.item(PopupMenuItem::new(quarter.label()).checked(quarter == selected)
+                            .on_click(move |_, _, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    for camera in &mut this.cameras {
+                                        if let Some(slice) = &mut camera.slice { slice.quarter = quarter; }
+                                    }
+                                    this.manual_change(cx);
+                                });
+                            }));
+                    }
+                    menu
+                }))
+            .child(self.button("cut-stl", "Download STL", false)
+                .disabled(self.busy || self.preparing || self.mesh.is_none())
+                .on_click(cx.listener(|this, _, _, cx| this.export(cx))))
+    }
+    fn export_cut(&self) -> Option<Cutaway> {
+        if self.cutaway_view || self.dicom_mode { self.cameras[self.active_view].slice } else { None }
+    }
+    fn cut_filename(cut: Cutaway, threshold: f32) -> String {
+        format!("cutaway-{}-x{:.0}-z{:.0}-y{}-threshold{threshold:.0}-life-size-mm.stl",
+            cut.quarter.slug(), (cut.offset[0]+1.)*50., (cut.offset[1]+1.)*50.,
+            cut.height.map(|y| format!("{:.0}",(y+1.)*50.)).unwrap_or_else(|| "all".into()))
+    }
+    fn controls_group(&self, id: &'static str, title: &'static str, content: impl IntoElement) -> GroupBox {
+        let mut spacing=div().p_2().gap_2();
+        GroupBox::new().id(id).title(title).outline().text_xs().gap_1()
+            .content_style(spacing.style().clone()).child(content)
+    }
+    fn cutaway_controls(&self, cx: &mut Context<Self>) -> GroupBox {
+        let surface=self.cameras[self.active_view].slice.unwrap_or_default().surface;
+        self.controls_group("controls-cutaway","Cut surface",div().flex().flex_col().gap_2()
+            .child(div().flex().flex_wrap().gap_1().children([
+                ("slice-model","Model",Surface::Model),
+                ("slice-dicom","DICOM",Surface::Dicom),
+                ("slice-both","Both",Surface::Both),
+            ].map(|(id,label,mode)|self.button(id,label,surface==mode)
+                .on_click(cx.listener(move |this,_,_,cx| {
+                    if let Some(slice)=&mut this.cameras[this.active_view].slice {slice.surface=mode;}
+                    this.manual_change(cx);
+                })))))
+            .child(div().flex().flex_wrap().gap_1()
+                .child(self.button("slice-tool",if self.slice_tool {"Drag: slice"} else {"Drag: rotate"},self.slice_tool)
+                    .on_click(cx.listener(|this,_,_,cx| {this.slice_tool=!this.slice_tool;cx.notify();})))
+                .child(self.button("slice-reset","Reset quarter",false)
+                    .on_click(cx.listener(|this,_,_,cx| {
+                        if let Some(slice)=&mut this.cameras[this.active_view].slice {slice.offset=[0.;2];}
+                        this.manual_change(cx);
+                    })))
+                .child(self.button("slice-fit","Fit",false).ghost()
+                    .on_click(cx.listener(|this,_,_,cx| {
+                        this.cameras[this.active_view].auto_fit=true;this.change(cx);
+                    }))))
+            .child(self.cutaway_actions(cx))
+            .child(div().text_xs().text_color(rgb(0x8fa4bf)).child(
+                "Left-drag: slice · Right-drag: rotate · Left+right-drag: pan · Scroll: zoom")))
+    }
     fn scene_panel(&self, i: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         div()
             .id(SharedString::from(format!("view-{i}")))
@@ -539,7 +1206,7 @@ impl Viewer {
             } else {
                 0x202c40
             }))
-            .when(self.controls_visible, |view| {
+            .when(self.controls_visible && !self.dicom_mode, |view| {
                 view.child(
                     self.button(
                         if i == 0 {
@@ -586,46 +1253,58 @@ impl Viewer {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            if this.active_view!=i || this.last_pointer.is_none() {this.drag_buttons=Default::default();}
                             this.active_view = i;
                             this.animate[i] = false;
                             this.last_interaction[i] = Some(web_time::Instant::now());
                             this.last_pointer = Some(e.position);
-                            this.pan_drag = e.modifiers.shift;
+                            this.drag_buttons.left=true;
                             cx.notify();
                         }),
                     )
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            if this.active_view!=i || this.last_pointer.is_none() {this.drag_buttons=Default::default();}
                             this.active_view = i;
                             this.animate[i] = false;
                             this.last_interaction[i] = Some(web_time::Instant::now());
                             this.last_pointer = Some(e.position);
-                            this.pan_drag = true;
+                            this.drag_buttons.right=true;
                             cx.notify();
                         }),
                     )
                     .on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, _| {
-                            this.last_pointer = None;
+                        cx.listener(move |this, e:&MouseUpEvent, _, _| {
+                            this.drag_buttons.left=false;
+                            this.last_pointer = this.drag_buttons.right.then_some(e.position);
                             this.last_interaction[i] = Some(web_time::Instant::now());
                         }),
                     )
                     .on_mouse_up(
                         MouseButton::Right,
-                        cx.listener(move |this, _, _, _| {
-                            this.last_pointer = None;
+                        cx.listener(move |this, e:&MouseUpEvent, _, _| {
+                            this.drag_buttons.right=false;
+                            this.last_pointer = this.drag_buttons.left.then_some(e.position);
                             this.last_interaction[i] = Some(web_time::Instant::now());
                         }),
                     )
+                    .on_mouse_up_out(MouseButton::Left,cx.listener(|this,_,_,_| {this.drag_buttons.left=false;this.last_pointer=None;}))
+                    .on_mouse_up_out(MouseButton::Right,cx.listener(|this,_,_,_| {this.drag_buttons.right=false;this.last_pointer=None;}))
                     .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
-                        if e.dragging() {
+                        if e.pressed_button.is_none() {this.drag_buttons=Default::default();}
+                        let motion=this.drag_buttons.motion(this.cutaway_view,this.slice_tool,e.modifiers.shift);
+                        if motion!=crate::drag::Motion::None {
                             if let Some(last) = this.last_pointer {
                                 this.active_view = i;
                                 let dx = f32::from(e.position.x - last.x);
                                 let dy = f32::from(e.position.y - last.y);
-                                if this.pan_drag {
+                                if motion==crate::drag::Motion::Slice {
+                                    if let Some(slice) = &mut this.cameras[i].slice {
+                                        slice.drag(dx,dy,crate::touch::height(i));
+                                    }
+                                } else if motion==crate::drag::Motion::Pan {
                                     let k = 2. * this.cameras[i].zoom / crate::touch::height(i);
                                     this.cameras[i].pan[0] += dx * k;
                                     this.cameras[i].pan[1] -= dy * k;
@@ -648,6 +1327,8 @@ impl Viewer {
                         this.manual_change(cx);
                     }))
                     .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
+                        if this.controls_visible && !e.modifiers.control {return;}
+                        cx.stop_propagation();
                         this.active_view = i;
                         let d = e.delta.pixel_delta(px(16.));
                         if e.modifiers.shift {
@@ -676,6 +1357,13 @@ impl Viewer {
                                 .object_fit(ObjectFit::Contain),
                         )
                     })
+                    .when(i==0, |view|view.when_some(self.transition_image.clone(),|view,image| {
+                        let elapsed=self.transition_started.map_or(0.,|start|start.elapsed().as_secs_f32());
+                        let t=(elapsed/0.7).clamp(0.,1.);
+                        let opacity=1.-t*t*(3.-2.*t);
+                        view.child(div().absolute().size_full().opacity(opacity)
+                            .child(img(image).absolute().size_full().object_fit(ObjectFit::Contain)))
+                    }))
                     .when(self.images[i].is_none(), |view| {
                         view.child("Calculating scene from embedded DICOMs…")
                     }),
@@ -887,37 +1575,56 @@ impl Viewer {
             .child(div().text_xs().child(format!("{}px · up to {} FPS{}", budget.max_edge as u32, 1000 / budget.frame_ms,
                 if self.render_mode == crate::render_mode::RenderMode::Automatic && self.phone_preview { " · phone-safe auto" } else { "" })))
     }
+    fn start_music(&mut self) {
+        #[cfg(target_family="wasm")]
+        if !self.music.playing && !crate::music::gesture_active() { return; }
+        if self.music.muted { self.music.mute(); }
+        if self.music.volume == 0 { self.music.change_volume(40); }
+        if !self.music.playing { self.music.toggle(); }
+    }
+    fn compact_music_button(&self, cx: &mut Context<Self>) -> Button {
+        let audible = self.music.playing && !self.music.muted && self.music.volume > 0;
+        let color = if audible { 0xef4444 } else { 0x3b82f6 };
+        let foreground = if audible { 0xffb4b4 } else { 0x9ecbff };
+        let label = if audible { "Mute" } else if cfg!(target_family="wasm") && !self.music.playing { "Click to play" } else { "Play" };
+        self.button("quick-music", label, false)
+            .custom(ButtonCustomVariant::new(cx).color(rgb(color).into())
+                .foreground(rgb(foreground).into()).hover(rgb(if audible {0x7f1d1d} else {0x1e3a8a}).into())
+                .active(rgb(if audible {0x991b1b} else {0x1d4ed8}).into()))
+            .on_click(cx.listener(move |this,_,_,cx| {
+                if audible { this.music.mute(); } else { this.start_music(); }
+                cx.notify();
+            }))
+    }
     fn top_bar(&self, cx: &mut Context<Self>) -> Div {
-        let bar = div()
-            .flex()
-            .flex_wrap()
-            .gap_1()
-            .items_center()
-            .child(div().text_sm().child("Visible Dave"))
-            .child(
-                self.button("github", "GitHub", false)
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.open_url("https://github.com/davehorner/1-visible-dave")
-                    })),
-            )
-            .child(
-                self.button(
-                    "toggle-controls",
-                    if self.controls_visible {
-                        "Hide controls"
-                    } else {
-                        "Show controls"
-                    },
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.controls_visible = !this.controls_visible;
-                    this.render_menu = false;
-                    cx.notify();
-                })),
-            );
-        let bar = bar.child(self.music_badge()).when(self.controls_visible, |bar| bar.child(self.render_controls(cx)).child(self.music_controls(cx)));
-        bar
+        div().flex().flex_col().gap_2()
+            .child(div().flex().items_center().justify_between().gap_2()
+                .child(div().flex().items_center().gap_2()
+                    .child(div().flex().items_center().justify_center().w(px(32.)).h(px(32.))
+                        .rounded_lg().bg(rgb(0x163c3c)).text_color(rgb(0x79e3cf))
+                        .text_xs().font_weight(FontWeight::SEMIBOLD).child("VD"))
+                    .child(div().flex().flex_col()
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Visible Dave"))
+                        ))
+                .child(div().flex().gap_1()
+                    .child(self.compact_music_button(cx))
+                    .child(self.button("toggle-controls", if self.controls_visible {"Less"} else {"Controls"}, self.controls_visible)
+                        .on_click(cx.listener(|this,_,_,cx| {
+                            this.controls_visible=!this.controls_visible; this.page_scroll.set_offset(point(px(0.),px(0.))); this.render_menu=false; cx.notify();
+                        })))
+                    .child(self.button("github","GitHub",false).ghost()
+                        .on_click(cx.listener(|_,_,_,cx| cx.open_url("https://github.com/davehorner/1-visible-dave"))))))
+            .child(self.view_navigation(cx))
+            .when(self.cinema.is_some(), |bar| bar.child(self.cinema_controls(cx)))
+            .when(self.music.playing || self.music.network_status().active, |bar|bar.child(self.music_badge()))
+            .when(self.controls_visible, |bar|bar.child(
+                div().flex().flex_col().gap_3().py_2()
+                    .child(self.controls_group("controls-rendering","Rendering",self.render_controls(cx)))
+                    .child(self.controls_group("controls-music","Music",self.music_controls(cx)))
+                    .child(self.controls_group("controls-network","Music connection",self.network_controls(cx)))
+                    .when(self.exploded_view,|view|view.child(self.exploded_controls(cx)))
+                    .when(self.dicom_mode,|view|view.child(self.dicom_controls(cx)))
+                    .when(self.cutaway_view && !self.dicom_mode,|view|view.child(self.cutaway_controls(cx)))))
     }
     fn music_badge(&self) -> Div {
         let session = self.music.network_status();
@@ -953,7 +1660,7 @@ impl Viewer {
                     self.button(("music-choice", i), song.title, self.music.selected == i)
                         .on_click(cx.listener(move |this, _, _, cx| { this.music.select(i); this.music_menu = false; cx.notify(); }))
                 }))))
-            .child(self.network_controls(cx))
+
     }
     #[cfg(target_family="wasm")]
     fn network_controls(&self,cx:&mut Context<Self>)->Div {
@@ -1015,7 +1722,7 @@ impl Viewer {
             .when(s.active && (s.alternating || s.group_performance), |v| v.child(format!("Bar {} · {}", s.bar + 1, s.turn)))
             .when_some(s.drift_ms, |v, drift| v.child(format!("Estimated drift {drift:+.1} ms")))
     }
-    fn compact_header(&self, cx: &mut Context<Self>) -> Div {
+    fn compact_view_controls(&self, cx: &mut Context<Self>) -> Div {
         let details = self
             .mesh
             .as_ref()
@@ -1034,22 +1741,7 @@ impl Viewer {
             .flex_col()
             .p_3()
             .gap_1()
-            .child(self.top_bar(cx))
             .child(div().text_xs().text_color(rgb(0xa9bbcf)).child(details))
-            .child(
-                div().flex().flex_wrap().gap_1().children(
-                    [
-                        ("mobile-all", "All layers", Model::All),
-                        ("mobile-skin", "Skin", Model::Skin),
-                        ("mobile-skull", "Skull", Model::Skull),
-                        ("mobile-brain", "Brain", Model::Tissue),
-                    ]
-                    .map(|(id, label, model)| {
-                        self.button(id, label, self.model == model)
-                            .on_click(cx.listener(move |this, _, _, cx| this.load(model, cx)))
-                    }),
-                ),
-            )
             .when(self.model == Model::All, |view| {
                 view.child(
                     div()
@@ -1250,19 +1942,11 @@ impl Viewer {
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
         active: bool,
-    ) -> Stateful<Div> {
-        div()
-            .id(id)
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .cursor_pointer()
-            .text_xs()
-            .bg(rgb(if active { 0x2d637b } else { 0x202c40 }))
-            .text_color(rgb(0xe5edf7))
-            .hover(|s| s.bg(rgb(0x35516b)))
-            .child(label.into())
+    ) -> Button {
+        Button::new(id).label(label).small().rounded(px(8.))
+            .when(active, |button| button.primary().selected(true))
     }
+
 }
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1292,10 +1976,13 @@ impl Render for Viewer {
                 }
             });
         }
+        crate::touch::set_scene_input_enabled(!self.script_editor_open && !self.controls_visible);
         let width = f32::from(window.viewport_size().width) - safe.1 - safe.3;
         let height = f32::from(window.viewport_size().height) - safe.0 - safe.2;
-        let vertical = height >= 650. && height > width * 1.25;
-        let count = if vertical || width >= 1700. {
+        let portrait=height>width;
+        if self.exploded_view && portrait!=self.exploded_portrait {self.apply_exploded_layout(portrait);}
+        let vertical = !self.dicom_mode && !self.exploded_view && height >= 650. && height > width * 1.25;
+        let count = if self.cutaway_view || self.exploded_view || self.cinema.is_some() { 1 } else if vertical || width >= 1700. {
             3
         } else if width >= 1050. {
             2
@@ -1307,6 +1994,10 @@ impl Render for Viewer {
             self.dirty = true;
         }
         if count != self.view_count {
+            // Hidden panels must not reappear with a frame from an older view.
+            for image in &mut self.images[count.min(self.view_count)..] {
+                if let Some(old)=image.take() {self.retired_images.push(old);}
+            }
             self.view_count = count;
             self.active_view = self.active_view.min(count - 1);
             self.dirty = true;
@@ -1323,20 +2014,22 @@ impl Render for Viewer {
             38.
         } else {
             0.
-        } + if self.error.is_some() { 38. } else { 0. };
-        let content_height = (height - self.header_bottom - reserve_now).max(120.);
-        self.panel_extent = if vertical {
+        } + if self.error.is_some() { 38. } else { 0. } + 28.;
+        let expanded_height=(height*0.85).clamp(360.,1000.)
+            .max(if vertical {count as f32*300.+4.*(count-1) as f32} else if self.dicom_mode {600.} else {360.});
+        let content_height = if self.controls_visible {expanded_height} else {(height - self.header_bottom - reserve_now).max(120.)};
+        self.panel_extent = if self.dicom_mode {content_height/2.-2.} else if vertical {
             (content_height - 4. * (count - 1) as f32) / count as f32
         } else {
             content_height
         };
-        let panel_width = if vertical {
+        let panel_width = if self.dicom_mode {width/2.-2.} else if vertical {
             width
         } else {
             (width - 4. * (count - 1) as f32) / count as f32
         };
         let panel_height =
-            (self.panel_extent - if self.controls_visible { 26. } else { 0. }).max(64.);
+            (self.panel_extent - if self.dicom_mode {24.} else if self.controls_visible { 26. } else { 0. }).max(64.);
         let max_size = self.render_budget().max_edge;
         let scale = (max_size / panel_width.max(panel_height)).min(window.scale_factor());
         let size = [
@@ -1347,13 +2040,13 @@ impl Render for Viewer {
             self.render_size = size;
             self.dirty = true;
         }
+        self.refresh_dicom();
         self.paint(cx);
         let header = div()
             .flex()
             .flex_col()
             .gap_1()
             .p_2()
-            .child(self.top_bar(cx))
             .child(
                 div()
                     .text_xs()
@@ -1365,25 +2058,6 @@ impl Render for Viewer {
                     .flex()
                     .flex_wrap()
                     .gap_1()
-                    .children(
-                        [
-                            ("all", "All layers (cutaway)", Model::All),
-                            ("skin", "Skin", Model::Skin),
-                            ("skull", "Skull", Model::Skull),
-                        ]
-                        .map(|(id, label, model)| {
-                            self.button(id, label, self.model == model)
-                                .on_click(cx.listener(move |this, _, _, cx| this.load(model, cx)))
-                        }),
-                    )
-                    .child(
-                        self.button(
-                            "tissue",
-                            "Detailed intensity surface",
-                            self.model == Model::Tissue,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.load(Model::Tissue, cx))),
-                    )
                     .child(
                         self.button(
                             "mask",
@@ -1571,7 +2245,7 @@ impl Render for Viewer {
             }));
         let compact = f32::from(window.viewport_size().width) < 600.;
         let header = if compact {
-            self.compact_header(cx)
+            self.compact_view_controls(cx)
         } else {
             header
         };
@@ -1583,12 +2257,12 @@ impl Render for Viewer {
                 .child(
                     self.button(
                         "animate",
-                        if self.animation_enabled[self.active_view] {
+                        if self.model_animation_enabled() {
                             "Animate: on"
                         } else {
                             "Animate: off"
                         },
-                        self.animation_enabled[self.active_view],
+                        self.model_animation_enabled(),
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_animation(cx))),
                 )
@@ -1615,6 +2289,7 @@ impl Render for Viewer {
                 .child(
                     self.button("reset-camera", "Reset view", false)
                         .on_click(cx.listener(|this, _, _, cx| {
+                            if this.exploded_view {this.apply_exploded_layout(this.exploded_portrait);cx.notify();return;}
                             let i = this.active_view;
                             let cut = this.cameras[i].cutaway_percent;
                             this.cameras[i] = Camera {
@@ -1677,17 +2352,19 @@ impl Render for Viewer {
                 ),
             )
         });
-        let header = if self.controls_visible {
-            header
+        let header = if self.controls_visible && !self.dicom_mode && !self.cutaway_view {
+            div().flex().flex_col().gap_3().p_2().child(self.top_bar(cx))
+                .child(self.controls_group("controls-view","View and export",header))
         } else {
             div().p_2().child(self.top_bar(cx))
         };
         let weak = cx.entity().downgrade();
+        let page_scroll=self.page_scroll.clone();
         let header = header.flex_shrink_0().relative().child(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, _, cx| {
-                    let bottom = f32::from(bounds.origin.y + bounds.size.height);
+                    let bottom = f32::from(bounds.origin.y + bounds.size.height)-f32::from(page_scroll.offset().y);
                     let _ = weak.update(cx, |this, cx| {
                         if (this.header_bottom - bottom).abs() > 0.5 {
                             this.header_bottom = bottom;
@@ -1712,23 +2389,52 @@ impl Render for Viewer {
             38.
         } else {
             0.
-        } + if self.error.is_some() { 38. } else { 0. };
-        let view_height =
-            (f32::from(window.viewport_size().height) - self.header_bottom - reserve - safe.2).max(120.);
+        } + if self.error.is_some() { 38. } else { 0. } + 28.;
+        let view_height = if self.controls_visible {expanded_height} else {
+            (f32::from(window.viewport_size().height) - self.header_bottom - reserve - safe.2).max(120.)
+        };
         let viewport = div()
             .flex()
+            .when(!self.controls_visible,|view|view.flex_grow(1.))
             .when(self.vertical_views, |view| view.flex_col())
             .gap_1()
             .h(px(view_height))
             .flex_shrink_0()
             .min_h_0()
             .w_full()
-            .children((0..self.view_count).map(|i| self.scene_panel(i, cx)));
-        div().flex().flex_col().size_full().font_family("Inter").bg(rgb(0x101827)).text_color(rgb(0xe5edf7))
+            .when(!self.dicom_mode,|view|view.children((0..self.view_count).map(|i|self.scene_panel(i,cx))))
+            .when(self.dicom_mode,|view|view.flex_col()
+                .child(div().flex().flex_1().min_h_0().gap_1().child(self.dicom_panel(0,cx)).child(self.dicom_panel(2,cx)))
+                .child(div().flex().flex_1().min_h_0().gap_1().child(self.dicom_panel(1,cx))
+                    .child(div().flex().flex_col().flex_1().min_w_0().min_h_0()
+                        .child(div().text_xs().h(px(24.)).px_2().child("3D cutaway - orbit / drag to slice"))
+                        .child(self.scene_panel(0,cx)))));
+        div().relative().flex().flex_col().size_full().font_family("Inter").bg(rgb(0x0c1422)).text_color(rgb(0xe5edf7))
             .pt(px(safe.0)).pr(px(safe.1)).pb(px(safe.2)).pl(px(safe.3))
-            .child(header).child(viewport)
+            .child(div().relative().flex_1().min_h_0().w_full().child(
+                div().id("viewer-page-scroll").size_full().overflow_y_scroll().track_scroll(&self.page_scroll)
+                    .child(div().flex().flex_col().min_h_full().w_full()
+                        .child(header).child(viewport)
             .when_some(self.error.clone(),|view,error|view.child(div().p_3().text_color(rgb(0xffb6ab)).child(error)))
             .when_some(self.export_status.clone().filter(|_|self.controls_visible),|view,status|view.child(div().p_3().text_xs().child(status)))
-            .when(self.controls_visible,|view|view.child(div().p_3().text_xs().text_color(rgb(0xa9bbcf)).child(if compact {"One finger: orbit · Two fingers: pinch / pan"} else {"Drag to orbit · Shift/right-drag or two fingers to pan · Pinch / wheel to zoom · Gestures pause the selected tour"})))
+            .when(self.controls_visible,|view|view.child(div().p_3().text_xs().text_color(rgb(0xa9bbcf)).child(if compact {"Scroll the page to reach each view"} else {"Scroll the page to reach the views · Ctrl+wheel: zoom · Drag: orbit · Shift/right-drag: pan"})))
+                    )
+            ).child(gpui_kit::component::scroll::Scrollbar::vertical(&self.page_scroll)
+                .mode(gpui_kit::component::scroll::ScrollbarMode::Always)))
+            .child(self.status_bar(compact))
+            .child(self.script_editor_overlay(cx))
+    }
+}
+
+#[cfg(test)]
+mod android_timeline_tests {
+    #[test]
+    fn bundled_timelines_validate() {
+        use brain_viewer_core::cinema::{Cue,Player};
+        for source in [include_str!("../../../scripts/cinema-demo/android/portrait.json"),include_str!("../../../scripts/cinema-demo/android/wide.json")] {
+            let cues:Vec<Cue>=serde_json::from_str(source).unwrap();
+            assert!(cues.len()>80);
+            assert!(Player::new(cues).unwrap().looping);
+        }
     }
 }

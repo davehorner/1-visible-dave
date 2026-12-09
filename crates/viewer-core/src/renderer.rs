@@ -14,6 +14,12 @@ pub struct Camera {
     pub cutaway_percent: f32,
     pub pan: [f32; 2],
     pub auto_fit: bool,
+    #[serde(default)]
+    pub slice: Option<crate::cutaway::Cutaway>,
+    #[serde(default)]
+    pub models:[crate::model_pose::ModelPose;3],
+    #[serde(default)]
+    pub model_override:Option<usize>,
 }
 impl Default for Camera {
     fn default() -> Self {
@@ -26,6 +32,9 @@ impl Default for Camera {
             cutaway_percent: 25.,
             pan: [0.; 2],
             auto_fit: false,
+            slice: None,
+            models: [Default::default();3],
+            model_override: None,
         }
     }
 }
@@ -61,6 +70,12 @@ struct Uniforms {
     params: [f32; 4],
     cuts: [f32; 4],
     pan: [f32; 4],
+    slice: [f32; 4],
+    low: [f32; 4],
+    high: [f32; 4],
+    texture_rows: [[f32; 4]; 3],
+    models:[[[f32;4];4];3],
+    top_cuts:[f32;4],
 }
 
 /// Keep positions at full precision; pack display-only normals, colors and layer.
@@ -161,18 +176,27 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
+    transparent_pipeline: wgpu::RenderPipeline,
     uniforms: wgpu::Buffer,
     bind: wgpu::BindGroup,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
     half_width: f32,
+    model_centers:[Vec3;3],
     camera_fit: CameraFit,
     targets: Option<RenderTargets>,
     pub adapter_name: String,
+    slices: Option<crate::cutaway_gpu::SliceGpu>,
 }
 impl Renderer {
     pub async fn new(mesh: &Mesh) -> Result<Self> {
+        Self::new_with_slices(mesh, None).await
+    }
+    pub async fn new_with_slices(
+        mesh: &Mesh,
+        volume: Option<&crate::cutaway::SliceVolume>,
+    ) -> Result<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
@@ -189,6 +213,7 @@ impl Renderer {
             })
             .await
             .context("Cannot create GPU device")?;
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Camera"),
             size: std::mem::size_of::<Uniforms>() as u64,
@@ -263,6 +288,44 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let transparent_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("STL surface"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<GpuVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Snorm8x4,2=>Unorm8x4],
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_transparent"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let packed: Vec<GpuVertex> = mesh.vertices.iter().map(GpuVertex::from).collect();
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Vertices"),
@@ -274,17 +337,30 @@ impl Renderer {
             contents: bytemuck::cast_slice(&mesh.indices),
             usage: wgpu::BufferUsages::INDEX,
         });
+        let slices = volume
+            .map(|v| crate::cutaway_gpu::SliceGpu::new(&device, &queue, &layout, v))
+            .transpose()?;
+        if let Some(error)=validation.pop().await { anyhow::bail!("Cannot initialize 3D renderer: {error}"); }
         Ok(Self {
+            slices,
             targets: None,
             device,
             queue,
             pipeline,
+            transparent_pipeline,
             uniforms,
             bind,
             vertices,
             indices,
             count: mesh.indices.len() as u32,
             half_width: mesh.dimensions_mm[0] / 200.,
+            model_centers:std::array::from_fn(|layer| {
+                let mut low=Vec3::splat(f32::INFINITY);let mut high=Vec3::splat(f32::NEG_INFINITY);
+                for vertex in mesh.vertices.iter().filter(|v|v.layer==layer as f32) {
+                    let p=Vec3::from_array(vertex.position);low=low.min(p);high=high.max(p);
+                }
+                if low.is_finite() {(low+high)*0.5} else {Vec3::ZERO}
+            }),
             camera_fit: CameraFit::from_mesh(mesh),
             adapter_name,
         })
@@ -329,17 +405,28 @@ impl Renderer {
         let light = (dir * 0.8 + right * camera.light.cos() + up * camera.light.sin()).normalize();
         let cuts = crate::reconstruction::cutaway_planes(camera.cutaway_percent, self.half_width);
         let uniform = Uniforms {
+            slice: if let Some(slice) = camera.slice.filter(|_| self.slices.is_some()) {
+                let [x, z] = slice.planes(self.camera_fit.bounds);
+                [x, z, 1., slice.surface.number()]
+            } else {
+                [0.; 4]
+            },
+            low: self.camera_fit.bounds[0].extend(camera.slice.and_then(|s|s.height).map_or(0.,|h|self.camera_fit.bounds[0].y+(self.camera_fit.bounds[1].y-self.camera_fit.bounds[0].y)*(h.clamp(-0.98,0.98)+1.)*0.5)).to_array(),
+            high: self.camera_fit.bounds[1].extend(if camera.slice.and_then(|s|s.height).is_some() {1.} else {0.}).to_array(),
+            texture_rows: self.slices.as_ref().map_or([[0.; 4]; 3], |s| s.transform),
+            models:std::array::from_fn(|i|camera.models[i].matrix(self.model_centers[i]).to_cols_array_2d()),
+            top_cuts:[camera.models[1].matrix(self.model_centers[1]).transform_point3(self.model_centers[1]).dot(dir),0.,self.camera_fit.bounds[1].y+0.01-camera.models[2].open_top*0.65,camera.models[1].ghost],
             pan: [camera.pan[0], camera.pan[1], 0., 0.],
             right: right.extend(0.).to_array(),
             up: up.extend(0.).to_array(),
             direction: dir.extend(0.).to_array(),
             light: light.extend(0.).to_array(),
-            cuts: [cuts[0], cuts[1], 0., 0.],
+            cuts: {let signs=camera.slice.unwrap_or_default().quarter.signs(); [cuts[0],cuts[1],signs[0],signs[1]]},
             params: [
                 width as f32 / height as f32,
                 camera.zoom,
                 if camera.facets { 1. } else { 0. },
-                0.,
+                camera.model_override.map_or(0.,|i|(i.min(2)+1) as f32),
             ],
         };
         self.queue
@@ -361,6 +448,7 @@ impl Renderer {
         let targets = self.targets.as_ref().unwrap();
         let buffer = &targets.readback;
         let stride = targets.stride;
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -396,6 +484,18 @@ impl Renderer {
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..self.count, 0, 0..1);
+            if camera.models[1].ghost>0. {
+                pass.set_pipeline(&self.transparent_pipeline);
+                pass.draw_indexed(0..self.count,0,0..1);
+            }
+            if camera.slice.is_some()
+                && let Some(slices) = &self.slices
+            {
+                pass.set_pipeline(&slices.pipeline);
+                pass.set_bind_group(0, &self.bind, &[]);
+                pass.set_bind_group(1, &slices.bind, &[]);
+                pass.draw(0..if camera.slice.and_then(|s|s.height).is_some() {18} else {12}, 0..1);
+            }
         }
         encoder.copy_texture_to_buffer(
             targets.color.as_image_copy(),
@@ -410,6 +510,7 @@ impl Renderer {
             size,
         );
         self.queue.submit([encoder.finish()]);
+        if let Some(error)=validation.pop().await { anyhow::bail!("Cannot draw 3D frame: {error}"); }
         let (send, receive) = futures_channel::oneshot::channel();
         buffer
             .slice(..)
@@ -436,6 +537,143 @@ impl Renderer {
         drop(mapped);
         buffer.unmap();
         Ok(())
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod cutaway_tests {
+    use super::*;
+    use crate::cutaway::{Cutaway, SliceVolume, Surface};
+
+    #[test]
+    #[ignore = "requires a GPU adapter; run explicitly for cutaway renderer changes"]
+    fn cutaway_caps_switch_modes_move_and_preserve_standard_rendering() {
+        pollster::block_on(async {
+            let positions = [
+                [-1., -1., -1.],
+                [1., -1., -1.],
+                [1., 1., -1.],
+                [-1., 1., -1.],
+                [-1., -1., 1.],
+                [1., -1., 1.],
+                [1., 1., 1.],
+                [-1., 1., 1.],
+            ];
+            let mesh = Mesh {
+                vertices: positions
+                    .into_iter()
+                    .map(|position| Vertex {
+                        position,
+                        normal: [0., 1., 0.],
+                        color: [0.7, 0.4, 0.3],
+                        layer: 0.,
+                    })
+                    .collect(),
+                indices: vec![
+                    0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2, 0, 4,
+                    7, 0, 7, 3, 1, 2, 6, 1, 6, 5,
+                ],
+                dimensions_mm: [200.; 3],
+                center_mm: [0.; 3],
+            };
+            let volume = SliceVolume {
+                dims: [8; 3],
+                voxels: [128, 255, 0, 255].repeat(8 * 8 * 8),
+                world_to_texture: [[0.5, 0., 0., 0.5], [0., 0.5, 0., 0.5], [0., 0., 0.5, 0.5]],
+            };
+            let mut renderer = Renderer::new_with_slices(&mesh, Some(&volume))
+                .await
+                .unwrap();
+            let mut camera = Camera {
+                zoom: 1.5,
+                slice: Some(Cutaway {
+                    surface: Surface::Model,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let model = renderer.render(camera, 320, 240).await.unwrap();
+            camera.slice.as_mut().unwrap().surface = Surface::Dicom;
+            let dicom = renderer.render(camera, 320, 240).await.unwrap();
+            camera.slice.as_mut().unwrap().surface = Surface::Both;
+            let both = renderer.render(camera, 320, 240).await.unwrap();
+            let changed = |a: &[u8], b: &[u8]| {
+                a.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(b.as_chunks::<4>().0.iter())
+                    .filter(|(x, y)| x != y)
+                    .count()
+            };
+            assert!(changed(&model, &dicom) > 1000);
+            assert!(changed(&dicom, &both) > 1000);
+            camera.slice.as_mut().unwrap().offset = [0.5, -0.3];
+            let moved = renderer.render(camera, 320, 240).await.unwrap();
+            assert!(changed(&both, &moved) > 1000);
+            camera.slice.as_mut().unwrap().offset = [0.; 2];
+            assert_eq!(both, renderer.render(camera, 320, 240).await.unwrap());
+            camera.slice.as_mut().unwrap().height=Some(0.);
+            let axial=renderer.render(camera,320,240).await.unwrap();
+            assert!(changed(&both,&axial)>1000);
+            camera.slice.as_mut().unwrap().height=Some(-0.4);
+            assert!(changed(&axial,&renderer.render(camera,320,240).await.unwrap())>1000);
+            camera.slice.as_mut().unwrap().height=None;
+            for quarter in crate::cutaway::Quarter::ALL {
+                camera.slice.as_mut().unwrap().quarter=quarter;
+                camera.yaw=quarter.signs()[0].atan2(quarter.signs()[1]);
+                let clipped=renderer.render(camera,320,240).await.unwrap();
+                let uncut=renderer.render(Camera {slice:None,cutaway_percent:0.,..camera},320,240).await.unwrap();
+                assert!(changed(&clipped,&uncut)>1000,"Quarter {quarter:?} failed to clip");
+            }
+            camera.slice = None;
+            let standard = renderer.render(camera, 320, 240).await.unwrap();
+            let mut ordinary = Renderer::new(&mesh).await.unwrap();
+            assert_eq!(standard, ordinary.render(camera, 320, 240).await.unwrap());
+        });
+    }
+    #[test]
+    #[ignore = "requires a GPU adapter"]
+    fn phone_scene_layers_are_clipped_by_staggered_planes() {
+        pollster::block_on(async {
+            let mesh=crate::reconstruction::reconstruct_preview(crate::Model::All,28.).unwrap();
+            let mut renderer=Renderer::new(&mesh).await.unwrap();
+            let camera=Camera {auto_fit:true,cutaway_percent:0.,..Default::default()};
+            let closed=renderer.render(camera,320,240).await.unwrap();
+            let cut=renderer.render(Camera {cutaway_percent:50.,..camera},320,240).await.unwrap();
+            assert!(closed.chunks_exact(4).zip(cut.chunks_exact(4)).filter(|(a,b)|a!=b).count()>2000);
+            let mut exploded=Camera {cutaway_percent:0.,zoom:2.8,auto_fit:false,..camera};
+            let assembled=renderer.render(exploded,320,240).await.unwrap();
+            exploded.models[1].position=[-90.,0.,120.];
+            exploded.models[2].position=[90.,0.,-120.];
+            exploded.models[2].rotation=[0.,0.25,0.];
+            let moved=renderer.render(exploded,320,240).await.unwrap();
+            if std::env::var_os("VISIBLE_DAVE_RENDER_PROOF").is_some() {
+                let path=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../inspection/exploded-models.rgba");
+                std::fs::write(path,&moved).unwrap();
+            }
+            assert!(assembled.chunks_exact(4).zip(moved.chunks_exact(4)).filter(|(a,b)|a!=b).count()>2000);
+            exploded.models=[Default::default();3];
+            assert_eq!(assembled,renderer.render(exploded,320,240).await.unwrap());
+            exploded.models[0].scale=0.8;
+            exploded.models[1]=crate::model_pose::ModelPose {position:[-45.,170.,55.],rotation:[0.,-0.25,0.],scale:0.8,open_top:0.,ghost:0.};
+            exploded.models[2]=crate::model_pose::ModelPose {position:[45.,-170.,-55.],rotation:[0.,0.25,0.],scale:0.8,open_top:0.,ghost:0.};
+            let portrait=renderer.render(exploded,240,400).await.unwrap();
+            let mut assembly=exploded;
+            assembly.yaw=0.;assembly.pitch=0.12;
+            let opaque=renderer.render(assembly,240,400).await.unwrap();
+            assembly.models[1].ghost=1.;
+            assembly.models[2].open_top=1.;
+            let open=renderer.render(assembly,240,400).await.unwrap();
+            assert!(opaque.chunks_exact(4).zip(open.chunks_exact(4)).filter(|(a,b)|a!=b).count()>200,"Opening and transparency must change visible surfaces");
+            assembly.models[1].ghost=0.;assembly.models[2].open_top=0.;
+            assert_eq!(opaque,renderer.render(assembly,240,400).await.unwrap());
+            let background=&portrait[..4];
+            for y in 0..400 {for x in 0..240 {
+                if x==0 || x==239 || y==0 || y==399 {
+                    assert_eq!(&portrait[(y*240+x)*4..][..4],background,"Exploded phone model touches the viewport edge");
+                }
+            }}
+        });
     }
 }
 

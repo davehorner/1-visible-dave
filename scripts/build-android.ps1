@@ -34,6 +34,8 @@ try {
         if ($LASTEXITCODE) { throw 'Android check failed' }
         return
     }
+    node scripts/compile-android-demo.mjs
+    if ($LASTEXITCODE) { throw 'Android demo compilation failed' }
     $profile = if ($DebugBuild) { 'debug' } else { 'release' }
     $cargoArgs = @('build','--locked','-p','brain-viewer','--lib','--target','aarch64-linux-android')
     if (!$DebugBuild) { $cargoArgs += '--release' }

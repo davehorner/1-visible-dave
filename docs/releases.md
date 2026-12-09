@@ -26,8 +26,8 @@ Copy `tcp/HOST:7447` to the clipboard, then choose **Join copied address**.
 Use the host's LAN address; browser WebSocket pairing links are a different protocol.
 The MSVC runtime is statically linked in both Windows editions.
 
-`cargo build --release -p brain-viewer --bin visible-dave` builds the portable
-edition by default on Windows. Add `--features bonjour` for automatic discovery.
+`cargo build --release -p brain-viewer --bin visible-dave --features scripting` builds the portable
+edition by default on Windows. Use `--features scripting,bonjour` for automatic discovery.
 For scripted joining, set `VISIBLE_DAVE_NETWORK=join` and
 `VISIBLE_DAVE_NETWORK_ENDPOINT=tcp/HOST:7447` before launching.
 
@@ -74,7 +74,7 @@ and verification step as the EXE and APK. Publishing waits for both Mac builds.
 To package an existing native release binary on a Mac:
 
 ```sh
-MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release --target aarch64-apple-darwin -p brain-viewer --bin visible-dave
+MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release --target aarch64-apple-darwin -p brain-viewer --bin visible-dave --features scripting
 python3 scripts/package-macos.py --binary target/aarch64-apple-darwin/release/visible-dave --version 0.2.1 --arch arm64
 ```
 

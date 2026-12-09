@@ -1,9 +1,9 @@
-use gpui::{App, AppContext, WindowHandle};
+use gpui::{App, AppContext, AnyWindowHandle, Entity};
 #[cfg(any(target_os = "android", target_family = "wasm"))]
 use std::collections::HashMap;
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::Mutex,
+    sync::{Mutex,atomic::{AtomicBool,Ordering}},
 };
 #[derive(Clone, Copy, Debug)]
 pub struct Contact {
@@ -13,6 +13,12 @@ pub struct Contact {
     pub view: Option<usize>,
 }
 static QUEUE: Mutex<VecDeque<Contact>> = Mutex::new(VecDeque::new());
+static SCENE_INPUT_ENABLED:AtomicBool=AtomicBool::new(true);
+pub fn set_scene_input_enabled(enabled:bool) {
+    let was_enabled=SCENE_INPUT_ENABLED.swap(enabled,Ordering::Relaxed);
+    // Rendering expanded controls must not discard newly queued UI touches.
+    if was_enabled && !enabled {QUEUE.lock().unwrap().clear();}
+}
 static BOUNDS: Mutex<[[f32; 4]; 3]> = Mutex::new([[0.; 4]; 3]);
 pub fn bounds(view: usize, b: gpui::Bounds<gpui::Pixels>) {
     BOUNDS.lock().unwrap()[view] = [
@@ -22,8 +28,9 @@ pub fn bounds(view: usize, b: gpui::Bounds<gpui::Pixels>) {
         b.size.height.into(),
     ];
 }
-#[cfg(any(target_os = "android", target_family = "wasm"))]
+#[cfg(any(target_os = "android", target_family = "wasm", test))]
 fn hit(p: [f32; 2]) -> Option<usize> {
+    if !SCENE_INPUT_ENABLED.load(Ordering::Relaxed) {return None;}
     BOUNDS.lock().unwrap().iter().position(|b| {
         b[2] > 0. && p[0] >= b[0] && p[1] >= b[1] && p[0] < b[0] + b[2] && p[1] < b[1] + b[3]
     })
@@ -95,7 +102,7 @@ impl Tracker {
 }
 /// Bridge raw scene contacts before GPUI's single-contact recognizer consumes them.
 /// Contacts outside scene bounds retain normal GPUI control/tap behavior.
-pub fn install(handle: WindowHandle<crate::ui::Viewer>, cx: &mut App) {
+pub fn install(handle: AnyWindowHandle, viewer: Entity<crate::ui::Viewer>, cx: &mut App) {
     #[cfg(target_os = "android")]
     if let Some(window) = gpui_mobile::android::jni::platform().and_then(|p| p.primary_window()) {
         let scale = window.scale_factor();
@@ -139,9 +146,9 @@ pub fn install(handle: WindowHandle<crate::ui::Viewer>, cx: &mut App) {
             }
             for event in events {
                 let result = if event.view.is_some() {
-                    handle.update(cx, |view, _, cx| view.touch(event, cx))
+                    cx.update_window(handle, |_, _, cx| viewer.update(cx, |view, cx| view.touch(event, cx)))
                 } else {
-                    cx.update_window(handle.into(), |_, window, cx| {
+                    cx.update_window(handle, |_, window, cx| {
                         let phase = match event.phase {
                             0 => gpui::TouchPhase::Started,
                             1 => gpui::TouchPhase::Moved,
@@ -196,6 +203,10 @@ fn install_web() {
                 }
                 let p = [e.client_x() as f32, e.client_y() as f32];
                 let id = e.pointer_id();
+                if !SCENE_INPUT_ENABLED.load(Ordering::Relaxed) {
+                    if active.borrow_mut().remove(&id).is_some() {let _=target.release_pointer_capture(id);}
+                    return;
+                }
                 if phase == 0 {
                     if let Some(view) = hit(p) {
                         active.borrow_mut().insert(id, view);
@@ -228,6 +239,21 @@ fn install_web() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn editor_and_controls_disable_scene_capture_and_clear_stale_contacts() {
+        BOUNDS.lock().unwrap()[0]=[0.,0.,100.,100.];
+        set_scene_input_enabled(true);
+        assert_eq!(hit([50.,50.]),Some(0));
+        QUEUE.lock().unwrap().push_back(Contact {id:99,phase:0,position:[50.,50.],view:Some(0)});
+        set_scene_input_enabled(false);
+        assert_eq!(hit([50.,50.]),None);
+        assert!(QUEUE.lock().unwrap().is_empty());
+        QUEUE.lock().unwrap().push_back(Contact {id:100,phase:0,position:[50.,50.],view:None});
+        set_scene_input_enabled(false); // Another animation frame with controls open.
+        assert_eq!(QUEUE.lock().unwrap().pop_front().unwrap().id,100);
+        set_scene_input_enabled(true);
+        assert_eq!(hit([50.,50.]),Some(0));
+    }
     #[test]
     fn pointer_zoom_preserves_projected_position_in_offset_view() {
         BOUNDS.lock().unwrap()[2] = [640., 40., 640., 480.];

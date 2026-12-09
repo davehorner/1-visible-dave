@@ -8,15 +8,19 @@ use glam::Vec3;
 use std::sync::OnceLock;
 
 struct Dataset {
-    volume: Volume,
+    volume: &'static Volume,
     mask: BrainMask,
     skin: OnceLock<Vec<f32>>,
     skull: OnceLock<segmentation::SkullSegmentation>,
 }
+static RAW: OnceLock<Result<Volume,String>> = OnceLock::new();
+fn raw_volume() -> Result<&'static Volume> {
+    RAW.get_or_init(|| Volume::embedded().map_err(|e|format!("{e:#}"))).as_ref().map_err(|e|anyhow::anyhow!(e.clone()))
+}
 static DATA: OnceLock<Result<Dataset, String>> = OnceLock::new();
 fn dataset() -> Result<&'static Dataset> {
     DATA.get_or_init(|| {
-        let volume = Volume::embedded().map_err(|e| format!("{e:#}"))?;
+        let volume = raw_volume().map_err(|e|format!("{e:#}"))?;
         let mask = segmentation::extract(&volume);
         Ok(Dataset {
             volume,
@@ -34,6 +38,52 @@ pub fn reconstruct(model: Model, threshold_percent: f32) -> Result<Mesh> {
 /// Lower-memory live display only; STL export continues to use reconstruct().
 pub fn reconstruct_preview(model: Model, threshold_percent: f32) -> Result<Mesh> {
     reconstruct_sampled(model, threshold_percent, 2)
+}
+
+/// Intensity-only slices, independent of segmentation and surface reconstruction.
+pub fn dicom_preview() -> Result<(crate::cutaway::SliceVolume, [[f32;3];2])> {
+    let v=raw_volume()?;
+    let step=2;
+    let dims=v.dims.map(|n|n.div_ceil(step) as u32);
+    let mut voxels=Vec::with_capacity(dims.iter().map(|&n|n as usize).product::<usize>()*4);
+    for z in (0..v.dims[2]).step_by(step) {for y in (0..v.dims[1]).step_by(step) {for x in (0..v.dims[0]).step_by(step) {
+        let i=x+v.dims[0]*(y+v.dims[1]*z);
+        voxels.extend_from_slice(&[(v.values[i]/176.*255.).clamp(0.,255.).round() as u8,0,0,0]);
+    }}}
+    let mesh=Mesh {vertices:vec![],indices:vec![],dimensions_mm:[0.;3],center_mm:[0.;3]};
+    let mut bounds=[[f32::INFINITY;3],[f32::NEG_INFINITY;3]];
+    for x in [0.,(v.dims[0]-1) as f32*v.spacing[0]] {for y in [0.,(v.dims[1]-1) as f32*v.spacing[1]] {for z in [0.,(v.dims[2]-1) as f32*v.spacing[2]] {
+        let p=v.patient_position(Vec3::new(x,y,z))/100.;
+        let world=[p.x,p.z,-p.y];
+        for axis in 0..3 {bounds[0][axis]=bounds[0][axis].min(world[axis]);bounds[1][axis]=bounds[1][axis].max(world[axis]);}
+    }}}
+    Ok((crate::cutaway::SliceVolume {dims,voxels,world_to_texture:crate::cutaway::SliceVolume::transform(v,&mesh,step,dims)},bounds))
+}
+
+/// Build the registered cap texture in the reconstruction worker, never on the UI thread.
+pub fn slice_volume(mesh: &Mesh, threshold: f32, preview: bool) -> Result<crate::cutaway::SliceVolume> {
+    let data = dataset()?;
+    let v = &data.volume;
+    let skin = data.skin.get_or_init(|| segmentation::skin_surface(v, &data.mask));
+    let skull = data.skull.get_or_init(|| segmentation::segment_skull(v, &data.mask));
+    let step = if preview { 2 } else { 1 };
+    let dims = v.dims.map(|n| n.div_ceil(step) as u32);
+    let mut voxels = Vec::with_capacity(dims.iter().map(|&n|n as usize).product::<usize>() * 4);
+    for z in (0..v.dims[2]).step_by(step) {
+        for y in (0..v.dims[1]).step_by(step) {
+            for x in (0..v.dims[0]).step_by(step) {
+                let i=x+v.dims[0]*(y+v.dims[1]*z);
+                let s=x/2+data.mask.dims[0]*(y/2+data.mask.dims[1]*z);
+                voxels.extend_from_slice(&[
+                    (v.values[i]/176.*255.).clamp(0.,255.).round() as u8,
+                    (skin[s]*255.).clamp(0.,255.).round() as u8,
+                    if skull.values[i] {255} else {0},
+                    if data.mask.contains(x,y,z) && v.values[i]>=176.*threshold/100. {255} else {0},
+                ]);
+            }
+        }
+    }
+    Ok(crate::cutaway::SliceVolume {dims,voxels,world_to_texture:crate::cutaway::SliceVolume::transform(v,mesh,step,dims)})
 }
 fn reconstruct_sampled(model: Model, threshold_percent: f32, step: usize) -> Result<Mesh> {
     ensure!(
@@ -56,7 +106,7 @@ fn reconstruct_sampled(model: Model, threshold_percent: f32, step: usize) -> Res
             ),
         ]));
     }
-    reconstruct_single(model, threshold_percent, None, step)?
+    reconstruct_single(model, threshold_percent, None, step, None)?
         .context("No surface at this threshold")
 }
 
@@ -93,7 +143,7 @@ pub fn reconstruct_scene(scene: &Mesh, threshold: f32, percent: f32) -> Result<M
         let cuts = cutaway_planes(percent, scene.dimensions_mm[0] / 200.);
         for (model, layer, cut) in [(Model::Skin, 1., cuts[0]), (Model::Skull, 2., cuts[1])] {
             let patient_x = scene.center_mm[0] + cut * 100.;
-            if let Some(mesh) = reconstruct_single(model, threshold, Some(patient_x), 1)? {
+            if let Some(mesh) = reconstruct_single(model, threshold, Some(patient_x), 1, None)? {
                 layers.push((mesh, layer));
             }
         }
@@ -101,11 +151,41 @@ pub fn reconstruct_scene(scene: &Mesh, threshold: f32, percent: f32) -> Result<M
     Ok(Mesh::integrated(layers))
 }
 
+#[derive(Clone,Copy)]
+struct QuarterClip {cut:crate::cutaway::Cutaway,bounds:[Vec3;2],center:Vec3}
+impl QuarterClip {
+    fn distance(self,patient:Vec3)->f32 {
+        let p=(patient-self.center)/100.;
+        let world=Vec3::new(p.x,p.z,-p.y);
+        let planes=self.cut.planes(self.bounds);
+        let signs=self.cut.quarter.signs();
+        let mut keep=((planes[0]-world.x)*signs[0]).max((planes[1]-world.z)*signs[1]);
+        if let Some(height)=self.cut.height {
+            let y=self.bounds[0].y+(self.bounds[1].y-self.bounds[0].y)*(height+1.)*0.5;
+            keep=keep.min(y-world.y);
+        }
+        keep*10.
+    }
+}
+/// Rebuild capped, full-resolution intersections through every visible layer.
+pub fn reconstruct_quarter(scene:&Mesh,threshold:f32,cut:crate::cutaway::Cutaway)->Result<Mesh> {
+    ensure!((5. ..=80.).contains(&threshold),"Surface threshold must be between 5 and 80 percent");
+    ensure!(cut.offset.iter().chain(cut.height.iter()).all(|p|p.is_finite() && (-0.98..=0.98).contains(p)),"Invalid quarter cut position");
+    let bounds=scene.vertices.iter().fold([Vec3::splat(f32::INFINITY),Vec3::splat(f32::NEG_INFINITY)],|[lo,hi],v|{let p=Vec3::from_array(v.position);[lo.min(p),hi.max(p)]});
+    let clip=QuarterClip {cut,bounds,center:Vec3::from_array(scene.center_mm)};
+    let mut layers=Vec::new();
+    for (model,layer) in [(Model::Tissue,0.),(Model::Skull,2.),(Model::Skin,1.)] {
+        if let Some(mesh)=reconstruct_single(model,threshold,None,1,Some(clip))? {layers.push((mesh,layer));}
+    }
+    ensure!(!layers.is_empty(),"The selected cuts remove the entire model");
+    Ok(Mesh::integrated(layers))
+}
 fn reconstruct_single(
     model: Model,
     threshold_percent: f32,
     cut_x_mm: Option<f32>,
     step: usize,
+    quarter: Option<QuarterClip>,
 ) -> Result<Option<Mesh>> {
     let data = dataset()?;
     let v = &data.volume;
@@ -175,6 +255,10 @@ fn reconstruct_single(
                             Model::BrainMask if data.mask.contains(xx, yy, zz) => 1.,
                             _ => 0.,
                         };
+                        if let Some(clip)=quarter {
+                            let patient=v.patient_position(Vec3::new(x as f32*sx,y as f32*sy,z as f32*sz));
+                            value=iso+(value-iso).min(clip.distance(patient));
+                        }
                         if let Some(cut) = cut_x_mm {
                             let patient_x = v
                                 .patient_position(Vec3::new(
@@ -209,7 +293,7 @@ fn reconstruct_single(
     if chunks.peek().is_none() {
         return Ok(None);
     }
-    let mut mesh = Mesh::from_geometry_chunks(chunks, model == Model::Skull || cut_x_mm.is_some())?;
+    let mut mesh = Mesh::from_geometry_chunks(chunks, model == Model::Skull || cut_x_mm.is_some() || quarter.is_some())?;
     let color = match model {
         Model::Skin => [0.72, 0.43, 0.32],
         Model::Skull => [0.92, 0.80, 0.51],
@@ -240,6 +324,39 @@ mod tests {
         // Preview generation must never change native export sampling or its cache.
         assert_eq!(reconstruct(Model::Tissue, 28.).unwrap().indices.len() / 3, 963_736);
         println!("Full scene: {}; phone preview: {} triangles", full.indices.len() / 3, preview.indices.len() / 3);
+    }
+    #[test]
+    fn intensity_preview_produces_three_slices_without_surface_geometry() {
+        let (volume,bounds)=dicom_preview().unwrap();
+        volume.validate().unwrap();
+        assert!(volume.voxels.chunks_exact(4).all(|p|p[1..]==[0,0,0]));
+        for axis in 0..3 {
+            assert!(bounds[1][axis]>bounds[0][axis]);
+            let image=crate::dicom_view::reslice(&volume,bounds,axis,Default::default());
+            assert!(image.rgba.chunks_exact(4).filter(|p|p[0]>20 && p[0]==p[1]).count()>1000);
+        }
+    }
+    #[test]
+    fn quarter_exports_are_closed_and_keep_all_layers() {
+        use std::collections::HashMap;
+        use crate::cutaway::{Cutaway, Quarter};
+        let full = reconstruct(Model::All, 28.).unwrap();
+        for quarter in Quarter::ALL {
+            let cut = reconstruct_quarter(&full, 28., Cutaway { quarter, height: Some(0.1), offset: [0.13,-0.07], ..Default::default() }).unwrap();
+            for layer in [0.,1.,2.] {
+                let mut edges = HashMap::<(u32,u32),usize>::new();
+                let mut count=0;
+                for face in cut.indices.chunks_exact(3).filter(|f|cut.vertices[f[0] as usize].layer==layer) {
+                    count+=1;
+                    for (a,b) in [(face[0],face[1]),(face[1],face[2]),(face[2],face[0])] {
+                        *edges.entry((a.min(b),a.max(b))).or_default()+=1;
+                    }
+                }
+                assert!(count>100, "Missing layer {layer} for {quarter:?}");
+                assert_eq!(edges.values().filter(|&&n|n==1).count(),0,"Open layer {layer} for {quarter:?}");
+            }
+            assert_eq!(Mesh::from_stl(&cut.stl_bytes()).unwrap().indices.len(),cut.indices.len());
+        }
     }
     #[test]
     fn scene_cutaway_exports_capped_layers_and_preserves_brain() {
@@ -319,6 +436,8 @@ mod tests {
             ("?skull", Model::Skull),
             ("?skull=experimental", Model::Skull),
             ("?brain", Model::Tissue),
+            ("?mask", Model::BrainMask),
+            ("?mask&skin", Model::Skin),
             ("?brain&other=1", Model::Tissue),
             ("?other=skin", Model::All),
             ("?skin&brain", Model::All),

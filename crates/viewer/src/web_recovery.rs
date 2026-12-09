@@ -75,6 +75,12 @@ export async function waitForGpuReady() {
     graphicsNotice('Chrome has not provided a working graphics connection. Wait and retry, or close and reopen this tab.');
     return false;
 }
+export function setViewerView(mode) {
+    const url = new URL(location.href);
+    for (const flag of [...url.searchParams.keys()]) if (['scene','demo','exploded','skin','skull','brain','mask','cutaway','dicom'].includes(flag.toLowerCase())) url.searchParams.delete(flag);
+    if (mode) url.searchParams.set(mode, '');
+    history.replaceState(history.state, '', url);
+}
 export function saveGpuState(state) {
     try { sessionStorage.setItem(stateKey, state); } catch (_) {}
 }
@@ -163,6 +169,8 @@ export function installGpuRecovery() {
 extern "C" {
     #[wasm_bindgen(js_name = installGpuRecovery)]
     pub fn install();
+    #[wasm_bindgen(js_name = setViewerView)]
+    pub fn set_view_url(mode: &str);
     #[wasm_bindgen(js_name = saveGpuState)]
     fn save_state(state: &str);
     #[wasm_bindgen(js_name = loadGpuState)]

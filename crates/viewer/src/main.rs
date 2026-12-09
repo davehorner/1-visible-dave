@@ -7,7 +7,21 @@
 fn main() -> anyhow::Result<()> {
     use brain_viewer_core::{Camera, Mesh, Model, Renderer};
     let args: Vec<String> = std::env::args().collect();
-    let model = if args.iter().any(|a| a == "--experimental-skull") {
+    if let Some(i) = args.iter().position(|arg| arg == "--script") {
+        anyhow::ensure!(cfg!(feature = "scripting"), "Build with --features scripting to run GPUI Shell scripts");
+        anyhow::ensure!(args.get(i+1).is_some(), "Expected --script PATH.js");
+    }
+    let interactive_cutaway = args.iter().any(|a|a=="--cutaway-view");
+    let mut slice = brain_viewer_core::cutaway::Cutaway::default();
+    if let Some(i) = args.iter().position(|v| v == "--slice-surface") {
+        slice.surface = match args.get(i + 1).map(String::as_str) {
+            Some("model") => brain_viewer_core::cutaway::Surface::Model,
+            Some("dicom") => brain_viewer_core::cutaway::Surface::Dicom,
+            Some("both") => brain_viewer_core::cutaway::Surface::Both,
+            _ => anyhow::bail!("Expected --slice-surface model, dicom, or both"),
+        };
+    }
+    let model = if interactive_cutaway { Model::All } else if args.iter().any(|a| a == "--experimental-skull") {
         Model::Skull
     } else if args.iter().any(|a| a == "--all") {
         Model::All
@@ -81,9 +95,13 @@ fn main() -> anyhow::Result<()> {
             anyhow::anyhow!("Usage: visible-dave --webp OUTPUT.webp [--all] [--cutaway 50]")
         })?;
         let mesh = model.reconstruct(threshold)?;
+        let slice_volume = if interactive_cutaway {
+            Some(brain_viewer_core::reconstruction::slice_volume(&mesh,threshold,false)?)
+        } else {None};
         pollster::block_on(async {
-            let mut renderer = Renderer::new(&mesh).await?;
+            let mut renderer = Renderer::new_with_slices(&mesh,slice_volume.as_ref()).await?;
             let base = Camera {
+                slice: interactive_cutaway.then_some(slice),
                 cutaway_percent: cutaway,
                 zoom: if matches!(model, Model::All | Model::Skin | Model::Skull) {
                     1.55
@@ -111,9 +129,13 @@ fn main() -> anyhow::Result<()> {
             anyhow::anyhow!("Usage: visible-dave --render OUTPUT.png [--mask] [--threshold 28]")
         })?;
         let mesh = model.reconstruct(threshold)?;
+        let slice_volume = if interactive_cutaway {
+            Some(brain_viewer_core::reconstruction::slice_volume(&mesh,threshold,false)?)
+        } else {None};
         pollster::block_on(async {
-            let mut renderer = Renderer::new(&mesh).await?;
+            let mut renderer = Renderer::new_with_slices(&mesh,slice_volume.as_ref()).await?;
             let camera = Camera {
+                slice: interactive_cutaway.then_some(slice),
                 cutaway_percent: cutaway,
                 zoom: if matches!(model, Model::All | Model::Skin | Model::Skull) {
                     1.55

@@ -18,6 +18,104 @@ The default view combines **skin, the MRI-segmented skull, and the detailed brai
 
 In **All layers (cutaway)**, **Download scene STL (mm)** exports skin, skull and brain together at the current cutaway setting, with closed cut surfaces. **Download detailed brain STL (mm)** remains available separately; from the coarse-mask view it switches to the detailed brain surface. The skin and skull views each offer their own full-surface STL download. It preserves every triangle without decimation, uses life-size millimeter coordinates, and names the file `brain-intensity-derived-threshold-28-life-size-mm.stl` (with the current threshold). The coarse mask is an extraction boundary, not the recommended print surface. Detail remains limited by the original 1 x 1 x 1.5 mm MRI sampling. A GitHub repository button opens the source from the viewer.
 
+## View navigation and controls
+
+The interface uses GPUI Kit 0.13 with a shared dark theme, keyboard-focusable
+buttons, active view tabs, and an indeterminate loading indicator. The persistent
+**Scene / Cutaway / Skin / Skull / Brain** selector stays visible with controls
+collapsed and in the cutaway view, on desktop and narrow screens. **Controls**
+opens rendering, music, export, and advanced anatomy options. View switches update
+the browser URL without a page reload and preserve other query settings and the
+music pairing fragment.
+
+## Interactive cutaway
+
+Open `?cutaway` to show skin, skull, and brain with a front quarter removed
+through all three layers. This is a single, stationary view initially.
+
+- **Left-drag** moves the side cut horizontally and the front cut vertically.
+- **Right-drag** rotates. **Shift-drag** pans; the wheel zooms.
+- **Drag: slice / Drag: rotate** changes the primary drag tool, including touch.
+- **Model**, **DICOM**, and **Both** choose colored tissue sections, grayscale MRI
+  sections, or a blended overlay on the two exposed faces. Outer surfaces stay visible.
+- **Reset quarter** restores centered cuts; **Fit view** reframes the head.
+- **All layers view** returns to the regular viewer.
+
+The MRI is sampled from the embedded DICOM volume using its patient origin,
+orientation, and spacing. Oblique patient coordinates are preserved. Display uses
+an intensity window of 0–176 and linear interpolation; phone previews sample at
+half resolution. Tissue colors use the same approximate segmentation fields as
+the meshes, including the unvalidated skull segmentation. Slicing updates GPU
+planes without reconstructing the surfaces. This view does not change STL exports.
+
+Native entry point: `cargo run -p brain-viewer -- --cutaway-view`.
+To render a preview, use `--render inspection/cutaway.png --cutaway-view`, optionally
+with `--slice-surface model`, `dicom`, or `both`.
+
+## Linked DICOM viewer
+
+Open `?dicom` or `?DICOM` (or use the **DICOM** navigation button) for four panels: sagittal, coronal and axial MRI reslices plus one 3D cutaway. These use the embedded MRI series and the same physical registration as the cut surfaces.
+
+- Scroll over a DICOM panel, or use its minus/plus buttons, to move that slice.
+- Click or drag its crosshair to move the other two planes.
+- The 3D cutaway follows all three planes, including a horizontal axial cut. Dragging the cutaway updates the DICOM crosshairs too.
+- **Center slices** returns all three planes to their midpoint. Right-drag the 3D panel to rotate; hold both left and right buttons while dragging to pan. Left-drag moves the cut planes.
+
+The DICOM view opens directly without demo autoplay. Native builds also accept `--dicom-view`.
+
+## JavaScript cinema scripts
+
+Expanded controls and the model share a vertically scrollable page. The model keeps a substantial viewport height, so scroll down to bring it into view. With controls expanded, the wheel scrolls the page; Ctrl+wheel zooms the 3D view (or moves a DICOM slice). The status bar stays fixed.
+
+A persistent bottom status bar shows preparation/loading, demo state, current view and triangle count. On the web, an entry URL without query parameters or with `?demo` automatically starts the demo after preparation. Other query URLs (for example `?cutaway`) open the requested view without autoplay. The Demo button remains available in every view.
+
+The demo is approximately five and a half minutes long, includes the integrated Scene with animated layer cuts and linked DICOM sweeps, and repeats continuously; its controls show the loop number. Pause and Stop remain available.
+
+The **Demo** button before Scene runs the shared `scripts/cinema-demo/timeline.js` sequence. In the browser, JavaScript queues commands into the Rust/WASM cinema player; on native builds with scripting enabled, GPUI Shell runs the same sequence. Web playback does not embed GPUI Shell or QuickJS. Demo can be queued during upfront preparation and starts when the views are ready.
+
+Build with the opt-in **scripting** feature to run JavaScript through GPUI Shell
+0.13. The normal web and mobile builds do not include Shell or its JavaScript VM.
+
+```powershell
+cargo run -p brain-viewer --features scripting -- --script scripts/cinema-demo/main.js
+# After building, scripts can change without rebuilding Rust:
+./target/debug/visible-dave.exe --script scripts/cinema-demo/main.js
+```
+
+The native sample wraps the shared timeline in a GPUI Shell `View`. Its `init()` queues presentation commands from
+`visible-dave`; Rust then plays them in order. Ordinary JavaScript functions,
+loops, and calculations can generate the shots. The playback clock waits for
+upfront view preparation, model loading and pauses; interpolation and rendering stay in Rust.
+
+| Command | Meaning |
+| --- | --- |
+| `view(name)` | `scene`, `cutaway`, `dicom`, `skin`, `skull`, `brain`, or `mask` |
+| `aspect()` | Read the viewport width/height ratio for responsive scripted layouts |
+| `model(name, x, y, z, rx = 0, ry = 0, rz = 0, scale = 1, seconds = 0, openTop = 0, ghost = 0)` | Animate skin, skull or brain independently; translations in mm, rotations in radians |
+| `camera(yaw, pitch, zoom, seconds = 0)` | Set or smoothly move the camera; angles are radians |
+| `shot(yaw, pitch, zoom, side, front, seconds = 0)` | Animate camera and both cut planes together |
+| `pan(x, y, seconds = 0)` | Move the projection center in viewer units |
+| `cut(side, front, seconds = 0)` | Move both cuts; positions range from −0.98 to +0.98, with 0 centered |
+| `surface(mode)` | `model`, `dicom`, or `both` on the exposed faces |
+| `wait(seconds)` | Hold the current shot |
+| `caption(text)` | Set the presentation caption |
+| `dicomShot(yaw, pitch, zoom, sagittal, coronal, axial, seconds = 0)` | Rotate the 3D cutaway while moving the linked DICOM planes |
+| `sceneShot(yaw, pitch, zoom, cutaway, seconds = 0)` | Animate the Scene camera and layer cutaway together; cutaway is 0-100 percent |
+| `slices(sagittal, coronal, axial, seconds = 0)` | Animate all three linked DICOM planes; positions range from -0.98 to +0.98 |
+| `repeat()` | Repeat the whole timeline until paused or stopped |
+
+`shot`, `cut` and `surface` require the Cutaway view. Camera zoom is 0.25–3; pitch is
+−1.56–1.56 radians. Durations are 0–600 seconds per cue. Programs are limited to
+2048 validated cues; a bad script reports an error without playing partial cues.
+
+Layer and surface changes crossfade over 0.7 seconds. Camera framing carries across layers, and the sample uses timed camera moves instead of instant resets. Playback waits for the incoming frame and fade before advancing. With Controls collapsed, the demo keeps a fixed viewport; Stop restores the normal view tools.
+
+The cinema bar offers **Pause / Resume**, **Replay**, **Edit script**, and **Stop**. Direct camera or cut changes pause the program; choosing a view tab stops it. Replay uses the loaded program. Edit script opens a JavaScript code editor and pauses playback. **Run changes** validates and restarts browser playback with the edited timeline, keeping changes in this tab until refresh. Native scripting builds show the source path and **Save and run**. Errors remain visible in the editor so they can be corrected; Cancel returns to the previous program. Cinema playback uses one viewport except for the linked DICOM section and leaves the final view visible for non-looping scripts. Movie export is not implemented.
+
+GPUI Shell generates editor declarations beside the script; these are ignored by
+Git. The host exports only the presentation commands, without filesystem,
+network, or process grants to the script.
+
 ## Music with e_midi
 
 The workspace vendors [zeroconf 0.18.0](vendor/zeroconf/VENDOR.md) with an Android
@@ -230,7 +328,9 @@ The portable GPUI integration renders the mesh with wgpu into an offscreen textu
 
 Reconstruction streams marching-cubes slabs into vertex welding instead of retaining a full-volume triangle soup. DICOM decompression is streamed, segmentation scratch arrays are released after their last use, and integrated meshes reserve their final capacities once. Native sampling and STL triangle counts are preserved. The GPU uses 20-byte display vertices (full-precision positions with packed normals/colors), reusable color/depth textures and one reusable readback buffer. WebP export borrows the live renderer instead of allocating a second GPU mesh.
 
-In WASM, a separate Rust worker owns the MRI volume, segmentation caches and reconstruction scratch memory. Finished mesh ArrayBuffers are transferred to the viewer, then the worker is terminated before GPU upload. The long-lived viewer retains the finished mesh, not the worker's WASM heap. STL generation also uses a fresh worker; its transferred STL buffer is downloaded directly without copying it into viewer WASM memory. Success, errors and a five-minute timeout all terminate the worker. Each reconstruction pays the decoding/segmentation cost again in exchange for releasing its working memory.
+After the first model appears, the application prepares Scene/Cutaway, Skin, Skull, Brain and the mask upfront. Navigation shows preparation progress and becomes available when the pass finishes; scripts wait too. The browser reuses one worker during preparation so decoding and segmentation caches survive across these jobs, then releases it. Prepared views reuse an in-memory LRU mesh cache (192 MiB maximum on desktop, 48 MiB for phone previews and Android; actual allocation follows the models). Keys include layer, brain threshold and preview resolution. Scene and Cutaway share geometry; Cutaway also retains its registered slice volume. Changing the brain threshold triggers another preparation pass. Evicted views or a preparation failure can still require reconstruction. The previous image stays visible while a view prepares. Reloading the application clears this cache; no patient data is persisted.
+
+In WASM, a separate Rust worker owns the MRI volume, segmentation caches and reconstruction scratch memory. Its WASM module is downloaded and compiled once per page session, then shared with disposable worker instances. Finished mesh ArrayBuffers are transferred into the viewer's bounded cache, then the worker is terminated before GPU upload. STL generation also uses a fresh worker; its transferred STL buffer is downloaded directly without copying it into viewer WASM memory. Success, errors and a five-minute timeout all terminate the worker. Only cache misses pay the decoding/segmentation cost again.
 
 Touch devices automatically use a lighter live preview, sampling every second meshing-grid point along each axis. This reduces the transferred mesh and its CPU/GPU storage; the header identifies the phone preview. **STL downloads always reconstruct at full resolution**, including on phones. Desktop previews retain native detail. For testing or an explicit override, append `detail=phone` or `detail=full` to the URL; the full-detail preview can exceed a low-memory phone's budget. Preview dimensions can differ slightly because of the coarser display sampling; use the downloaded native STL for printing dimensions.
 
@@ -284,3 +384,21 @@ cargo run -p brain-viewer -- --export exports/brain-local-life-size-mm.stl --thr
 Tests validate the embedded DICOM grid and patient coordinates, physical-distance calculations, reconstruction from the actual MRI, and millimeter STL round-tripping. They require only the checked-in DICOM source series, not the optional reference exports. A headless render exercises the actual GPU shader and readback path used by the GPUI viewport.
 
 The local mask boundary encloses the extracted brain, including some spaces between folds. It is smoother than the intensity-derived MRI tissue mesh. Changing display shading cannot reconstruct folds absent from a mask. Intensity surfaces can include noise and threshold artifacts; they are not a validated cortical segmentation.
+
+The Cutaway and DICOM views include a Remove dropdown for Left front, Left back, Right front, and Right back (patient sides). Download STL exports the current slice positions and selected quarter as capped, full-resolution skin, skull, and brain geometry in life-size millimeters. DICOM horizontal slicing is included in the export.
+
+Web entry points: no query (or `?demo`) starts the cinema demo; browser music waits for Click to play or a Demo click; `?scene` opens the scene directly. The compact blue Play/red Mute button stays beside Controls in every view.
+
+Only the cinema demo preloads the other views. Direct view links and manual navigation calculate views on demand and reuse cached results.
+
+View navigation stays enabled while calculating. Choosing another view immediately cancels the previous web worker and loads the new selection. The Entertainer, Maple Leaf Rag, and The Easy Winners repeat as a local playlist; pause and mute remain under user control.
+
+The demo starts animating the visible Scene while other views prepare. Skin, Skull and Brain reuse the scene's registered geometry rather than rerunning reconstruction. Model transforms affect the presentation only; STL exports keep their physical patient geometry. Cutaway and DICOM views restore aligned layers.
+
+For example, `model("skin", -90, 0, 0, 0, -0.25, 0, 1, 4)` moves skin left by 90 mm and rotates it over four seconds. `model("skin", 0, 0, 0)` restores its pose. The default timeline includes an exploded-layer sequence and reassembly.
+
+The exploded demo and standalone Exploded view face the camera, stack layers vertically on portrait phones and spread them horizontally in wider windows. They lift the brain above the opened skull, lower it inside, close the skull cap, then restore the skin. The camera-facing skin half is 50% transparent during assembly. `model()` accepts optional `openTop` and `ghost` amounts from 0 to 1 after its duration; these display effects preserve source geometry and exports. Scripts can use `aspect()` to choose their layout.
+
+The Exploded navigation button (or `?exploded`) opens the interactive layered model independently of cinema playback. Edit script uses GPUI Kit Base Editor with line numbers, wrapped source, touch scrolling and the phone keyboard; editor and expanded-control gestures bypass the 3D orbit bridge.
+
+Android APKs bundle the same timeline as validated cues generated by `node scripts/compile-android-demo.mjs` during the Android build. Signed Windows and macOS releases include GPUI Shell scripting and materialize the bundled demo in a writable temporary directory, so Demo and Edit script work without a source checkout.
