@@ -41,6 +41,8 @@ pub fn open_window(cx: &mut App) {
         theme.radius = gpui::px(8.);
         theme.colors.background = gpui::rgb(0x0c1422).into();
         theme.colors.foreground = gpui::rgb(0xe5edf7).into();
+        theme.colors.secondary_foreground = gpui::rgb(0xe5edf7).into();
+        theme.colors.accent_foreground = gpui::rgb(0xe5edf7).into();
         theme.colors.primary = gpui::rgb(0x66dbc4).into();
         theme.colors.primary_hover = gpui::rgb(0x85e6d3).into();
         theme.colors.primary_active = gpui::rgb(0x3ac3ab).into();
@@ -90,6 +92,8 @@ pub fn open_window(cx: &mut App) {
                     let args: Vec<_> = std::env::args().collect();
                     if let Some(path) = args.iter().position(|arg| arg == "--script").and_then(|i| args.get(i + 1)) {
                         viewer.update(cx, |view, cx| view.start_script(std::path::Path::new(path), window, cx));
+                    } else if desktop_starts_demo(&args) {
+                        viewer.update(cx, |view, cx| view.start_demo(window, cx));
                     }
                 }
                 viewer
@@ -104,6 +108,26 @@ pub fn open_window(cx: &mut App) {
         Ok::<_, anyhow::Error>(())
     })
     .detach_and_log_err(cx);
+}
+
+#[cfg(all(feature="scripting",not(any(target_family="wasm",target_os="android"))))]
+fn desktop_starts_demo(args:&[String])->bool {
+    if args.iter().any(|arg|matches!(arg.as_str(),"--tour"|"--editor"|"--script")) {return false;}
+    args.iter().any(|arg|arg=="--demo") || !args.iter().any(|arg|matches!(arg.as_str(),
+        "--all"|"--scene"|"--brain"|"--skin"|"--skull"|"--mask"|"--experimental-skull"|"--cutaway-view"|"--dicom-view"|"--exploded-view"))
+}
+
+#[cfg(all(test,feature="scripting",not(any(target_family="wasm",target_os="android"))))]
+mod startup_tests {
+    #[test]
+    fn desktop_defaults_to_demo_but_preserves_explicit_views_and_scripts() {
+        let args=|values:&[&str]|values.iter().map(|v|v.to_string()).collect::<Vec<_>>();
+        assert!(super::desktop_starts_demo(&args(&["visible-dave"])));
+        for mode in ["--tour","--editor","--script","--all","--cutaway-view","--dicom-view","--exploded-view","--skin","--skull","--mask"] {
+            assert!(!super::desktop_starts_demo(&args(&["visible-dave",mode])));
+        }
+        assert!(super::desktop_starts_demo(&args(&["visible-dave","--demo"])));
+    }
 }
 
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]

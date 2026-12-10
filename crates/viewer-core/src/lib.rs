@@ -1,6 +1,7 @@
 pub mod cutaway;
 pub mod atlas;
 pub mod cinema;
+pub mod storyboard;
 mod cutaway_gpu;
 pub mod mesh;
 pub mod reconstruction;

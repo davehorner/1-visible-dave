@@ -14,6 +14,9 @@ struct Out { @builtin(position) position: vec4<f32>, @location(0) world: vec3<f3
     // Compute signed cut distances before interpolation. Keep the fragment-stage
     // decision independent of uniform-buffer reads on mobile GPU drivers.
     out.ghost=select(-100.,dot(world,camera.direction.xyz)-camera.top_cuts.x,node==1u);
+    if layer==3u {out.ghost=100.;}
+    if layer==4u {out.ghost=200.;}
+    if layer==5u {out.ghost=300.;}
     out.top=select(-1.,position.y-camera.top_cuts.z,node==2u);
     out.quarter=0u;
     out.clip=vec3(select(-1.,position.x-camera.cuts.x,layer==1u),select(-1.,position.x-camera.cuts.y,layer==2u),-1.);
@@ -54,11 +57,14 @@ fn shade(input: Out) -> Fragment {
 
 @fragment fn fs(input: Out) -> Fragment {
     let result=shade(input);
-    if camera.top_cuts.w>0. && input.ghost>0. {return rejected();}
+    if input.ghost>50. || (camera.top_cuts.w>0. && input.ghost>0.) {return rejected();}
     return result;
 }
 @fragment fn fs_transparent(input: Out) -> Fragment {
     var result=shade(input);
+    if input.ghost>250. {result.color.a=0.04;return result;}
+    if input.ghost>150. {result.color.a=0.22;return result;}
+    if input.ghost>50. {result.color.a=0.14;return result;}
     if camera.top_cuts.w<=0. || input.ghost<=0. {return rejected();}
     result.color.a=1.-0.5*camera.top_cuts.w;
     return result;

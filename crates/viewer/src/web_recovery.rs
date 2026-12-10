@@ -77,9 +77,12 @@ export async function waitForGpuReady() {
 }
 export function setViewerView(mode) {
     const url = new URL(location.href);
-    for (const flag of [...url.searchParams.keys()]) if (['scene','demo','exploded','skin','skull','brain','mask','cutaway','dicom'].includes(flag.toLowerCase())) url.searchParams.delete(flag);
+    for (const flag of [...url.searchParams.keys()]) if (['tour','editor','scene','demo','exploded','skin','skull','brain','mask','cutaway','dicom'].includes(flag.toLowerCase())) url.searchParams.delete(flag);
     if (mode) url.searchParams.set(mode, '');
     history.replaceState(history.state, '', url);
+}
+export function editorViewportHeight() {
+    return Math.min(innerHeight, visualViewport?.height ?? innerHeight);
 }
 export function saveGpuState(state) {
     try { sessionStorage.setItem(stateKey, state); } catch (_) {}
@@ -132,6 +135,9 @@ function recover(info) {
     if (automatic) timer = setTimeout(reload, retries.length * 3000);
 }
 export function installGpuRecovery() {
+    visualViewport?.addEventListener('resize', () => {
+        if (new URLSearchParams(location.search).has('editor')) dispatchEvent(new Event('resize'));
+    });
     // The pinned GPUI backend reports initialization failure through DOM text,
     // rather than a catchable startup Result. Cover the race after readiness too.
     const observer = new MutationObserver(() => {
@@ -171,6 +177,8 @@ extern "C" {
     pub fn install();
     #[wasm_bindgen(js_name = setViewerView)]
     pub fn set_view_url(mode: &str);
+    #[wasm_bindgen(js_name = editorViewportHeight)]
+    pub fn editor_viewport_height() -> f32;
     #[wasm_bindgen(js_name = saveGpuState)]
     fn save_state(state: &str);
     #[wasm_bindgen(js_name = loadGpuState)]

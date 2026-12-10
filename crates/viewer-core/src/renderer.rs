@@ -24,6 +24,8 @@ pub struct Camera {
     pub atlas: bool,
     #[serde(default)]
     pub selected_region: u8,
+    #[serde(default)]
+    pub show_tour_structures:bool,
 }
 impl Default for Camera {
     fn default() -> Self {
@@ -41,6 +43,7 @@ impl Default for Camera {
             model_override: None,
             atlas: false,
             selected_region: 0,
+            show_tour_structures:false,
         }
     }
 }
@@ -192,6 +195,8 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
+    has_context: bool,
+    count_without_tour_structures:u32,
     transparent_pipeline: wgpu::RenderPipeline,
     uniforms: wgpu::Buffer,
     bind: wgpu::BindGroup,
@@ -368,6 +373,8 @@ impl Renderer {
             device,
             queue,
             pipeline,
+            count_without_tour_structures:mesh.indices.iter().position(|&i|mesh.vertices[i as usize].layer>=4.).unwrap_or(mesh.indices.len()) as u32,
+            has_context:mesh.vertices.iter().any(|v|v.layer==3.),
             transparent_pipeline,
             uniforms,
             bind,
@@ -506,10 +513,10 @@ impl Renderer {
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..self.count, 0, 0..1);
-            if camera.models[1].ghost>0. {
+            pass.draw_indexed(0..if camera.show_tour_structures {self.count} else {self.count_without_tour_structures}, 0, 0..1);
+            if camera.models[1].ghost>0. || self.has_context {
                 pass.set_pipeline(&self.transparent_pipeline);
-                pass.draw_indexed(0..self.count,0,0..1);
+                pass.draw_indexed(0..if camera.show_tour_structures {self.count} else {self.count_without_tour_structures},0,0..1);
             }
             if camera.slice.is_some()
                 && let Some(slices) = &self.slices

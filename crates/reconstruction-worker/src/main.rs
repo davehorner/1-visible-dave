@@ -15,7 +15,9 @@ pub fn run_job(
     use wasm_bindgen::prelude::*;
     let model: Model =
         serde_json::from_str(model).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let mut mesh = (if preview && !stl {
+    let mut mesh = (if let Model::AtlasRegion(id)=model {
+        if stl {brain_viewer_core::atlas::Atlas::embedded().and_then(|a|a.export_tour_mesh(id))} else {model.reconstruct(threshold)}
+    } else if preview && !stl {
         brain_viewer_core::reconstruction::reconstruct_preview(model, threshold)
     } else {
         model.reconstruct(threshold)
@@ -31,7 +33,7 @@ pub fn run_job(
         }).map_err(|e| JsValue::from_str(&format!("{e:#}")))?;
     }
     if stl {
-        return Ok(js_sys::Uint8Array::from(mesh.stl_bytes().as_slice())
+        return Ok(js_sys::Uint8Array::from((if matches!(model,Model::AtlasRegion(_)) {mesh.stl_bytes_registered()} else {mesh.stl_bytes()}).as_slice())
             .buffer()
             .into());
     }

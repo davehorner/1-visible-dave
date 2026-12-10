@@ -4,6 +4,39 @@ use anyhow::{Result, ensure};
 use glam::Vec3;
 use serde::Deserialize;
 use std::{io::Read, sync::OnceLock};
+#[path="atlas_mesh.rs"]
+mod atlas_mesh;
+/// Sentinel for the combined tour/export, distinct from unassigned label zero.
+pub const ALL_TOUR_STRUCTURES:u8=255;
+/// Combined selection excluding the six broad tissue classes; tiny named labels remain.
+pub const ALL_NO_BROAD_TISSUE:u8=254;
+pub const BROAD_TISSUE_LABELS:[u8;6]=[97,98,108,109,146,147];
+pub fn is_combined_tour(id:u8)->bool {matches!(id,ALL_TOUR_STRUCTURES|ALL_NO_BROAD_TISSUE)}
+pub fn tour_selection_contains(selection:u8,label:u8)->bool {
+    if !TOUR_REGIONS.contains(&label) {return false;}
+    match selection {
+        ALL_TOUR_STRUCTURES=>true,
+        ALL_NO_BROAD_TISSUE=>!BROAD_TISSUE_LABELS.contains(&label),
+        _=>selection==label,
+    }
+}
+pub fn tour_selection_count(selection:u8)->usize {TOUR_REGIONS.iter().filter(|&&id|tour_selection_contains(selection,id)).count()}
+
+/// Bilateral deep nuclei, brainstem, cortical landmarks and cerebellar lobules.
+// Every nonzero registered label, including generic tissues and one-voxel regions.
+pub const TOUR_REGIONS:[u8;147]=[
+    105,115,100,111,106,116,101,112,102,113,103,114,107,117,
+    104,1,49,7,55,17,65,48,96,2,50,125,127,118,
+    119,122,124,3,51,4,52,5,53,6,54,8,56,9,
+    57,10,58,11,59,12,60,18,66,21,69,29,77,30,
+    78,31,79,36,84,45,93,120,121,128,130,134,136,140,
+    142,13,14,15,16,19,20,22,23,24,25,26,27,28,
+    32,33,34,35,37,38,39,40,41,42,43,44,46,47,
+    61,62,63,64,67,68,70,71,72,73,74,75,76,80,
+    81,82,83,85,86,87,88,89,90,91,92,94,95,99,
+    110,123,129,131,132,133,135,137,138,139,141,143,144,145,
+    97,98,108,109,126,146,147,
+];
 
 #[derive(Deserialize)]
 pub struct Region {

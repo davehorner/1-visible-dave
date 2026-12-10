@@ -2,6 +2,16 @@
 
 A GPUI viewer that embeds the 124 MRI DICOM files and calculates the brain surface on the receiving machine. It reads the images with **dicom-rs** (`dicom-object` 0.10.1) and runs marching cubes in Rust, constrained by a compact native MRI brain mask shared with the registered atlas. No precomputed STL is required at runtime.
 
+## Atlas structure tour
+
+Open the [interactive tour](https://dave.thehorners.com/1-visible-dave/?tour) or choose **Tour** in the view bar. It starts with **All (No broad tissue)**, linked MRI slices enabled, and crosshairs hidden.
+
+| Desktop: registered structures and linked MRI | Phone: stacked 3D and MRI views |
+| --- | --- |
+| [![Atlas tour on desktop, showing All (No broad tissue) and the matching sagittal MRI overlay](docs/images/atlas-tour-desktop.png)](docs/images/atlas-tour-desktop.png) | [<img src="docs/images/atlas-tour-phone.png" alt="Atlas tour running in Android Chrome with the same default selection and linked MRI" width="250">](docs/images/atlas-tour-phone.png) |
+
+Actual desktop and Android Chrome screenshots, December 10, 2026. See [tour controls and STL exports](#tour-controls-and-stl-exports) below.
+
 | Linked DICOM slices and registered atlas | Atlas colors on the 3D quarter cut |
 | --- | --- |
 | [![Current desktop DICOM viewer with atlas overlays on sagittal, coronal and axial MRI slices and a linked 3D cutaway](docs/images/atlas-dicom-view.jpg)](docs/images/atlas-dicom-view.jpg) | [![Current desktop Cutaway showing registered atlas colors on both exposed brain faces and semitransparent skin](docs/images/atlas-cutaway-view.jpg)](docs/images/atlas-cutaway-view.jpg) |
@@ -116,6 +126,15 @@ During DICOM demo playback, the region name follows the moving cut intersection;
 manual selections remain fixed when playback is paused.
 
 ## JavaScript cinema scripts
+
+Open **`?editor`** (desktop: `--editor`) for the separate GPUI Kit docked shot
+editor. Capture with **Add keyframe**, arrange named sections,
+set transition/hold times, and preview a section or the whole sequence. Movement
+and appearance can be updated independently. Generate/copy an executable script
+with named parameters, or copy project JSON to keep an editable backup. Drafts
+autosave locally. See the [shot editor guide](docs/shot-editor.md).
+Camera direction presets (Orbit, Swirl, Push in, Pull back, Pan, and Crane) keep
+shots moving like a film, independently of transitions between keyframes.
 
 Expanded controls and the model share a vertically scrollable page. The model keeps a substantial viewport height, so scroll down to bring it into view. With controls expanded, the wheel scrolls the page; Ctrl+wheel zooms the 3D view (or moves a DICOM slice). The status bar stays fixed.
 
@@ -465,3 +484,26 @@ Open **Controls → Music connection → QR pairing** to display or scan a music
 Browsers require HTTPS/localhost for camera access, and OS/browser camera or local-network permissions still apply. Desktop scanning includes a named camera selector. Scanning and decoding happen locally, and camera streams stop when scanning succeeds or the dialog closes.
 
 Android packaging verifies scanner runtime class definitions with `scripts/test-android-apk.py`, catching missing AndroidX classes before installation. QR tests cover transport/image round trips, resampled screenshots, camera cancellation and current-network probing.
+
+## Tour controls and STL exports
+
+Use `?tour` on the web, `visible-dave --tour` on desktop, or **Tour** in the view bar. The tour starts with **All (No broad tissue)** selected. The same registered atlas labels drive the 3D meshes and MRI overlays.
+
+| Structure selection | Included labels | Display and STL download |
+| --- | --- | --- |
+| **All (No broad tissue)** — default | 141 | Every label except the six broad tissue classes |
+| **All** | 147 | Every nonzero registered label, including all tissue classes |
+| A named region or tissue | 1 | That selected label in its native MRI position |
+
+The six broad labels are left/right cerebral white matter, left/right generic cerebral cortex, native MRI white matter, and native MRI cortical gray matter. They remain individually selectable and are included in **All**. Both combined options retain the one-voxel cerebellar Vermis Crus I. Label 0 is unassigned background. These are all labels in our registered atlas, not an exhaustive inventory of brain anatomy.
+
+- **Structure:** type part of a region name to filter the dropdown. Up/Down moves through matches, Enter selects, and Escape dismisses. Selection pauses automatic playback for inspection.
+- **Play/Pause**, **Previous**, **Next:** rotate the preview and move between structures. Combined selections remain selected while playing.
+- **Show all:** show the other structures in translucent light grey around an individually selected region. Broad tissue context uses lower opacity to keep the selected structure visible. A grey whole-brain reference preserves anatomical context.
+- **DICOM:** enabled by default. It shows registered MRI with the selected region or set colored. Choose sagittal, axial, or coronal; use **− slice / + slice** to inspect nearby tissue. While playing, the orientations cycle every four seconds with 450 ms crossfades. Manual orientation changes also crossfade, including while paused.
+- **Show lines / Hide lines:** crosshairs are hidden by default. Toggling them preserves the MRI and atlas colors.
+- **Download STL / Download all STL:** export exactly the selected label set. Each region is a separate closed shell in native patient coordinates, in millimeters. The grey reference brain is excluded. STL stores geometry, without colors or region names; the combined file is not a boolean union. The all-label export is approximately 76 MB; the version without broad tissue is approximately 53 MB.
+
+Meshes use zero-padded marching cubes over the registered native labels, retaining each label's largest connected component. The single-voxel region is retained at its measured voxel scale. Preview framing does not change STL coordinates, so separately downloaded regions align when imported together. Surface generation uses existing labels and the brain-support mask; no registration is repeated at runtime. MRI decoding for the optional slice viewer happens separately in the background.
+
+The labels adapt the Harvard–Oxford cortical/subcortical and Diedrichsen cerebellar atlases, registered offline against the matching FSL MNI152 T1 1 mm brain template with affine + ANTs SyN and final 1 mm refinement. They are atlas-derived estimates, not new subject-specific segmentations. See the [offline reproduction guide](docs/atlas-pipeline.md) and [atlas data provenance and CC BY-SA 4.0 license](assets/atlas/README.md).

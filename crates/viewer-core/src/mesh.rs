@@ -10,6 +10,7 @@ pub enum Model {
     Skull,
     Tissue,
     BrainMask,
+    AtlasRegion(u8),
 }
 impl Model {
     pub fn title(self) -> &'static str {
@@ -19,6 +20,7 @@ impl Model {
             Self::Skull => "MRI skull segmentation",
             Self::Tissue => "Detailed intensity-derived surface",
             Self::BrainMask => "Coarse extraction mask",
+            Self::AtlasRegion(_) => "Registered atlas structure",
         }
     }
     /// Query flags select a standalone layer; no flag selects the integrated view.
@@ -28,6 +30,7 @@ impl Model {
             .split('&')
             .map(|part| part.split('=').next().unwrap_or(""))
             .collect();
+        if flags.contains(&"tour") {return Self::AtlasRegion(crate::atlas::ALL_NO_BROAD_TISSUE);}
         if flags.contains(&"mask") && !flags.iter().any(|f| matches!(*f,"skin" | "skull" | "brain")) { return Self::BrainMask; }
         match (
             flags.contains(&"skin"),
@@ -42,7 +45,7 @@ impl Model {
     }
     pub fn export_model(self) -> Self {
         match self {
-            Self::All | Self::Skin | Self::Skull => self,
+            Self::All | Self::Skin | Self::Skull | Self::AtlasRegion(_) => self,
             _ => Self::Tissue,
         }
     }
@@ -51,6 +54,13 @@ impl Model {
             Self::All => "scene-life-size-mm.stl".into(),
             Self::Skin => "skin-mri-derived-life-size-mm.stl".into(),
             Self::Skull => "skull-mri-life-size-mm.stl".into(),
+            Self::AtlasRegion(id) if id==crate::atlas::ALL_NO_BROAD_TISSUE => format!("atlas-all-no-broad-tissue-{}-structures-native-patient-mm.stl",crate::atlas::tour_selection_count(id)),
+            Self::AtlasRegion(id) if id==crate::atlas::ALL_TOUR_STRUCTURES => format!("atlas-all-{}-structures-native-patient-mm.stl",crate::atlas::TOUR_REGIONS.len()),
+            Self::AtlasRegion(id) => {
+                let name=crate::atlas::Atlas::embedded().ok().and_then(|a|a.region(id)).map_or("region",|r|r.name.as_str());
+                let slug=name.to_ascii_lowercase().split(|c:char|!c.is_ascii_alphanumeric()).filter(|s|!s.is_empty()).collect::<Vec<_>>().join("-");
+                format!("atlas-{id:03}-{slug}-native-patient-mm.stl")
+            }
             _ => format!("brain-intensity-derived-threshold-{threshold:02.0}-life-size-mm.stl"),
         }
     }
@@ -285,6 +295,11 @@ impl Mesh {
 
     /// Serialize the currently calculated mesh as life-size binary STL in mm.
     pub fn stl_bytes(&self) -> Vec<u8> {
+        self.stl_bytes_at([0.,0.,self.dimensions_mm[2]/2.])
+    }
+    /// Patient coordinates in millimeters: independently exported regions align.
+    pub fn stl_bytes_registered(&self)->Vec<u8> {self.stl_bytes_at(self.center_mm)}
+    fn stl_bytes_at(&self, origin:[f32;3]) -> Vec<u8> {
         let mut out = Vec::with_capacity(84 + self.indices.len() / 3 * 50);
         out.resize(84, 0u8);
         let label = b"Locally reconstructed MRI surface; units: millimeters";
@@ -294,9 +309,9 @@ impl Mesh {
             let p: [Vec3; 3] = [face[0], face[1], face[2]].map(|i| {
                 let v = self.vertices[i as usize].position;
                 Vec3::new(
-                    v[0] * 100.,
-                    -v[2] * 100.,
-                    v[1] * 100. + self.dimensions_mm[2] / 2.,
+                    v[0] * 100. + origin[0],
+                    -v[2] * 100. + origin[1],
+                    v[1] * 100. + origin[2],
                 )
             });
             let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();

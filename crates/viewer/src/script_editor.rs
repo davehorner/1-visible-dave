@@ -25,6 +25,8 @@ impl Viewer {
                         this.exploded_view=false;
                         this.exploded_player=None;
                         this.script_source = Some(source);
+                        if this.editor_mode {this.story_sync_script(&player,cx);}
+                        let initial=player.initial_view();
                         this.cinema = Some(player);
                         this.cinema_clock = web_time::Instant::now();
                         this.active_view = 0;
@@ -34,7 +36,8 @@ impl Viewer {
                         this.script_editor_error = None;
                         this.script_editor_open = false;
                         this.script_editor = None;
-                        if this.renderer.is_none() && !this.busy {
+                        if this.editor_mode {this.story_prime_view(initial,cx);}
+                        else if this.renderer.is_none() && !this.busy {
                             this.cutaway_view=false;
                             for camera in &mut this.cameras {camera.slice=None;}
                             this.load(Model::All,cx);

@@ -14,6 +14,12 @@ pub struct Contact {
 }
 static QUEUE: Mutex<VecDeque<Contact>> = Mutex::new(VecDeque::new());
 static SCENE_INPUT_ENABLED:AtomicBool=AtomicBool::new(true);
+static POPUP_OPEN:AtomicBool=AtomicBool::new(false);
+pub fn set_popup_open(open:bool) {POPUP_OPEN.store(open,Ordering::Relaxed);}
+#[cfg(any(target_os="android",target_family="wasm",test))]
+fn scene_input_allowed()->bool {
+    SCENE_INPUT_ENABLED.load(Ordering::Relaxed) && !POPUP_OPEN.load(Ordering::Relaxed)
+}
 pub fn set_scene_input_enabled(enabled:bool) {
     let was_enabled=SCENE_INPUT_ENABLED.swap(enabled,Ordering::Relaxed);
     // Rendering expanded controls must not discard newly queued UI touches.
@@ -30,7 +36,7 @@ pub fn bounds(view: usize, b: gpui::Bounds<gpui::Pixels>) {
 }
 #[cfg(any(target_os = "android", target_family = "wasm", test))]
 fn hit(p: [f32; 2]) -> Option<usize> {
-    if !SCENE_INPUT_ENABLED.load(Ordering::Relaxed) {return None;}
+    if !scene_input_allowed() {return None;}
     BOUNDS.lock().unwrap().iter().position(|b| {
         b[2] > 0. && p[0] >= b[0] && p[1] >= b[1] && p[0] < b[0] + b[2] && p[1] < b[1] + b[3]
     })
@@ -213,7 +219,7 @@ fn install_web() {
                 }
                 let p = [e.client_x() as f32, e.client_y() as f32];
                 let id = e.pointer_id();
-                if !SCENE_INPUT_ENABLED.load(Ordering::Relaxed) {
+                if !scene_input_allowed() {
                     if active.borrow_mut().remove(&id).is_some() {let _=target.release_pointer_capture(id);}
                     return;
                 }
@@ -253,6 +259,12 @@ mod tests {
     fn editor_and_controls_disable_scene_capture_and_clear_stale_contacts() {
         BOUNDS.lock().unwrap()[0]=[0.,0.,100.,100.];
         set_scene_input_enabled(true);
+        assert_eq!(hit([50.,50.]),Some(0));
+        set_popup_open(true);
+        assert_eq!(hit([50.,50.]),None); // Menu taps over the scene go to GPUI.
+        set_scene_input_enabled(true); // Repainting the scene cannot override a menu.
+        assert_eq!(hit([50.,50.]),None);
+        set_popup_open(false);
         assert_eq!(hit([50.,50.]),Some(0));
         QUEUE.lock().unwrap().push_back(Contact {id:99,phase:0,position:[50.,50.],view:Some(0)});
         set_scene_input_enabled(false);

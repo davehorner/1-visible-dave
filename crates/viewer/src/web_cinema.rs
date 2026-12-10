@@ -12,6 +12,7 @@ export async function loadCinemaDemo(source) {
     const surfaces = {model:'Model',dicom:'Dicom',both:'Both'};
     const api = Object.freeze({
         aspect:()=>window.innerWidth/Math.max(1,window.innerHeight),
+        frame: optionsJson => push({Frame:JSON.parse(optionsJson)}),
         model:(name,x,y,z,rx=0,ry=0,rz=0,scale=1,seconds=0,open_top=0,ghost=0)=>{
             if(!Object.hasOwn(models,name))throw new Error('model() accepts skin, skull or brain');
             push({Model:{model:models[name],pose:{position:[x,y,z],rotation:[rx,ry,rz],scale,open_top,ghost},seconds}});

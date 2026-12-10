@@ -87,6 +87,7 @@ pub fn slice_volume(mesh: &Mesh, threshold: f32, preview: bool) -> Result<crate:
     Ok(crate::cutaway::SliceVolume {dims,voxels,world_to_texture:crate::cutaway::SliceVolume::transform(v,mesh,step,dims)})
 }
 fn reconstruct_sampled(model: Model, threshold_percent: f32, step: usize) -> Result<Mesh> {
+    if let Model::AtlasRegion(id)=model {return crate::atlas::Atlas::embedded()?.tour_mesh(id);}
     ensure!(
         (5. ..=80.).contains(&threshold_percent),
         "Surface threshold must be between 5 and 80 percent"

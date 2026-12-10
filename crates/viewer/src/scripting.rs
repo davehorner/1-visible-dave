@@ -34,6 +34,7 @@ pub fn load(path: &Path, window: &mut Window, cx: &mut App) -> Result<(Session, 
     let mut module = HostModule::new("visible-dave").declarations(
         r#"
 export function aspect(): number;
+export function frame(optionsJson: string): void;
 export function model(name: "skin" | "skull" | "brain", x: number, y: number, z: number, rx?: number, ry?: number, rz?: number, scale?: number, seconds?: number, openTop?: number, ghost?: number): void;
 export function view(name: "scene" | "cutaway" | "skin" | "skull" | "brain" | "mask" | "dicom"): void;
 export function camera(yaw: number, pitch: number, zoom: number, seconds?: number): void;
@@ -54,6 +55,7 @@ export function slices(sagittal: number, coronal: number, axial: number, seconds
     module=module.function("aspect",move |_|Ok((aspect as f64).into()));
     for name in [
         "view",
+        "frame",
         "model",
         "camera",
         "shot",
@@ -107,6 +109,7 @@ fn duration(args: &HostArguments, index: usize) -> Result<f64, HostError> {
 }
 fn parse(name: &str, args: &HostArguments) -> Result<Cue, HostError> {
     Ok(match name {
+        "frame"=>Cue::Frame(serde_json::from_str(args.string(0)?).map_err(|e|HostError::new(format!("Invalid keyframe: {e}")))?),
         "repeat" => Cue::Loop,
         "model" => Cue::Model {
             model:match args.string(0)? {"skin"=>Model::Skin,"skull"=>Model::Skull,"brain"=>Model::Tissue,_=>return Err(HostError::new("model() accepts skin, skull or brain"))},
@@ -194,6 +197,10 @@ mod tests {
     use super::*;
     #[test]
     fn host_commands_validate_names_types_and_durations() {
+        let frame=brain_viewer_core::storyboard::Shot::capture("Named frame".into(),brain_viewer_core::storyboard::View::Scene,brain_viewer_core::Camera::default());
+        let cue=parse("frame",&HostArguments::new([serde_json::to_string(&frame).unwrap().into()])).unwrap();
+        cue.validate().unwrap();assert!(matches!(cue,Cue::Frame(_)));
+        assert!(parse("frame",&HostArguments::new(["{}".into()])).is_err());
         assert!(matches!(
             parse("view", &HostArguments::new(["cutaway".into()])).unwrap(),
             Cue::View(Model::All, true)

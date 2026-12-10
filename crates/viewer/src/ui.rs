@@ -4,6 +4,10 @@ mod script_editor;
 mod dicom_ui;
 #[path = "atlas_ui.rs"]
 mod atlas_ui;
+#[path="story_editor.rs"]
+mod story_editor;
+#[path="atlas_tour.rs"]
+mod atlas_tour;
 use brain_viewer_core::cutaway::{Cutaway, Quarter, Surface};
 use brain_viewer_core::{Camera, Mesh, Model, Renderer};
 use gpui::{img, prelude::*, *};
@@ -17,18 +21,27 @@ enum RequestedView { Model(Model, bool), Dicom, Exploded }
 impl RequestedView {
     fn label(self) -> &'static str {match self {
         Self::Exploded=>"Exploded",Self::Dicom=>"DICOM",Self::Model(_,true)=>"Cutaway",Self::Model(model,false)=>match model {
-            Model::All=>"Scene",Model::Skin=>"Skin",Model::Skull=>"Skull",Model::Tissue=>"Brain",Model::BrainMask=>"Mask",
+            Model::All=>"Scene",Model::Skin=>"Skin",Model::Skull=>"Skull",Model::Tissue=>"Brain",Model::BrainMask=>"Mask",Model::AtlasRegion(_)=>"Tour",
         }
     }}
     #[cfg(target_family="wasm")]
     fn query(self) -> &'static str {match self {
         Self::Exploded=>"exploded",Self::Dicom=>"dicom",Self::Model(_,true)=>"cutaway",Self::Model(model,false)=>match model {
-            Model::All=>"scene",Model::Skin=>"skin",Model::Skull=>"skull",Model::Tissue=>"brain",Model::BrainMask=>"mask",
+            Model::All=>"scene",Model::Skin=>"skin",Model::Skull=>"skull",Model::Tissue=>"brain",Model::BrainMask=>"mask",Model::AtlasRegion(_)=>"tour",
         }
     }}
 }
 
 pub struct Viewer {
+    tour_picker:Option<Entity<atlas_tour::StructurePicker>>,
+    tour_show_all:bool,
+    tour_mri:atlas_tour::TourMri,
+    tour_elapsed:f32,
+    tour_clock:web_time::Instant,
+    tour_playing:bool,
+    editor_mode:bool,
+    editor:Option<story_editor::Workspace>,
+    script_appearance:bool,
     model: Model,
     qr: Entity<crate::qr_ui::QrUi>,
     requested_view: Option<RequestedView>,
@@ -111,6 +124,7 @@ pub struct Viewer {
     music_menu: bool,
     header_bottom: f32,
     page_scroll: ScrollHandle,
+    view_nav_scroll: ScrollHandle,
     #[cfg(target_family = "wasm")]
     last_snapshot: web_time::Instant,
     #[cfg(target_os = "android")]
@@ -121,6 +135,10 @@ pub struct Viewer {
 }
 impl Viewer {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        #[cfg(target_family="wasm")]
+        let editor_mode=web_sys::window().and_then(|w|w.location().search().ok()).is_some_and(|q|q.trim_start_matches('?').split('&').any(|p|p.split('=').next()==Some("editor")));
+        #[cfg(not(target_family="wasm"))]
+        let editor_mode=std::env::args().any(|v|v=="--editor");
         #[cfg(target_family = "wasm")]
         let initial_model = Model::from_query(
             &web_sys::window()
@@ -128,7 +146,7 @@ impl Viewer {
                 .unwrap_or_default(),
         );
         #[cfg(not(target_family = "wasm"))]
-        let initial_model = crate::native_mesh::selection().0;
+        let initial_model = if std::env::args().any(|a|a=="--tour") {Model::AtlasRegion(brain_viewer_core::atlas::ALL_NO_BROAD_TISSUE)} else {crate::native_mesh::selection().0};
         #[cfg(target_family = "wasm")]
         let cutaway_view = Cutaway::from_query(&web_sys::window().and_then(|w|w.location().search().ok()).unwrap_or_default());
         #[cfg(not(target_family = "wasm"))]
@@ -148,8 +166,9 @@ impl Viewer {
         #[cfg(not(target_family = "wasm"))]
         let phone_preview = false;
         let base = Camera {
+            auto_fit:matches!(initial_model,Model::AtlasRegion(_)),
             slice: cutaway_view.then(||Cutaway {height:dicom_mode.then_some(0.),..Default::default()}),
-            zoom: if matches!(initial_model, Model::All | Model::Skin | Model::Skull) {
+            zoom: if matches!(initial_model,Model::AtlasRegion(_)) {0.25} else if matches!(initial_model, Model::All | Model::Skin | Model::Skull) {
                 1.55
             } else {
                 1.05
@@ -180,6 +199,9 @@ impl Viewer {
             cx.notify();
         }).detach();
         let mut viewer = Self {
+            tour_picker:None,tour_show_all:false,tour_mri:Default::default(),
+            tour_elapsed:0.,tour_clock:web_time::Instant::now(),tour_playing:true,
+            editor_mode,editor:None,script_appearance:false,
             model: initial_model,
             qr,
             requested_view: None,
@@ -265,6 +287,7 @@ impl Viewer {
             music_menu: false,
             header_bottom: 200.,
             page_scroll:ScrollHandle::new(),
+            view_nav_scroll:ScrollHandle::new(),
             #[cfg(target_family = "wasm")]
             last_snapshot: web_time::Instant::now(),
             #[cfg(target_os = "android")]
@@ -274,7 +297,7 @@ impl Viewer {
             clipboard_export: None,
         };
         #[cfg(target_family = "wasm")]
-        if let Some((model, cameras, enabled, active, controls, threshold, webp_size)) = crate::web_recovery::restore() {
+        if let Some((model, cameras, enabled, active, controls, threshold, webp_size)) = if editor_mode {None} else {crate::web_recovery::restore()} {
             viewer.model = model;
             viewer.cameras = cameras;
             viewer.animation_bases = cameras;
@@ -298,7 +321,11 @@ impl Viewer {
                 if this
                     .update(cx, |this, cx| {
                         this.follow_requested_view(cx);
+                        crate::touch::set_popup_open(gpui_kit::base::GlobalState::is_in_deferred_context(cx));
+                        #[cfg(target_family="wasm")]
+                        this.story_poll_viewport(cx);
                         this.tick_exploded(cx);
+                        this.tick_atlas_tour(cx);
                         this.tick_cinema(cx);
                         if crate::music::poll_playlist(&mut this.music) { cx.notify(); }
                         let frame_ms = u128::from(this.render_budget().frame_ms);
@@ -351,7 +378,8 @@ impl Viewer {
         })
         .detach();
         if exploded_view {viewer.apply_exploded_layout(phone_preview);}
-        viewer.load(viewer.model, cx);
+        if editor_mode {viewer.animate=[false;3];viewer.animation_enabled=[false;3];viewer.view_count=1;}
+        if !editor_mode {viewer.load(viewer.model, cx);}
         viewer
     }
     #[cfg(all(feature = "scripting", not(any(target_family = "wasm", target_os = "android"))))]
@@ -365,13 +393,16 @@ impl Viewer {
                 self.script_editor_error=None;
                 self.script_path = Some(path.to_path_buf());
                 self.shell_session = Some(session);
+                if self.editor_mode {self.story_sync_script(&player,cx);}
+                let initial=player.initial_view();
                 self.cinema = Some(player);
                 self.cinema_clock = web_time::Instant::now();
                 self.active_view = 0;
                 self.animate = [false; 3];
                 self.animation_enabled = [false; 3];
                 self.error = None;
-                if self.renderer.is_none() && !self.busy {
+                if self.editor_mode {self.story_prime_view(initial,cx);}
+                else if self.renderer.is_none() && !self.busy {
                     self.cutaway_view=false;
                     for camera in &mut self.cameras {camera.slice=None;}
                     self.load(Model::All,cx);
@@ -435,6 +466,7 @@ impl Viewer {
                 self.follow_requested_view(cx);
             }
             Ok(Some(Action::Camera(camera))) => { self.cameras[0]=camera; self.change(cx); }
+            Ok(Some(Action::FrameCamera(camera)))=>{self.script_appearance=true;self.atlas_enabled=camera.atlas;self.atlas_selection=None;self.cameras[0]=camera;self.dicom_last_cut=None;self.change(cx);}
             Ok(Some(Action::Surface(surface))) => {
                 log::info!("Cinema surface: {surface:?}");
                 if self.cameras[0].slice.is_some_and(|slice|slice.surface!=surface) {
@@ -466,7 +498,7 @@ impl Viewer {
     }
     fn status_bar(&self, _compact: bool) -> Div {
         let label = if self.exploded_view {"Exploded"} else if self.dicom_mode {"DICOM + cutaway"} else if self.cutaway_view {"Cutaway"} else {match self.model {
-            Model::All=>"Scene",Model::Skin=>"Skin",Model::Skull=>"Skull",Model::Tissue=>"Brain",Model::BrainMask=>"Mask",
+            Model::All=>"Scene",Model::Skin=>"Skin",Model::Skull=>"Skull",Model::Tissue=>"Brain",Model::BrainMask=>"Mask",Model::AtlasRegion(_)=>"Tour",
         }};
         let (message,color) = if let Some(view)=self.requested_view {(format!("Switching to {}...",view.label()),0xf2d18b)}
             else if let Some(error)=&self.error {(error.clone(),0xffb6ab)}
@@ -486,13 +518,6 @@ impl Viewer {
                 .child(div().min_w_0().truncate().text_color(rgb(color)).child(message))
                 .when_some(demo,|bar,text|bar.child(div().flex_shrink_0().text_color(rgb(0xc1d2e8)).child(text))))
             .child(div().flex_shrink_0().max_w(relative(0.5)).text_right().truncate().text_color(rgb(0x8fa4bf)).child(detail))
-    }
-    fn demo_button(&self, cx: &mut Context<Self>) -> Div {
-        #[cfg(any(target_family="wasm",target_os="android",all(feature="scripting",not(target_os="android"))))]
-        { div().child(self.button("nav-demo",if self.script_loading {"Loading demo"} else {"Demo"},self.cinema.is_some())
-            .on_click(cx.listener(|this,_,window,cx|this.start_demo(window,cx)))) }
-        #[cfg(not(any(target_family="wasm",target_os="android",all(feature="scripting",not(target_os="android")))))]
-        {let _=cx;div()}
     }
     #[cfg(any(target_family="wasm",target_os="android",all(feature="scripting",not(target_os="android"))))]
     pub(crate) fn start_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -567,7 +592,7 @@ impl Viewer {
         self.requested_view=Some(view);
         self.export_status=None;
         #[cfg(target_family="wasm")]
-        crate::web_recovery::set_view_url(view.query());
+        crate::web_recovery::set_view_url(if self.editor_mode {"editor"} else {view.query()});
         self.follow_requested_view(cx);
         cx.notify();
     }
@@ -627,7 +652,7 @@ impl Viewer {
         #[cfg(target_family="wasm")]
         if !self.busy && !self.preparing && self.cinema.is_none() {
             crate::web_recovery::set_view_url(if cutaway {"cutaway"} else {match model {
-                Model::All=>"scene",Model::Skin=>"skin",Model::Skull=>"skull",Model::Tissue=>"brain",Model::BrainMask=>"mask",
+                Model::All=>"scene",Model::Skin=>"skin",Model::Skull=>"skull",Model::Tissue=>"brain",Model::BrainMask=>"mask",Model::AtlasRegion(_)=>"tour",
             }});
         }
         if self.busy || (self.preparing && !self.view_is_cached(RequestedView::Model(model,cutaway))) || (!self.dicom_mode && !self.exploded_view && self.model == model && self.cutaway_view == cutaway && self.mesh.is_some() && self.error.is_none()) { return; }
@@ -653,40 +678,60 @@ impl Viewer {
             for camera in &mut self.cameras { camera.slice = None; camera.auto_fit = true; }
             self.enable_model_animation();
         }
+        if matches!(model,Model::AtlasRegion(_)) {
+            self.cameras=[Camera {auto_fit:true,zoom:0.25,..Default::default()};3];
+            self.animation_bases=self.cameras;self.animation_started=[web_time::Instant::now();3];
+            self.animate=[self.tour_playing;3];self.tour_elapsed=0.;self.tour_clock=web_time::Instant::now();
+        }
         self.load(model, cx);
     }
     fn view_navigation(&self, cx: &mut Context<Self>) -> Div {
-        div().flex().flex_wrap().items_center().gap_1().p_1().rounded_lg()
-            .bg(rgb(0x101d2e)).border_1().border_color(rgb(0x26364c))
-            .child(self.demo_button(cx))
-            .children([
-                ("nav-scene", "Scene", Model::All, false),
-                ("nav-cutaway", "Cutaway", Model::All, true),
-                ("nav-exploded", "Exploded", Model::All, false),
-                ("nav-skin", "Skin", Model::Skin, false),
-                ("nav-skull", "Skull", Model::Skull, false),
-                ("nav-brain", "Brain", Model::Tissue, false),
-            ].map(|(id,label,model,cutaway)| {
-                if id=="nav-exploded" {
-                    return self.button(id,label,self.requested_view.map_or(self.exploded_view,|view|view==RequestedView::Exploded))
-                        .on_click(cx.listener(|this,_,_,cx|this.request_view(RequestedView::Exploded,cx)));
-                }
-                let active = self.requested_view.map_or(!self.dicom_mode && !self.exploded_view && self.cutaway_view == cutaway && (self.model == model || (model == Model::Tissue && self.model == Model::BrainMask)),|view|view==RequestedView::Model(model,cutaway));
-                self.button(id,label,active)
-                    .on_click(cx.listener(move |this,_,_,cx| this.request_view(RequestedView::Model(model,cutaway),cx)))
-            }))
-            .child(self.button("nav-dicom","DICOM",self.requested_view.map_or(self.dicom_mode,|view|view==RequestedView::Dicom))
-                .on_click(cx.listener(|this,_,_,cx|this.request_view(RequestedView::Dicom,cx))))
+        use gpui_kit::component::tab::{Tab,TabBar};
+        let mut tabs=Vec::new();
+        let mut selected=0;
+        #[cfg(any(target_family="wasm",target_os="android",all(feature="scripting",not(target_os="android"))))]
+        tabs.push(Tab::new().label(if self.script_loading {"Loading demo"} else {"Demo"})
+            .on_click(cx.listener(|this,_,w,cx|this.start_demo(w,cx))));
+        let views=[
+            ("Scene",Some(RequestedView::Model(Model::All,false))),
+            ("Cutaway",Some(RequestedView::Model(Model::All,true))),
+            ("Exploded",Some(RequestedView::Exploded)),
+            ("Skin",Some(RequestedView::Model(Model::Skin,false))),
+            ("Skull",Some(RequestedView::Model(Model::Skull,false))),
+            ("Brain",Some(RequestedView::Model(Model::Tissue,false))),
+            ("Tour",Some(RequestedView::Model(Model::AtlasRegion(brain_viewer_core::atlas::ALL_NO_BROAD_TISSUE),false))),
+            ("DICOM",Some(RequestedView::Dicom)),
+            ("Editor",None),
+        ];
+        for (label,target) in views {
+            let active=target.is_some_and(|target|self.requested_view.map_or_else(||match target {
+                RequestedView::Dicom=>self.dicom_mode,
+                RequestedView::Exploded=>self.exploded_view,
+                RequestedView::Model(model,cutaway)=>!self.dicom_mode&&!self.exploded_view&&self.cutaway_view==cutaway&&(self.model==model||matches!((model,self.model),(Model::AtlasRegion(_),Model::AtlasRegion(_)))||(model==Model::Tissue&&self.model==Model::BrainMask)),
+            },|pending|pending==target));
+            if active && self.cinema.is_none() {selected=tabs.len();}
+            tabs.push(Tab::new().label(label).on_click(cx.listener(move |this,_,w,cx| {
+                if let Some(target)=target {this.request_view(target,cx);} else {this.story_set_editor(true,w,cx);}
+            })));
+        }
+        div().min_w_0().w_full().rounded_lg().bg(rgb(0x101d2e)).border_1().border_color(rgb(0x26364c))
+            .child(TabBar::new("view-navigation").pill().small().menu(true)
+                .track_scroll(&self.view_nav_scroll).selected_index(selected).children(tabs))
     }
     /// One preparation pass per threshold, keeping the visible renderer alive.
     fn prepare_views(&mut self, cx: &mut Context<Self>) {
-        if self.cinema.is_none() || self.busy || self.preparing || self.prepared_threshold == Some(self.threshold_percent.to_bits()) { return; }
+        if self.cinema.is_none() || self.busy || self.preparing || (!self.editor_mode && self.prepared_threshold == Some(self.threshold_percent.to_bits())) { return; }
+        let models=if self.editor_mode {
+            let Some(model)=self.cinema.as_ref().and_then(|p|p.next_view_model(self.model)) else {return;};
+            if self.view_cache.get(model,self.threshold_percent,self.phone_preview,model==Model::All).is_some() {return;}
+            vec![model]
+        } else {vec![Model::All,Model::Skin,Model::Skull,Model::Tissue]};
         self.preparing = true;
         self.prepared_threshold = Some(self.threshold_percent.to_bits());
         let threshold = self.threshold_percent;
         let preview = self.phone_preview;
+        let scripted=self.editor_mode;
         self.preparation_task=Some(cx.spawn(async move |this, cx| {
-            let models = [Model::All, Model::Skin, Model::Skull, Model::Tissue];
             let total=models.len();
             let mut failure = None;
             let mut cancelled = false;
@@ -697,7 +742,7 @@ impl Viewer {
                 }
                 let slices = model == Model::All;
                 let Ok(cached) = this.update(cx, |this,cx| {
-                    this.preparation_status = format!("Preparing all views - {}/{total} - {}", i+1, model.title());
+                    this.preparation_status = if scripted {format!("Preparing next view in background - {}",model.title())} else {format!("Preparing all views - {}/{total} - {}", i+1, model.title())};
                     cx.notify();
                     this.view_cache.get(model,threshold,preview,slices).is_some()
                 }) else { break; };
@@ -705,6 +750,7 @@ impl Viewer {
                     cx.background_executor().timer(std::time::Duration::from_millis(1)).await;
                     continue;
                 }
+                log::info!("Preparing view in background: {model:?}");
                 #[cfg(target_family="wasm")]
                 let result = crate::web_worker::reconstruct_prepared(model,threshold,slices,true).await
                     .map(|(mesh,volume)| brain_viewer_core::view_cache::CachedView {mesh:Arc::new(mesh),volume:volume.map(Arc::new)});
@@ -737,6 +783,7 @@ impl Viewer {
             return;
         }
         self.clear_transition();
+        log::info!("Loading view: {model:?}");
         if self.cinema.is_some() {self.transition_image=self.images[0].clone();}
         self.busy = true;
         self.loading = true;
@@ -761,15 +808,17 @@ impl Viewer {
             camera.model_override=match model {Model::Skin=>Some(1),Model::Skull=>Some(2),_=>None};
         }
         #[cfg(target_family = "wasm")]
-        crate::web_recovery::set_view_url(if self.cinema.is_some() || self.script_loading {"demo"} else if self.exploded_view {"exploded"} else if self.dicom_mode {"dicom"} else if self.cutaway_view { "cutaway" } else { match model {
-            Model::All => "scene", Model::Skin => "skin", Model::Skull => "skull", Model::Tissue => "brain", Model::BrainMask => "mask",
+        crate::web_recovery::set_view_url(if self.editor_mode {"editor"} else if self.cinema.is_some() || self.script_loading {"demo"} else if self.exploded_view {"exploded"} else if self.dicom_mode {"dicom"} else if self.cutaway_view { "cutaway" } else { match model {
+            Model::All => "scene", Model::Skin => "skin", Model::Skull => "skull", Model::Tissue => "brain", Model::BrainMask => "mask",Model::AtlasRegion(_)=>"tour",
         }});
         self.error = None;
         self.renderer = None;
         self.camera_fit = None;
         // Keep the previous image until the replacement's first frame is ready.
         self.mesh = None;
-        self.details = if model == Model::Skull {
+        self.details = if matches!(model,Model::AtlasRegion(_)) {
+            "Meshing registered atlas labels locally...".into()
+        } else if model == Model::Skull {
             "Segmenting the skull locally in Rust from the embedded MRI...".into()
         } else {
             format!(
@@ -906,8 +955,9 @@ impl Viewer {
         self.dirty = false;
         let [width, height] = self.render_size;
         for i in 0..self.view_count {
-            self.cameras[i].atlas=self.atlas_enabled && (self.dicom_mode || self.cutaway_view);
-            if self.cutaway_view {self.cameras[i].models[1].ghost=1.;}
+            self.cameras[i].show_tour_structures=matches!(self.model,Model::AtlasRegion(_)) && self.tour_show_all;
+            self.cameras[i].atlas=self.atlas_enabled && (self.dicom_mode || self.cutaway_view || self.editor_mode || self.script_appearance);
+            if self.cutaway_view && !self.editor_mode && !self.script_appearance {self.cameras[i].models[1].ghost=1.;}
             self.cameras[i].selected_region=if self.dicom_mode {self.atlas_selection.unwrap_or(0)} else {0};
             if self.cameras[i].auto_fit {
                 self.cameras[i] =
@@ -1112,17 +1162,21 @@ impl Viewer {
             return;
         }
         let filename = self.model.export_filename(self.threshold_percent);
+        let mesh=if matches!(self.model,Model::AtlasRegion(_)) {
+            let Some(region)=mesh.extract_model(Model::Tissue) else {return;};Arc::new(region)
+        } else {mesh};
         self.save_mesh(mesh, filename, cx);
     }
     #[cfg(not(target_family = "wasm"))]
     fn save_mesh(&mut self, mesh: Arc<Mesh>, filename: String, cx: &mut Context<Self>) {
+        let registered=matches!(self.model,Model::AtlasRegion(_));
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         {
             let selected = cx.prompt_for_new_path(std::path::Path::new("."), Some(&filename));
             cx.spawn(async move |this, cx| {
                 let result = async {
                     if let Some(path) = selected.await?? {
-                        std::fs::write(&path, mesh.stl_bytes())?;
+                        std::fs::write(&path, if registered {mesh.stl_bytes_registered()} else {mesh.stl_bytes()})?;
                         Ok(Some(format!("Saved STL: {}", path.display())))
                     } else {
                         Ok::<_, anyhow::Error>(None)
@@ -1144,7 +1198,7 @@ impl Viewer {
             self.export_status = Some(match crate::EXPORT_DIR.get() {
                 Some(dir) => {
                     let path = dir.join(&filename);
-                    match std::fs::write(&path, mesh.stl_bytes()) {
+                    match std::fs::write(&path, if registered {mesh.stl_bytes_registered()} else {mesh.stl_bytes()}) {
                         Ok(()) => {
                             self.last_export = Some(path.to_string_lossy().into_owned());
                             format!("Saved STL: {}", path.display())
@@ -2024,7 +2078,7 @@ impl Render for Viewer {
         #[cfg(target_family = "wasm")]
         crate::web_recovery::viewer_started();
         #[cfg(target_family = "wasm")]
-        if self.last_snapshot.elapsed().as_secs_f32() >= 1. {
+        if !self.editor_mode && self.last_snapshot.elapsed().as_secs_f32() >= 1. {
             crate::web_recovery::save(&(self.model, self.cameras, self.animation_enabled,
                 self.active_view, self.controls_visible, self.threshold_percent, self.webp_size));
             self.last_snapshot = web_time::Instant::now();
@@ -2040,6 +2094,8 @@ impl Render for Viewer {
                 }
             });
         }
+        if self.editor_mode {return self.story_workspace(window,cx);}
+        if matches!(self.model,Model::AtlasRegion(_)) {return self.atlas_tour_workspace(window,cx);}
         crate::touch::set_scene_input_enabled(!self.script_editor_open && !self.controls_visible && !self.qr.read(cx).open);
         let width = f32::from(window.viewport_size().width) - safe.1 - safe.3;
         let height = f32::from(window.viewport_size().height) - safe.0 - safe.2;
@@ -2306,6 +2362,7 @@ impl Render for Viewer {
                 Model::All => "Brown = skin, gold = skull, white = brain. Scene STL follows the cutaway with closed cut surfaces (millimeters, geometry only). MRI skull segmentation is unvalidated.",
                 Model::Skin => "Outer head surface estimated from MRI intensities. Full surface export in millimeters at life size.",
                 Model::BrainMask => "Coarse mask preview: voxel-shaped extraction boundary. Download switches to the detailed intensity surface.",
+                Model::AtlasRegion(_) => "Atlas structure in native MRI coordinates (mm).",
                 Model::Tissue => "Recommended brain STL: intensity-derived folds at native MRI resolution (1 x 1 x 1.5 mm). Life size, without decimation.",
             }));
         let compact = f32::from(window.viewport_size().width) < 600.;

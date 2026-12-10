@@ -5,6 +5,9 @@ use std::collections::VecDeque;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Cue {
+    Frame(crate::storyboard::Shot),
+    MoveFrame(crate::storyboard::Shot),
+    DirectedFrame(crate::storyboard::Shot),
     QuarterTour(f64),
     Model { model:Model, pose:crate::model_pose::ModelPose, seconds:f64 },
     Dicom,
@@ -55,6 +58,7 @@ pub enum Cue {
 }
 #[derive(Clone, Debug)]
 pub enum Action {
+    FrameCamera(Camera),
     Dicom,
     View(Model, bool),
     Camera(Camera),
@@ -62,12 +66,18 @@ pub enum Action {
     Caption(String),
 }
 struct Transition {
+    frame:bool,
     from: Camera,
     to: Camera,
     elapsed: f64,
     duration: f64,
 }
 pub struct Player {
+    /// Zero-based captured-frame ordinal, stable even when shot names repeat.
+    pub active_frame: Option<usize>,
+    next_frame: usize,
+    directed_frame:Option<(crate::storyboard::Shot,f64)>,
+    frame_view:Option<crate::storyboard::View>,
     quarter_tour: Option<(Camera, f64, f64)>,
     original: Vec<Cue>,
     pending: VecDeque<Cue>,
@@ -80,6 +90,44 @@ pub struct Player {
     pub cycle: u64,
 }
 impl Player {
+    pub fn initial_view(&self)->Option<Cue> {
+        self.original.iter().find_map(|cue|match cue {
+            Cue::Frame(shot)=>Some(shot.view.cue()),
+            Cue::View(..)|Cue::Dicom=>Some(cue.clone()),
+            _=>None,
+        })
+    }
+    /// First upcoming different model; prefetch only one view ahead.
+    pub fn next_view_model(&self,current:Model)->Option<Model> {
+        self.pending.iter().find_map(|cue| {
+            let model=match cue {
+                Cue::Frame(shot)=>match shot.view.cue() {Cue::View(model,_)=>model,_=>Model::All},
+                Cue::View(model,_)=>*model,
+                Cue::Dicom=>Model::All,
+                _=>return None,
+            };
+            (model!=current).then_some(model)
+        })
+    }
+    /// Import only scripts made of named sections and captured frames. Legacy
+    /// positional commands cannot be represented faithfully as editor keyframes.
+    pub fn storyboard(&self) -> Option<crate::storyboard::Storyboard> {
+        use crate::storyboard::{Section, Storyboard};
+        let mut sections: Vec<Section> = Vec::new();
+        for cue in &self.original {
+            match cue {
+                Cue::Caption(name) => sections.push(Section { name: name.clone(), shots: vec![] }),
+                Cue::Frame(shot) => {
+                    if sections.is_empty() { sections.push(Section { name: "Opening".into(), shots: vec![] }); }
+                    sections.last_mut()?.shots.push(shot.clone());
+                }
+                _ => return None,
+            }
+        }
+        let doc = Storyboard { version: 1, sections };
+        if !doc.sections.iter().any(|s| !s.shots.is_empty()) || doc.validate().is_err() { return None; }
+        Some(doc)
+    }
     pub fn new(cues: Vec<Cue>) -> Result<Self> {
         ensure!(
             !cues.is_empty() && cues.len() <= 2048,
@@ -95,6 +143,9 @@ impl Player {
             .collect();
         ensure!(!cues.is_empty(), "A looping script needs presentation cues");
         Ok(Self {
+            active_frame:None,next_frame:0,
+            directed_frame:None,
+            frame_view:None,
             quarter_tour: None,
             looping,
             cycle: 0,
@@ -108,6 +159,9 @@ impl Player {
         })
     }
     pub fn restart(&mut self) {
+        self.active_frame=None;self.next_frame=0;
+        self.directed_frame=None;
+        self.frame_view=None;
         self.quarter_tour = None;
         self.pending = self.original.iter().cloned().collect();
         self.transition = None;
@@ -126,6 +180,12 @@ impl Player {
             dt.is_finite() && dt >= 0.,
             "Invalid presentation clock delta"
         );
+        if let Some((shot,elapsed))=&mut self.directed_frame {
+            *elapsed=(*elapsed+dt).min(shot.hold);
+            let camera=shot.directed_camera(*elapsed);
+            if *elapsed>=shot.hold {self.directed_frame=None;}
+            return Ok(Some(Action::FrameCamera(camera)));
+        }
         if let Some((base, elapsed, duration)) = &mut self.quarter_tour {
             *elapsed = (*elapsed + dt).min(*duration);
             let mut camera = quarter_tour(*base, *elapsed as f32);
@@ -140,13 +200,16 @@ impl Player {
             let x = (t.elapsed / t.duration) as f32;
             let camera = if t.elapsed >= t.duration {
                 t.to
+            } else if t.frame {
+                interpolate_frame(t.from,t.to,x*x*(3.-2.*x))
             } else {
                 interpolate(t.from, t.to, x * x * (3. - 2. * x))
             };
+            let frame=t.frame;
             if t.elapsed >= t.duration {
                 self.transition = None;
             }
-            return Ok(Some(Action::Camera(camera)));
+            return Ok(Some(if frame {Action::FrameCamera(camera)} else {Action::Camera(camera)}));
         }
         if self.hold > 0. {
             self.hold = (self.hold - dt).max(0.);
@@ -156,6 +219,7 @@ impl Player {
         }
         let Some(cue) = self.pending.pop_front() else {
             if self.looping {
+                self.active_frame=None;self.next_frame=0;
                 self.pending = self.original.iter().cloned().collect();
                 self.cycle += 1;
             } else {
@@ -163,7 +227,18 @@ impl Player {
             }
             return Ok(None);
         };
+        let frame=matches!(cue,Cue::MoveFrame(_));
         let (to, duration) = match cue {
+            Cue::Frame(mut shot)=>{
+                self.active_frame=Some(self.next_frame);self.next_frame+=1;
+                if self.frame_view.is_none() {shot.duration=0.;}
+                self.pending.push_front(if shot.movement.motion==crate::storyboard::Motion::Static {Cue::Wait(shot.hold)} else {Cue::DirectedFrame(shot.clone())});
+                self.pending.push_front(Cue::MoveFrame(shot.clone()));
+                if self.frame_view!=Some(shot.view) {self.frame_view=Some(shot.view);return Ok(Some(match shot.view.cue() {Cue::Dicom=>Action::Dicom,Cue::View(m,c)=>Action::View(m,c),_=>unreachable!()}));}
+                return Ok(None);
+            },
+            Cue::MoveFrame(shot)=>(shot.camera(),shot.duration),
+            Cue::DirectedFrame(shot)=>{let camera=shot.directed_camera(0.);if shot.hold>0. {self.directed_frame=Some((shot,0.));}return Ok(Some(Action::FrameCamera(camera)));},
             Cue::QuarterTour(seconds) => {
                 ensure!(camera.slice.is_some_and(|cut|cut.height.is_none()), "quarterTour() requires the Cutaway view");
                 self.quarter_tour = Some((camera, 0., seconds));
@@ -307,15 +382,16 @@ impl Player {
             }
         };
         if duration == 0. {
-            return Ok(Some(Action::Camera(to)));
+            return Ok(Some(if frame {Action::FrameCamera(to)} else {Action::Camera(to)}));
         }
         self.transition = Some(Transition {
+            frame,
             from: camera,
             to,
             elapsed: 0.,
             duration,
         });
-        Ok(Some(Action::Camera(camera)))
+        Ok(Some(if frame {Action::FrameCamera(camera)} else {Action::Camera(camera)}))
     }
 }
 /// The standalone Exploded view uses the same validated model-animation engine.
@@ -349,6 +425,7 @@ pub fn exploded_player(portrait:bool) -> Result<Player> {
 impl Cue {
     pub fn validate(&self) -> Result<()> {
         let duration = match self {
+            Self::Frame(shot)|Self::MoveFrame(shot)|Self::DirectedFrame(shot)=>{shot.validate()?;shot.duration},
             Self::Model {model,pose,seconds} => {
                 ensure!(matches!(model,Model::Skin|Model::Skull|Model::Tissue),"model() accepts skin, skull or brain");
                 ensure!(pose.position.iter().all(|v|v.is_finite() && v.abs()<=500.),"Model positions must be within 500 mm");
@@ -513,8 +590,119 @@ fn interpolate(from: Camera, to: Camera, t: f32) -> Camera {
     camera
 }
 
+/// Discrete appearance switches halfway; quarter changes close the old cavity
+/// before opening the new one. Existing positional cues keep their old behavior.
+fn interpolate_frame(from:Camera,to:Camera,t:f32)->Camera {
+    let mut target=to;
+    let delta=(to.yaw-from.yaw+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;
+    target.yaw=from.yaw+delta;
+    let mut out=interpolate(from,target,t);
+    out.light=from.light+(to.light-from.light)*t;
+    if t<0.5 {out.atlas=from.atlas;out.facets=from.facets;}
+    if let (Some(a),Some(b),Some(c))=(from.slice,to.slice,out.slice.as_mut()) {
+        c.surface=if t<0.5 {a.surface} else {b.surface};
+        if a.quarter!=b.quarter {
+            let (cut,phase)=if t<0.5 {(a,t*2.)} else {(b,(1.-t)*2.)};
+            c.quarter=cut.quarter;
+            c.offset=std::array::from_fn(|i|cut.offset[i]+(cut.quarter.signs()[i]*0.98-cut.offset[i])*phase);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn loading_plan_starts_with_the_script_and_looks_only_one_model_ahead() {
+        use crate::storyboard::{Shot,View};
+        let skin=Shot::capture("Skin".into(),View::Skin,Camera::default());
+        let scene=Shot::capture("Reveal".into(),View::Scene,Camera::default());
+        let brain=Shot::capture("Brain".into(),View::Brain,Camera::default());
+        let player=Player::new(vec![Cue::Caption("Opening".into()),Cue::Frame(skin.clone()),Cue::Frame(skin.clone()),Cue::Frame(scene),Cue::Frame(brain)]).unwrap();
+        assert!(matches!(player.initial_view(),Some(Cue::View(Model::Skin,false))));
+        assert_eq!(player.next_view_model(Model::Skin),Some(Model::All));
+        let only_skin=Player::new(vec![Cue::Frame(skin)]).unwrap();
+        assert_eq!(only_skin.next_view_model(Model::Skin),None);
+        assert!(matches!(Player::new(vec![Cue::Dicom]).unwrap().initial_view(),Some(Cue::Dicom)));
+    }
+    #[test]
+    fn active_frame_tracks_duplicate_names_pause_restart_and_loop() {
+        use crate::storyboard::{Shot,View,Motion};
+        let mut shot=Shot::capture("Same name".into(),View::Scene,Camera::default());
+        shot.duration=0.;shot.hold=0.;shot.movement.motion=Motion::Static;
+        let mut player=Player::new(vec![Cue::Caption("A".into()),Cue::Frame(shot.clone()),Cue::Caption("B".into()),Cue::Frame(shot),Cue::Loop]).unwrap();
+        let camera=Camera::default();
+        for _ in 0..12 {player.tick(0.1,false,camera).unwrap();if player.active_frame==Some(1){break;}}
+        assert_eq!(player.active_frame,Some(1));
+        player.paused=true;player.tick(1.,false,camera).unwrap();assert_eq!(player.active_frame,Some(1));
+        player.paused=false;
+        for _ in 0..12 {player.tick(0.1,false,camera).unwrap();if player.cycle==1 && player.active_frame==Some(0){break;}}
+        assert_eq!(player.cycle,1);assert_eq!(player.active_frame,Some(0));
+        player.restart();assert_eq!(player.active_frame,None);
+    }
+    #[test]
+    fn script_storyboard_keeps_sections_shots_and_timing_but_rejects_legacy_commands() {
+        use crate::storyboard::{Shot,View};
+        let first=Shot::capture("Approach".into(),View::Scene,Camera::default());
+        let mut second=first.clone(); second.name="MRI sweep".into(); second.view=View::Dicom;
+        second.duration=10.; second.hold=4.;
+        let player=Player::new(vec![Cue::Caption("Opening".into()),Cue::Frame(first),Cue::Caption("MRI".into()),Cue::Frame(second),Cue::Loop]).unwrap();
+        let doc=player.storyboard().unwrap();
+        assert_eq!(doc.sections.len(),2);
+        assert_eq!(doc.sections[0].shots[0].name,"Approach");
+        assert_eq!(doc.sections[1].name,"MRI");
+        assert_eq!(doc.sections[1].shots[0].view,View::Dicom);
+        assert_eq!(doc.sections[1].shots[0].duration,10.);
+        assert_eq!(doc.sections[1].shots[0].hold,4.);
+        assert!(Player::new(vec![Cue::Wait(1.)]).unwrap().storyboard().is_none());
+    }
+    #[test]
+    fn directed_camera_moves_during_shot_and_freezes_for_loading_or_pause() {
+        use super::*;
+        use crate::storyboard::{Shot,View,Motion};
+        let base=Camera::default();
+        for motion in Motion::ALL {
+            let mut shot=Shot::capture("Directed".into(),View::Scene,base);shot.movement.motion=motion;
+            let start=shot.directed_camera(0.);let end=shot.directed_camera(shot.hold);
+            if motion!=Motion::Static {assert!(start.yaw!=end.yaw || start.pitch!=end.pitch || start.zoom!=end.zoom || start.pan!=end.pan);}
+            assert_eq!(start.atlas,end.atlas);assert_eq!(start.models[1].ghost,end.models[1].ghost);
+        }
+        let shot=Shot::capture("Orbit".into(),View::Scene,base);
+        let mut p=Player::new(vec![Cue::Frame(shot)]).unwrap();
+        assert!(matches!(p.tick(0.,false,base).unwrap(),Some(Action::View(_,false))));
+        let Some(Action::FrameCamera(anchor))=p.tick(0.,false,base).unwrap() else {panic!("missing anchor")};
+        assert!(matches!(p.tick(0.,false,anchor).unwrap(),Some(Action::FrameCamera(_))));
+        assert!(p.tick(5.,true,anchor).unwrap().is_none());
+        let Some(Action::FrameCamera(mid))=p.tick(4.,false,anchor).unwrap() else {panic!("missing directed motion")};
+        assert_ne!(anchor.yaw,mid.yaw);
+        p.paused=true;assert!(p.tick(100.,false,mid).unwrap().is_none());p.paused=false;
+        let Some(Action::FrameCamera(end))=p.tick(4.,false,mid).unwrap() else {panic!("missing final pose")};
+        assert!(end.yaw>mid.yaw);
+    }
+    #[test]
+    fn captured_frames_snap_first_then_animate_quarters_and_appearance() {
+        use super::*;
+        use crate::{storyboard::{Shot,View},cutaway::{Cutaway,Quarter}};
+        let a=Camera {yaw:3.1,slice:Some(Cutaway::default()),atlas:false,..Camera::default()};
+        let b=Camera {yaw:-3.1,slice:Some(Cutaway {quarter:Quarter::RightBack,surface:Surface::Dicom,..Default::default()}),atlas:true,..a};
+        let mut first=Shot::capture("A".into(),View::Cutaway,a);first.hold=0.;first.movement.motion=crate::storyboard::Motion::Static;
+        let mut second=Shot::capture("B".into(),View::Cutaway,b);second.duration=8.;second.hold=0.;second.movement.motion=crate::storyboard::Motion::Static;
+        let mut player=Player::new(vec![Cue::Frame(first),Cue::Frame(second)]).unwrap();
+        assert!(matches!(player.tick(0.,false,a).unwrap(),Some(Action::View(_,true))));
+        let Some(Action::FrameCamera(start))=player.tick(0.,false,a).unwrap() else {panic!("first frame must snap")};
+        assert_eq!(start.yaw,a.yaw);
+        assert!(player.tick(0.,false,start).unwrap().is_none());
+        assert!(player.tick(0.,false,start).unwrap().is_none());
+        assert!(matches!(player.tick(0.,false,start).unwrap(),Some(Action::FrameCamera(_))));
+        assert!(player.tick(20.,true,start).unwrap().is_none());
+        let Some(Action::FrameCamera(mid))=player.tick(4.,false,start).unwrap() else {panic!("missing midpoint")};
+        assert!((mid.yaw-a.yaw).abs()<0.1,"Take the short rotation across pi");
+        assert!(mid.slice.unwrap().offset.iter().all(|n|n.abs()>0.97),"Close the quarter before changing sides");
+        assert!(mid.atlas);assert_eq!(mid.slice.unwrap().surface,Surface::Dicom);
+        player.paused=true;assert!(player.tick(10.,false,mid).unwrap().is_none());player.paused=false;
+        let Some(Action::FrameCamera(end))=player.tick(4.,false,mid).unwrap() else {panic!("missing endpoint")};
+        assert_eq!(end.yaw,b.yaw);assert_eq!(end.slice.unwrap().quarter,Quarter::RightBack);
+    }
     #[test]
     fn quarter_tour_pauses_for_loading_and_cycles_surface_modes() {
         use super::*;
