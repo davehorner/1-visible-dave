@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import * as pairing from '../crates/viewer/src/qr_ui/pairing-storage.js';
 const source=await readFile(new URL('../crates/viewer/src/qr_ui/web.rs',import.meta.url),'utf8');
 const js=source.match(/inline_js\s*=\s*r#"([\s\S]*?)"#/)?.[1];
 assert.ok(js,'Embedded QR camera source must be present');
@@ -28,10 +29,10 @@ test('denied camera access closes the preview and reports the failure',async()=>
 test('sharing preserves music and removes obsolete Wi-Fi fields without changing the selected view',()=>{
  globalThis.location={pathname:'/viewer/',search:'?cutaway',hash:'#music=ws%3A%2F%2Fold&wifi_password=old-password'};
  let target;globalThis.history={replaceState(_,__,url){target=url;}};
- camera.useQrBrowserPairing('https://example.com/#music=ws%3A%2F%2F192.168.1.2%3A7448%2F%3Ftoken%3Dtest&native=tcp%2F192.168.1.2%3A7447&wifi_ssid=Nearby&wifi_security=wpa2&wifi_password=test-password');
+ pairing.useQrBrowserPairing('https://example.com/#music=ws%3A%2F%2F192.168.1.2%3A7448%2F%3Ftoken%3Dtest&native=tcp%2F192.168.1.2%3A7447&wifi_ssid=Nearby&wifi_security=wpa2&wifi_password=test-password');
  assert.ok(target.startsWith('/viewer/?cutaway#'));
  const fields=new URLSearchParams(target.split('#')[1]);assert.equal(fields.has('wifi_password'),false);assert.equal(fields.has('wifi_ssid'),false);assert.equal(fields.has('wifi_security'),false);assert.equal(fields.get('native'),'tcp/192.168.1.2:7447');
- camera.useQrBrowserPairing('https://example.com/#music=ws%3A%2F%2F192.168.1.3%3A7448');
+ pairing.useQrBrowserPairing('https://example.com/#music=ws%3A%2F%2F192.168.1.3%3A7448');
  assert.equal(new URLSearchParams(target.split('#')[1]).has('wifi_password'),false);
 });
 test('current-network probe reports success once and closes its socket',async()=>{

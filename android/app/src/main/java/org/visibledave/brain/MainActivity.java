@@ -26,6 +26,29 @@ public final class MainActivity extends android.app.NativeActivity {
 
     private String qrResultPath;
     private static final int QR_CAMERA=6404, QR_IMAGE=6405;
+    private static final int PD_OPEN=6410,PD_SAVE=6411;
+    private String pdResultPath,pdSaveSource;
+    public static void pdDocument(android.app.Activity activity,String path,String source,boolean save){
+        MainActivity main=(MainActivity)activity;
+        main.runOnUiThread(()->{
+            main.pdResultPath=path;main.pdSaveSource=source;
+            try{
+                android.content.Intent intent=new android.content.Intent(save?android.content.Intent.ACTION_CREATE_DOCUMENT:android.content.Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(android.content.Intent.CATEGORY_OPENABLE);intent.setType(save?"application/x-puredata":"*/*");
+                if(save)intent.putExtra(android.content.Intent.EXTRA_TITLE,"patch.pd");
+                main.startActivityForResult(intent,save?PD_SAVE:PD_OPEN);
+            }catch(Exception error){main.finishPd(null,error.getMessage());}
+        });
+    }
+    private void finishPd(org.json.JSONObject value,String error){
+        if(pdResultPath==null)return;
+        try{
+            if(value==null)value=new org.json.JSONObject().put("error",error==null?"Document picker cancelled":error);
+            java.io.File target=new java.io.File(pdResultPath),part=new java.io.File(pdResultPath+".part");
+            try(java.io.FileOutputStream output=new java.io.FileOutputStream(part)){output.write(value.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+            if(!part.renameTo(target))throw new java.io.IOException("Cannot finish document operation");
+        }catch(Exception ignored){}finally{pdResultPath=null;pdSaveSource=null;}
+    }
     public static void scanMusicQr(android.app.Activity activity,String path,boolean image) {
         MainActivity main=(MainActivity)activity;
         main.runOnUiThread(()->{
@@ -56,6 +79,29 @@ public final class MainActivity extends android.app.NativeActivity {
     }
     @Override protected void onActivityResult(int request,int result,android.content.Intent data) {
         super.onActivityResult(request,result,data);
+        if(request==PD_OPEN||request==PD_SAVE){
+            if(result!=RESULT_OK||data==null||data.getData()==null){finishPd(null,null);return;}
+            try{
+                android.net.Uri uri=data.getData();String name="patch.pd";
+                try(android.database.Cursor cursor=getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){if(cursor!=null&&cursor.moveToFirst())name=cursor.getString(0);}
+                org.json.JSONObject value=new org.json.JSONObject().put("name",name);
+                if(request==PD_SAVE){
+                    try(java.io.OutputStream output=getContentResolver().openOutputStream(uri,"wt")){if(output==null)throw new java.io.IOException("Cannot write document");output.write(pdSaveSource.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+                    value.put("saved",true);
+                }else{
+                    byte[] bytes;
+                    try(java.io.InputStream input=getContentResolver().openInputStream(uri);java.io.ByteArrayOutputStream output=new java.io.ByteArrayOutputStream()){
+                        if(input==null)throw new java.io.IOException("Cannot read document");byte[] chunk=new byte[8192];int size;
+                        while((size=input.read(chunk))!=-1){if(output.size()+size>8*1024*1024)throw new java.io.IOException("Patch exceeds 8 MB");output.write(chunk,0,size);}bytes=output.toByteArray();
+                    }
+                    java.io.File directory=new java.io.File(getFilesDir(),"pd-import");directory.mkdirs();
+                    String safeName=new java.io.File(name).getName();
+                    try(java.io.FileOutputStream output=new java.io.FileOutputStream(new java.io.File(directory,safeName))){output.write(bytes);}
+                    value.put("source",new String(bytes,java.nio.charset.StandardCharsets.UTF_8)).put("directory",directory.getAbsolutePath());
+                }
+                finishPd(value,null);
+            }catch(Exception error){finishPd(null,error.getMessage());}return;
+        }
         if(request==QR_CAMERA) {
             com.google.zxing.integration.android.IntentResult scan=com.google.zxing.integration.android.IntentIntegrator.parseActivityResult(result,data);
             finishQr(scan==null?null:scan.getContents(),null,null);

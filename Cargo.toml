@@ -1,7 +1,7 @@
 [workspace]
 members = ["crates/viewer-core", "crates/viewer", "crates/reconstruction-worker"]
 default-members = ["crates/viewer"]
-exclude = ["vendor/gpui-mobile", "vendor/zeroconf", "vendor/e-midi"]
+exclude = ["vendor/gpui-mobile", "vendor/zeroconf", "vendor/e-midi", "vendor/pd"]
 resolver = "3"
 
 [patch.crates-io]
@@ -20,3 +20,12 @@ opt-level = 3
 opt-level = 3
 lto = "thin"
 codegen-units = 8
+
+# Size-focused browser UI; reconstruction keeps the speed-focused release profile.
+[profile.web-release]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

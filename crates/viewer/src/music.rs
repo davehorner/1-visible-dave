@@ -21,6 +21,7 @@ pub fn player() -> Player {
     player
 }
 
+
 // Keep the vendored crate's JNI bridge linked into the NativeActivity library.
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
@@ -66,6 +67,8 @@ impl Default for Player {
 }
 #[cfg(target_os = "android")]
 impl Player {
+    pub fn play_coin_cue(&mut self){android_player().lock().unwrap().play_coin_cue();}
+    pub fn meters(&self)->e_midi::metering::Levels {android_player().lock().unwrap().meters()}
     pub fn transpose(&self) -> i8 { android_player().lock().unwrap().transpose() }
     pub fn cycle_transpose(&mut self) { android_player().lock().unwrap().cycle_transpose(); }
     pub fn set_group(&mut self, group: u8) {
@@ -175,6 +178,8 @@ pub extern "system" fn Java_org_visibledave_brain_MainActivity_networkTestComman
     _: *mut std::ffi::c_void,
     command: i32,
 ) {
+    #[cfg(feature="pd-editor")]
+    if (200..=228).contains(&command){crate::ui::pd_audit::request(command);return;}
     let mut p = android_player().lock().unwrap();
     match command {
         1 => p.start_network(e_midi::network::Options::host()),
@@ -189,8 +194,40 @@ pub extern "system" fn Java_org_visibledave_brain_MainActivity_networkTestComman
         7 => p.play_groups(),
         8 => p.set_group(0),
         9 => p.set_group(1),
+        21 => {if !p.muted {p.mute();}},
+        22 => {if p.muted {p.mute();}},
+        #[cfg(feature="pd")]
+        30 | 31 => {
+            let index=e_midi::pd::file_index("sync-test/clocked-tone.pd").unwrap();
+            let song=e_midi::pd::assigned_file(index).unwrap();
+            if command==30 {p.leave_network();p.pause();}
+            if let Err(error)=p.assign(song){log::error!("Assigned Pd test: {error}");}
+        },
+        100..=199 => {
+            let index=(command-100) as usize;
+            if index<e_midi::portable::embedded_songs().len(){p.leave_network();p.pause();p.select(index);}
+        },
+        #[cfg(feature="pd")]
+        300..=399 => {
+            let offset=(command-300) as usize;
+            if let Some(entry)=e_midi::portable::embedded_songs().get(e_midi::pd::MIDI_SONGS+offset){
+                p.leave_network();p.pause();
+                let song=e_midi::portable::AssignedSong::new(entry.filename,entry.source_bytes()).unwrap();
+                if let Err(error)=p.assign(song){log::error!("Assigned embedded Pd test: {error}");}
+            }
+        },
         _ => {}
     }
+    p.poll();
+    let levels=p.meters();
+    let network=p.network_status();
+    log::info!("EMIDI_ANDROID_TEST {}",serde_json::json!({
+        "action":command,"selected":p.selected,"playing":p.playing,"muted":p.muted,
+        "position":p.position_seconds(),"rms":levels.rms,"peak":levels.peak,"status":p.status,
+        "catalogSize":e_midi::portable::embedded_songs().len(),
+        "networkActive":network.active,"networkHost":network.host,"ready":network.ready,
+        "sequence":network.sequence,"driftMs":network.drift_ms,"startErrorMs":network.start_error_ms,"catchingUp":network.catching_up
+    }));
 }
 
 #[cfg(target_os = "android")]
@@ -222,7 +259,6 @@ pub fn poll_playlist(player: &mut Player) -> bool {
     let changed=player.poll();
     if let Some(next)=next_track(player.selected,player.playing,&player.status,player.network_status().active) {
         player.select(next);
-        player.toggle();
         return true;
     }
     changed

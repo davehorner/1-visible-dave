@@ -77,7 +77,7 @@ export async function waitForGpuReady() {
 }
 export function setViewerView(mode) {
     const url = new URL(location.href);
-    for (const flag of [...url.searchParams.keys()]) if (['tour','editor','scene','demo','exploded','skin','skull','brain','mask','cutaway','dicom'].includes(flag.toLowerCase())) url.searchParams.delete(flag);
+    for (const flag of [...url.searchParams.keys()]) if (['pd','music','tour','editor','scene','demo','exploded','skin','skull','brain','mask','cutaway','dicom'].includes(flag.toLowerCase())) url.searchParams.delete(flag);
     if (mode) url.searchParams.set(mode, '');
     history.replaceState(history.state, '', url);
 }

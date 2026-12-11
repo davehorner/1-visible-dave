@@ -6,6 +6,16 @@ pub struct Pairing {
     pub native: Option<String>,
     pub browser: Option<String>,
 }
+#[cfg(not(target_family="wasm"))]
+static CURRENT_PAIRING:std::sync::Mutex<Option<Pairing>>=std::sync::Mutex::new(None);
+#[cfg(not(target_family="wasm"))]
+pub fn remember(pairing:Pairing){*CURRENT_PAIRING.lock().unwrap()=Some(pairing);}
+#[cfg(not(target_family="wasm"))]
+pub fn joined_pairing(endpoint:&str)->Option<Pairing>{
+    if endpoint.is_empty(){return None;}
+    CURRENT_PAIRING.lock().unwrap().as_ref().filter(|p|p.native.as_deref()==Some(endpoint)).cloned()
+        .or_else(||Pairing::parse(endpoint).ok())
+}
 impl Pairing {
     pub fn parse(text: &str) -> Result<Self> {
         ensure!(text.len() <= 4096, "Pairing code is too long");
@@ -74,7 +84,7 @@ impl Pairing {
         Ok(p)
     }
     pub fn link(&self) -> Result<String> {
-        let mut url = Url::parse("https://dave.thehorners.com/1-visible-dave/")?;
+        let mut url = Url::parse("https://dave.thehorners.com/1-visible-dave/?music")?;
         let mut fragment = url::form_urlencoded::Serializer::new(String::new());
         if let Some(v) = &self.browser {
             fragment.append_pair("music", v);
@@ -97,11 +107,12 @@ impl Pairing {
     }
 }
 #[cfg(not(target_family = "wasm"))]
-pub fn host_link(endpoint: &str) -> Result<String> {
+pub fn host_link(endpoint: &str,native_port:u16) -> Result<String> {
     ensure!(
         !endpoint.is_empty(),
-        "Start Host LAN first, then wait for its connection address"
+        "Waiting for the music host's connection address"
     );
+    ensure!(native_port>0,"Wait for the music host's listening port");
     let mut ws = Url::parse(endpoint)?;
     if ws
         .host_str()
@@ -141,7 +152,7 @@ pub fn host_link(endpoint: &str) -> Result<String> {
         host.into()
     };
     Pairing {
-        native: Some(format!("tcp/{host}:7447")),
+        native: Some(format!("tcp/{host}:{native_port}")),
         browser: Some(ws.into()),
     }
     .link()
@@ -228,6 +239,22 @@ pub fn decode_file(path: &std::path::Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn host_qr_preserves_independent_random_transport_ports(){
+        let link=host_link("ws://192.168.1.10:45679/?token=test",42123).unwrap();
+        let pairing=Pairing::parse(&link).unwrap();
+        assert_eq!(pairing.native.as_deref(),Some("tcp/192.168.1.10:42123"));
+        assert_eq!(pairing.browser.as_deref(),Some("ws://192.168.1.10:45679/?token=test"));
+    }
+    #[test]
+    fn joined_guests_relay_the_original_host_pairing(){
+        let original=Pairing{native:Some("tcp/192.168.1.10:42123".into()),browser:Some("ws://192.168.1.10:45679/?token=test".into())};
+        remember(original.clone());
+        assert_eq!(joined_pairing("tcp/192.168.1.10:42123"),Some(original));
+        let changed=joined_pairing("tcp/192.168.1.20:34567").unwrap();
+        assert_eq!(changed.native.as_deref(),Some("tcp/192.168.1.20:34567"));
+        assert!(changed.browser.is_none(),"A different connection must never reuse the previous host's browser token");
+    }
     #[test]
     fn compressed_qr_in_dark_application_screenshot() {
         let link = Pairing {

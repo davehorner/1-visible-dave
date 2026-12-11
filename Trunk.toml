@@ -8,6 +8,11 @@ port = 8080
 open = false
 
 [[hooks]]
+stage = "pre_build"
+command = "python"
+command_arguments = ["scripts/stage-emidi-web.py"]
+
+[[hooks]]
 stage = "post_build"
 command = "python"
 command_arguments = ["scripts/version-web-assets.py"]

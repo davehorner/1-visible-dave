@@ -42,6 +42,9 @@ jobs:
           tool: trunk@0.21.14
       - name: Test immutable web asset URLs
         run: python scripts/test-version-web-assets.py
+      - name: Stage published Pd editor assets
+        run: |
+          python scripts/stage-pd-editor.py
       - name: Build the on-device DICOM viewer
         env:
           NO_COLOR: "true"

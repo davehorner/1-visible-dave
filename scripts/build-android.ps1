@@ -1,4 +1,4 @@
-param([switch]$CheckOnly, [switch]$DebugBuild, [switch]$ReleaseApk)
+param([switch]$CheckOnly, [switch]$DebugBuild, [switch]$ReleaseApk, [string]$Features='pd,pd-editor')
 $ErrorActionPreference = 'Stop'
 if ($ReleaseApk -and $DebugBuild) { throw 'ReleaseApk requires the optimized Rust build' }
 if ($ReleaseApk) {
@@ -30,20 +30,21 @@ if (!$env:JAVA_HOME) {
 Push-Location $projectRoot
 try {
     if ($CheckOnly) {
-        cargo check -p brain-viewer --lib --target aarch64-linux-android
+        cargo check -p brain-viewer --lib --target aarch64-linux-android --features $Features
         if ($LASTEXITCODE) { throw 'Android check failed' }
         return
     }
     node scripts/compile-android-demo.mjs
     if ($LASTEXITCODE) { throw 'Android demo compilation failed' }
     $profile = if ($DebugBuild) { 'debug' } else { 'release' }
-    $cargoArgs = @('build','--locked','-p','brain-viewer','--lib','--target','aarch64-linux-android')
+    $cargoArgs = @('build','--locked','-p','brain-viewer','--lib','--target','aarch64-linux-android','--features',$Features)
     if (!$DebugBuild) { $cargoArgs += '--release' }
     & cargo @cargoArgs
     if ($LASTEXITCODE) { throw 'Android Rust build failed' }
     $destination = Join-Path $projectRoot 'android/app/src/main/jniLibs/arm64-v8a'
     New-Item -ItemType Directory -Force -Path $destination | Out-Null
-    Copy-Item -LiteralPath "target/aarch64-linux-android/$profile/libbrain_viewer.so" -Destination $destination
+    $targetRoot=if($env:CARGO_TARGET_DIR){$env:CARGO_TARGET_DIR}else{Join-Path $projectRoot 'target'}
+    Copy-Item -LiteralPath (Join-Path $targetRoot "aarch64-linux-android/$profile/libbrain_viewer.so") -Destination $destination
     Push-Location (Join-Path $projectRoot 'android')
     try {
         $gradleTask = if ($ReleaseApk) { 'assembleRelease' } else { 'assembleDebug' }

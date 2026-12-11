@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
+default = ["scripting"]
+pd = ["e_midi/pd", "dep:e_midi"]
+pd-editor = ["pd", "dep:gpui-pd"]
 # Windows builds are portable by default; opt in to Bonjour discovery.
 bonjour = ["e_midi/zeroconf-discovery"]
 scripting = ["dep:gpui-shell"]
@@ -16,6 +19,8 @@ path = "src/main.rs"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+serde = {version="1",features=["derive"]}
+gpui-pd = { version = "0.1.0", optional = true }
 serde_json = "1"
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
 rqrr = "0.11"
@@ -29,6 +34,9 @@ anyhow = "1"
 log = "0.4"
 web-time = "1"
 
+[build-dependencies]
+e_midi = { version = "=0.3.0", default-features = false, features = ["pd-web-assets"], optional = true }
+
 [target.'cfg(not(target_os = "android"))'.dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "x11", "wayland"] }
 
@@ -38,13 +46,13 @@ env_logger = { version = "0.11", default-features = false }
 pollster = "1.0"
 
 [target.'cfg(windows)'.dependencies]
-e_midi = { version = "=0.2.0", default-features = false, features = ["audio-ipc", "network"] }
+e_midi = { version = "=0.3.0", default-features = false, features = ["audio-ipc", "network"] }
 
 [target.'cfg(not(any(target_os = "windows", target_os = "android", target_family = "wasm")))'.dependencies]
-e_midi = { version = "=0.2.0", default-features = false, features = ["audio-ipc", "zeroconf-discovery"] }
+e_midi = { version = "=0.3.0", default-features = false, features = ["audio-ipc", "zeroconf-discovery"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-e_midi = { version = "=0.2.0", default-features = false, features = ["web-network"] }
+e_midi = { version = "=0.3.0", default-features = false, features = ["web-network"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 bytemuck = "1"
@@ -53,7 +61,7 @@ web-sys = { version = "0.3", features = ["Window","Document","HtmlElement","Html
 
 [target.'cfg(target_os = "android")'.dependencies]
 zeroconf = "=0.18.0"
-e_midi = { version = "=0.2.0", default-features = false, features = ["zeroconf-discovery"] }
+e_midi = { version = "=0.3.0", default-features = false, features = ["zeroconf-discovery"] }
 gpui-mobile = { path = "../../vendor/gpui-mobile", default-features = false }
 android-activity = { version = "0.6", features = ["native-activity"] }
 android_logger = "0.15"
@@ -63,4 +71,5 @@ jni = "0.22"
 nokhwa = { version = "0.10.11", features = ["input-native"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+gpui-pd = { version = "0.1.0", optional = true, features = ["native-host"] }
 if-addrs = "0.16"

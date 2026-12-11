@@ -112,7 +112,7 @@ pub fn open_window(cx: &mut App) {
 
 #[cfg(all(feature="scripting",not(any(target_family="wasm",target_os="android"))))]
 fn desktop_starts_demo(args:&[String])->bool {
-    if args.iter().any(|arg|matches!(arg.as_str(),"--tour"|"--editor"|"--script")) {return false;}
+    if args.iter().any(|arg|matches!(arg.as_str(),"--tour"|"--editor"|"--script"|"--music"|"--pd")) {return false;}
     args.iter().any(|arg|arg=="--demo") || !args.iter().any(|arg|matches!(arg.as_str(),
         "--all"|"--scene"|"--brain"|"--skin"|"--skull"|"--mask"|"--experimental-skull"|"--cutaway-view"|"--dicom-view"|"--exploded-view"))
 }
@@ -123,7 +123,7 @@ mod startup_tests {
     fn desktop_defaults_to_demo_but_preserves_explicit_views_and_scripts() {
         let args=|values:&[&str]|values.iter().map(|v|v.to_string()).collect::<Vec<_>>();
         assert!(super::desktop_starts_demo(&args(&["visible-dave"])));
-        for mode in ["--tour","--editor","--script","--all","--cutaway-view","--dicom-view","--exploded-view","--skin","--skull","--mask"] {
+        for mode in ["--music","--tour","--editor","--script","--all","--cutaway-view","--dicom-view","--exploded-view","--skin","--skull","--mask"] {
             assert!(!super::desktop_starts_demo(&args(&["visible-dave",mode])));
         }
         assert!(super::desktop_starts_demo(&args(&["visible-dave","--demo"])));
@@ -143,14 +143,27 @@ pub fn start() {
     wasm_bindgen_futures::spawn_local(async {
         if web_recovery::ready().await {
             gpui_platform::web_init();
-            gpui_platform::single_threaded_web().with_assets(gpui_kit::assets::Assets::new("")).run(open_window);
+            let application=gpui_platform::single_threaded_web().with_assets(gpui_kit::assets::Assets::new(""));
+            #[cfg(feature="pd-editor")]
+            gpui_pd::retain_application(application.run_embedded(open_window));
+            #[cfg(not(feature="pd-editor"))]
+            application.run(open_window);
         }
     });
 }
 
+#[cfg(all(feature="pd-editor",target_family="wasm"))]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn pd_editor_command(command:&str,argument:&str)->Result<String,wasm_bindgen::JsValue>{gpui_pd::editor_command(command,argument)}
+#[cfg(all(feature="pd-editor",target_family="wasm"))]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn pd_editor_canvas_focused()->bool{gpui_pd::editor_canvas_focused()}
+
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 fn android_main(app: android_activity::AndroidApp) {
+    #[cfg(feature="pd")]
+    if let Some(path)=app.internal_data_path(){let _=e_midi::pd::set_storage_directory(path);}
     if let Some(path) = app
         .external_data_path()
         .or_else(|| app.internal_data_path())

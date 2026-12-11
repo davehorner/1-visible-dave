@@ -4,10 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, interactive-widget=resizes-content">
   <title>Visible Dave — Rust brain viewer</title>
-  <link data-trunk rel="rust" href="../crates/viewer/Cargo.toml" data-target-name="brain_viewer">
+  <link data-trunk rel="rust" href="../crates/viewer/Cargo.toml" data-target-name="brain_viewer" data-cargo-features="pd,pd-editor" data-cargo-profile-release="web-release" data-wasm-opt="z" data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --strip-debug --strip-producers">
   <link data-trunk rel="rust" href="../crates/reconstruction-worker/Cargo.toml" data-bin="reconstruction-worker" data-type="worker" data-bindgen-target="web">
   <link data-trunk rel="copy-file" href="reconstruct-job.js">
   <link data-trunk rel="copy-file" href="../scripts/cinema-demo/timeline.js">
+  <link data-trunk rel="copy-dir" href="pd-runtime">
+  <link data-trunk rel="copy-dir" href="pd-editor">
   <style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#101827}canvas{touch-action:none}</style>
 </head>
 <body>

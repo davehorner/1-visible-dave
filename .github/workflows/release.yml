@@ -61,10 +61,10 @@ jobs:
       matrix:
         include:
           - variant: bonjour
-            features: bonjour,scripting
+            features: bonjour,scripting,pd,pd-editor
             suffix: ''
           - variant: portable
-            features: scripting
+            features: scripting,pd,pd-editor
             suffix: -portable
     runs-on: windows-latest
     timeout-minutes: 90
@@ -174,7 +174,7 @@ jobs:
       - name: Build macOS GUI
         env:
           TARGET: ${{ matrix.target }}
-        run: cargo build --locked --release --target "$TARGET" -p brain-viewer --bin visible-dave --features scripting
+        run: cargo build --locked --release --target "$TARGET" -p brain-viewer --bin visible-dave --features scripting,pd,pd-editor
       - name: Free macOS packaging space
         env:
           TARGET: ${{ matrix.target }}

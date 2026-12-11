@@ -1,5 +1,16 @@
 #[path = "script_editor.rs"]
 mod script_editor;
+#[path="music_page.rs"]
+mod music_page;
+#[cfg(feature="pd-editor")]
+#[path="music_dock.rs"]
+mod music_dock;
+#[cfg(feature="pd-editor")]
+#[path="vu_monitor.rs"]
+mod vu_monitor;
+#[cfg(all(feature="pd-editor",not(target_family="wasm")))]
+#[path="pd_audit.rs"]
+pub(crate) mod pd_audit;
 #[path = "dicom_ui.rs"]
 mod dicom_ui;
 #[path = "atlas_ui.rs"]
@@ -44,6 +55,23 @@ pub struct Viewer {
     script_appearance:bool,
     model: Model,
     qr: Entity<crate::qr_ui::QrUi>,
+    music_mode:bool,
+    pd_mode:bool,
+    #[cfg(feature="pd-editor")]
+    pd_workspace:Option<Entity<gpui_pd::Workspace>>,
+    #[cfg(all(feature="pd-editor",not(target_family="wasm")))]
+    pd_native_host:Option<std::rc::Rc<gpui_pd::native_host::NativeHost>>,
+    #[cfg(feature="pd-editor")]
+    music_dock:Option<music_dock::MusicDock>,
+    #[cfg(feature="pd-editor")]
+    vu_monitor:Entity<vu_monitor::VuMonitor>,
+    #[cfg(feature="pd-editor")]
+    vu_visible:bool,
+    music_tree:Entity<gpui_kit::component::tree::TreeState>,
+    music_tree_choice:Option<usize>,
+    music_queue:music_page::MusicQueue,
+    music_connection_key:String,
+    music_connection_events:u64,
     requested_view: Option<RequestedView>,
     loading: bool,
     load_task: Option<Task<()>>,
@@ -136,6 +164,14 @@ pub struct Viewer {
 impl Viewer {
     pub fn new(cx: &mut Context<Self>) -> Self {
         #[cfg(target_family="wasm")]
+        let pd_mode=cfg!(feature="pd-editor")&&web_sys::window().and_then(|w|w.location().search().ok()).is_some_and(|q|q.trim_start_matches('?').split('&').any(|p|p.split('=').next()==Some("pd")));
+        #[cfg(not(target_family="wasm"))]
+        let pd_mode=cfg!(feature="pd-editor")&&std::env::args().any(|v|v=="--pd");
+        #[cfg(target_family="wasm")]
+        let music_mode=web_sys::window().and_then(|w|w.location().search().ok()).is_some_and(|q|q.trim_start_matches('?').split('&').any(|p|p.split('=').next()==Some("music")));
+        #[cfg(not(target_family="wasm"))]
+        let music_mode=std::env::args().any(|v|v=="--music");
+        #[cfg(target_family="wasm")]
         let editor_mode=web_sys::window().and_then(|w|w.location().search().ok()).is_some_and(|q|q.trim_start_matches('?').split('&').any(|p|p.split('=').next()==Some("editor")));
         #[cfg(not(target_family="wasm"))]
         let editor_mode=std::env::args().any(|v|v=="--editor");
@@ -189,8 +225,25 @@ impl Viewer {
             },
         ];
         let qr=cx.new(crate::qr_ui::QrUi::new);
+        #[cfg(feature="pd-editor")]
+        let vu_monitor=cx.new(|_|vu_monitor::VuMonitor::new());
+        #[cfg(feature="pd-editor")]
+        cx.subscribe(&vu_monitor,|this,_,event,cx|{
+            match event{
+                vu_monitor::Event::Close=>{this.vu_visible=false;this.refresh_pd_view_menu(cx);},
+                vu_monitor::Event::Mute=>this.mute_vu_source(cx),
+                vu_monitor::Event::Volume(volume)=>this.volume_vu_source(*volume,cx),
+            }cx.notify();
+        }).detach();
+        let music_tree=cx.new(|cx|gpui_kit::component::tree::TreeState::new(cx).items(Self::music_tree_items()));
         cx.subscribe(&qr,|this,_,event,cx| {
+            #[cfg(target_family="wasm")]
+            if let crate::qr_ui::Event::PrepareAudio=event {this.music.warm_audio();}
+            #[cfg(not(target_family="wasm"))]
+            if let crate::qr_ui::Event::Host=event {this.music.start_network(e_midi::network::Options::host());}
             if let crate::qr_ui::Event::Join(pairing)=event {
+                #[cfg(not(target_family="wasm"))]
+                crate::qr_pairing::remember(pairing.clone());
                 #[cfg(not(target_family="wasm"))]
                 if let Some(endpoint)=&pairing.native {this.music.start_network(e_midi::network::Options::join(Some(endpoint.clone())));}
                 #[cfg(target_family="wasm")]
@@ -204,6 +257,18 @@ impl Viewer {
             editor_mode,editor:None,script_appearance:false,
             model: initial_model,
             qr,
+            music_mode,pd_mode,
+            #[cfg(feature="pd-editor")]
+            pd_workspace:None,
+            #[cfg(all(feature="pd-editor",not(target_family="wasm")))]
+            pd_native_host:None,
+            #[cfg(feature="pd-editor")]
+            music_dock:None,
+            #[cfg(feature="pd-editor")]
+            vu_monitor,
+            #[cfg(feature="pd-editor")]
+            vu_visible:false,
+            music_tree,music_tree_choice:None,music_queue:music_page::MusicQueue::default(),music_connection_key:String::new(),music_connection_events:0,
             requested_view: None,
             loading: false,
             load_task: None,
@@ -320,6 +385,7 @@ impl Viewer {
                     .await;
                 if this
                     .update(cx, |this, cx| {
+                        if this.music_mode || this.pd_mode {this.poll_music(cx);return;}
                         this.follow_requested_view(cx);
                         crate::touch::set_popup_open(gpui_kit::base::GlobalState::is_in_deferred_context(cx));
                         #[cfg(target_family="wasm")]
@@ -327,7 +393,7 @@ impl Viewer {
                         this.tick_exploded(cx);
                         this.tick_atlas_tour(cx);
                         this.tick_cinema(cx);
-                        if crate::music::poll_playlist(&mut this.music) { cx.notify(); }
+                        this.poll_music(cx);
                         let frame_ms = u128::from(this.render_budget().frame_ms);
                         if !this.busy && this.camera_fit.is_some()
                             && this.last_animation_tick.elapsed().as_millis() >= frame_ms
@@ -379,7 +445,7 @@ impl Viewer {
         .detach();
         if exploded_view {viewer.apply_exploded_layout(phone_preview);}
         if editor_mode {viewer.animate=[false;3];viewer.animation_enabled=[false;3];viewer.view_count=1;}
-        if !editor_mode {viewer.load(viewer.model, cx);}
+        if !editor_mode&&!music_mode&&!pd_mode {viewer.load(viewer.model, cx);}
         viewer
     }
     #[cfg(all(feature = "scripting", not(any(target_family = "wasm", target_os = "android"))))]
@@ -521,6 +587,7 @@ impl Viewer {
     }
     #[cfg(any(target_family="wasm",target_os="android",all(feature="scripting",not(target_os="android"))))]
     pub(crate) fn start_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.music_mode=false;self.pd_mode=false;
         self.stop_cinema();
         self.cancel_view_calculation();
         self.requested_view = None;
@@ -709,9 +776,23 @@ impl Viewer {
                 RequestedView::Exploded=>self.exploded_view,
                 RequestedView::Model(model,cutaway)=>!self.dicom_mode&&!self.exploded_view&&self.cutaway_view==cutaway&&(self.model==model||matches!((model,self.model),(Model::AtlasRegion(_),Model::AtlasRegion(_)))||(model==Model::Tissue&&self.model==Model::BrainMask)),
             },|pending|pending==target));
-            if active && self.cinema.is_none() {selected=tabs.len();}
+            if active && self.cinema.is_none()&&!self.music_mode&&!self.pd_mode {selected=tabs.len();}
             tabs.push(Tab::new().label(label).on_click(cx.listener(move |this,_,w,cx| {
+                this.music_mode=false;this.pd_mode=false;
                 if let Some(target)=target {this.request_view(target,cx);} else {this.story_set_editor(true,w,cx);}
+            })));
+        }
+        if self.music_mode {selected=tabs.len();}
+        tabs.push(Tab::new().label("Music").on_click(cx.listener(|this,_,window,cx|this.open_music(window,cx))));
+        #[cfg(feature="pd-editor")]
+        {
+            if self.pd_mode {selected=tabs.len();}
+            tabs.push(Tab::new().label("Pd").on_click(cx.listener(|this,_,window,cx|{
+                this.stop_cinema();this.music_mode=false;this.pd_mode=true;this.editor_mode=false;this.requested_view=None;
+                #[cfg(target_family="wasm")]
+                crate::web_recovery::set_view_url("pd");
+                this.select_music_panel(true,window,cx);
+                cx.notify();
             })));
         }
         div().min_w_0().w_full().rounded_lg().bg(rgb(0x101d2e)).border_1().border_color(rgb(0x26364c))
@@ -1731,17 +1812,33 @@ impl Viewer {
                 .child(div().w(px(9.)).h(px(9.)).rounded_full().bg(rgb(color)))
                 .child(format!("This device: {state} · {identity} · {} · Pitch {:+} semitones", if session.active { session.part.as_str() } else { "Full score" }, self.music.transpose()))
     }
+    fn music_meter(&self, cx:&mut Context<Self>)->Div {
+        let levels=self.music.meters();
+        div().flex().flex_wrap().items_center().gap_2()
+            .child("Output · RMS / peak dBFS")
+            .children((0..2).map(|i|{
+                let rms=levels.rms[i];let peak=levels.peak[i];
+                let fill=((rms+60.)/60.).clamp(0.,1.);
+                let marker=((peak+60.)/60.).clamp(0.,1.);
+                div().flex().items_center().gap_1()
+                    .child(if i==0 {"L"} else {"R"})
+                    .child(div().relative().w(px(100.)).h(px(9.))
+                        .child(gpui_kit::component::progress::Progress::new(("music-rms",i)).value(fill*100.).small().color(rgb(if rms > -6. {0xe9ad36}else{0x44bca2})))
+                        .when(peak > -99.,|d|d.child(div().absolute().left(px(marker*98.)).top_0().w(px(2.)).h(px(9.)).bg(rgb(if peak > -1. {0xf05252}else{0xf3d260})))))
+                    .child(format!("{rms:.0} / {peak:.0}"))
+            }))
+            .child(self.button("music-meter-mute",if self.music.muted {"Unmute"}else{"Mute"},self.music.muted)
+                .on_click(cx.listener(|this,_,_,cx|{this.music.mute();cx.notify();})))
+    }
     fn music_controls(&self, cx: &mut Context<Self>) -> Div {
         let songs = e_midi::portable::embedded_songs();
         let joined = self.music.network_status().active;
         div().w_full().flex().flex_col().gap_1().text_xs()
             .child(div().flex().flex_wrap().gap_1().items_center()
-                .child(self.button("music-song", format!("Song: {}...", songs[self.music.selected].title), self.music_menu)
-                    .on_click(cx.listener(|this, _, _, cx| { this.music_menu = !this.music_menu; cx.notify(); })))
+                .when(!self.music_mode,|row|row.child(self.button("music-song", format!("Song: {}...", e_midi::portable::playback_song(self.music.selected).map_or("Assigned patch",|s|s.title)), self.music_menu)
+                    .on_click(cx.listener(|this, _, _, cx| { this.music_menu = !this.music_menu; cx.notify(); }))))
                 .child(self.button("music-play", if joined { if self.music.playing { "Pause together" } else { "Restart together" } } else if self.music.playing { "Pause" } else { "Play" }, self.music.playing)
                     .on_click(cx.listener(|this, _, _, cx| { this.music.toggle(); cx.notify(); })))
-                .child(self.button("music-mute", if self.music.muted { "Unmute" } else { "Mute" }, self.music.muted)
-                    .on_click(cx.listener(|this, _, _, cx| { this.music.mute(); cx.notify(); })))
                 .child(self.button("music-quieter", "Vol −", false)
                     .on_click(cx.listener(|this, _, _, cx| { this.music.change_volume(-10); cx.notify(); })))
                 .child(format!("{}%", self.music.volume))
@@ -1750,6 +1847,7 @@ impl Viewer {
                 .child(self.button("music-pitch", format!("This device pitch: {}", match self.music.transpose() {12 => "+1 octave", -12 => "−1 octave", _ => "Original"}), false)
                     .on_click(cx.listener(|this,_,_,cx|{this.music.cycle_transpose();cx.notify();})))
                 .child(self.music.status.clone()))
+            .child(self.music_meter(cx))
             .when(self.music_menu, |view| view.child(div().id("music-song-list").max_h(px(150.)).overflow_y_scroll().flex().flex_col().gap_1()
                 .children(songs.iter().enumerate().map(|(i, song)| {
                     self.button(("music-choice", i), song.title, self.music.selected == i)
@@ -1767,7 +1865,7 @@ impl Viewer {
             .child(self.button("music-browser-connection","Connection…",false).on_click(cx.listener(|this,_,_,cx|{this.music.change_connection();cx.notify();})))
             .child(self.button("music-browser-group",format!("Next group: {}",(b'A'+s.my_group) as char),false).on_click(cx.listener(|this,_,_,cx|{let g=this.music.network_status().my_group;this.music.set_group((g+1)%2);cx.notify();})))
             .when(s.active,|v|v.child(self.button("music-browser-leave","Leave groups",false).on_click(cx.listener(|this,_,_,cx|{this.music.leave_network();cx.notify();}))))
-            .when(s.ready, |v| v
+            .when(s.ready || self.music_mode, |v| v
                 .child(self.button("music-browser-together","Play together",false).on_click(cx.listener(|this,_,_,cx|{this.music.play_together();cx.notify();})))
                 .child(self.button("music-browser-trade","Trade bars",false).on_click(cx.listener(|this,_,_,cx|{this.music.trade_bars();cx.notify();})))
                 .child(self.button("music-browser-perform","Perform groups",false).on_click(cx.listener(|this,_,_,cx|{this.music.play_groups();cx.notify();})))
@@ -1792,7 +1890,7 @@ impl Viewer {
                     let address = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
                     let address = address.trim();
                     if !address.starts_with("tcp/") || address.chars().any(char::is_whitespace) {
-                        this.music.status = "Copy a tcp/HOST:7447 address before joining".into();
+                        this.music.status = "Copy the host's pairing address before joining".into();
                         cx.notify();
                         return;
                     }
@@ -1801,17 +1899,18 @@ impl Viewer {
                 this.music.start_network(e_midi::network::Options::join(endpoint));
                 cx.notify();
             })))
-            .when(!discovery, |v| v.child("No Bonjour needed · Copy tcp/HOST:7447 to join"))
+            .when(!discovery, |v| v.child("Use QR pairing or copy the host's tcp/HOST:PORT address"))
             .when(s.active, |v| v.child(self.button("music-leave", "Leave LAN", false).on_click(cx.listener(|this, _, _, cx| {this.music.leave_network();cx.notify();}))))
             .when(!s.browser_endpoint.is_empty(), |v| v.child(self.button("music-browser-link","Copy browser join link",false).on_click(cx.listener(|this,_,_,cx| {
-                match crate::qr_pairing::host_link(&this.music.network_status().browser_endpoint) {
+                let status=this.music.network_status();
+                match crate::qr_pairing::host_link(&status.browser_endpoint,status.native_port) {
                     Ok(link)=>cx.write_to_clipboard(ClipboardItem::new_string(link)),
                     Err(error)=>this.export_status=Some(error.to_string()),
                 }
                 cx.notify();
             }))))
             .when(s.active, |v| v.child(self.button("music-my-group", format!("Next group: {}", (b'A'+s.my_group) as char),false).on_click(cx.listener(|this, _, _, cx| {let group=this.music.network_status().my_group;this.music.set_group((group+1)%2);cx.notify();}))))
-            .when(s.active && s.host, |v| v
+            .when((s.active && s.host) || self.music_mode, |v| v
                 .child(self.button("music-together", "Play together", false).on_click(cx.listener(|this, _, _, cx| {this.music.play_together();cx.notify();})))
                 .child(self.button("music-trade-bars", "Trade bars", s.alternating).on_click(cx.listener(|this, _, _, cx| {this.music.trade_bars();cx.notify();})))
                 .child(self.button("music-group-start", "Perform groups", s.group_performance).on_click(cx.listener(|this, _, _, cx| {this.music.play_groups();cx.notify();})))
@@ -1828,13 +1927,18 @@ impl Viewer {
     fn qr_button(&self,cx:&mut Context<Self>)->Button {
         self.button("music-qr-pairing","QR pairing",false).on_click(cx.listener(|this,_,window,cx| {
             #[cfg(not(target_family="wasm"))]
-            let result={let status=this.music.network_status();if status.host {Some(crate::qr_pairing::host_link(&status.browser_endpoint))} else {None}};
+            let result={let status=this.music.network_status();if status.host {Some(crate::qr_pairing::host_link(&status.browser_endpoint,status.native_port))} else if status.active {crate::qr_pairing::joined_pairing(&status.remote_endpoint).map(|p|p.link())}else{None}};
             #[cfg(not(target_family="wasm"))]
             let link=result.as_ref().and_then(|v|v.as_ref().ok()).cloned();
             #[cfg(target_family="wasm")]
             let link={let text=crate::qr_ui::web::current_link();if text.is_empty(){None}else{Some(text)}};
+            #[cfg(not(target_family="wasm"))]
+            let joined={let status=this.music.network_status();status.active&&!status.host&&status.ready>0};
+            #[cfg(target_family="wasm")]
+            let joined={let status=this.music.network_status();status.active&&status.ready};
             this.qr.update(cx,|qr,cx| {
                 qr.show(link,window,cx);
+                if joined {qr.show_connected(cx);}
                 #[cfg(not(target_family="wasm"))]
                 if let Some(Err(error))=result {qr.report(error.to_string(),cx);}
             });cx.notify();
@@ -2066,8 +2170,10 @@ impl Viewer {
     }
 
 }
-impl Render for Viewer {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Viewer {
+    fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        #[cfg(all(feature="pd-editor",not(target_family="wasm")))]
+        self.poll_pd_audit(window,cx);
         #[cfg(target_os = "android")]
         let safe = gpui_mobile::android::jni::platform()
             .and_then(|platform| platform.primary_window())
@@ -2094,6 +2200,12 @@ impl Render for Viewer {
                 }
             });
         }
+        #[cfg(feature="pd-editor")]
+        {
+            gpui_pd::set_active(self.pd_mode);
+            if self.music_mode||self.pd_mode{return self.music_dock_page(window,cx);}
+        }
+        if self.music_mode {return self.music_workspace(window,cx,true);}
         if self.editor_mode {return self.story_workspace(window,cx);}
         if matches!(self.model,Model::AtlasRegion(_)) {return self.atlas_tour_workspace(window,cx);}
         crate::touch::set_scene_input_enabled(!self.script_editor_open && !self.controls_visible && !self.qr.read(cx).open);
@@ -2547,6 +2659,16 @@ impl Render for Viewer {
                 .mode(gpui_kit::component::scroll::ScrollbarMode::Always)))
             .child(self.status_bar(compact))
             .child(self.script_editor_overlay(cx)).child(self.qr.clone())
+    }
+}
+
+impl Render for Viewer {
+    fn render(&mut self,window:&mut Window,cx:&mut Context<Self>)->impl IntoElement{
+        let content=self.render_content(window,cx);
+        #[cfg(feature="pd-editor")]
+        {self.with_vu_overlay(content,window,cx)}
+        #[cfg(not(feature="pd-editor"))]
+        {content}
     }
 }
 

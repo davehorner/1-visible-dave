@@ -33,16 +33,17 @@ export function startQrCamera(decode,result){
     }catch(e){if(stopped)return;stop();result('!'+(e.message||'Camera permission was denied'));}})();
 }
 export function importQrImage(decode,result){
-    const input=document.createElement('input');input.type='file';input.accept='image/*';
+    const input=document.createElement('input');input.type='file';input.accept='image/*';input.hidden=true;document.body.append(input);
+    input.oncancel=()=>input.remove();
     input.onchange=async()=>{try{
-        const file=input.files?.[0];if(!file)return;
+        const file=input.files?.[0];if(!file){input.remove();return;}
         if(file.size>20*1024*1024)throw new Error('Choose an image smaller than 20 MB');
         const bitmap=await createImageBitmap(file);const scale=Math.min(1,1600/bitmap.width,1600/bitmap.height);
         const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));
         const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);bitmap.close();
         const frame=ctx.getImageData(0,0,canvas.width,canvas.height);const value=decode(frame.data,canvas.width,canvas.height);
         result(value||'!No music pairing QR code found in this image');
-    }catch(e){result('!'+e.message);}};input.click();
+    }catch(e){result('!'+e.message);}finally{input.remove();}};input.click();
 }
 export function probeQrHost(endpoint,result){
     globalThis.visibleDaveQrProbeStop?.();let done=false,socket=null,timer=null;
@@ -50,8 +51,6 @@ export function probeQrHost(endpoint,result){
     const finish=value=>{if(done)return;stop();result(value);};globalThis.visibleDaveQrProbeStop=stop;
     try{socket=new WebSocket(endpoint);socket.onopen=()=>finish(true);socket.onerror=()=>finish(false);socket.onclose=()=>finish(false);timer=setTimeout(()=>finish(false),8000);}catch(_){finish(false);}
 }
-export function qrBrowserLink(){const p=new URLSearchParams(location.hash.slice(1));return p.get('music')?location.href:'';}
-export function useQrBrowserPairing(link){const incoming=new URLSearchParams(new URL(link).hash.slice(1)),p=new URLSearchParams(location.hash.slice(1));for(const key of ['music','native','wifi_ssid','wifi_security','wifi_password']){p.delete(key);if((key==='music'||key==='native')&&incoming.has(key))p.set(key,incoming.get(key));}history.replaceState(null,'',location.pathname+location.search+'#'+p);}
 "#)]
 extern "C" {
     #[wasm_bindgen(js_name=stopQrWork)]
@@ -62,10 +61,12 @@ extern "C" {
     fn start(decode: &JsValue, result: &JsValue);
     #[wasm_bindgen(js_name=importQrImage)]
     fn pick(decode: &JsValue, result: &JsValue);
-    #[wasm_bindgen(js_name=qrBrowserLink)]
-    pub fn current_link() -> String;
-    #[wasm_bindgen(js_name=useQrBrowserPairing)]
-    pub fn join_link(link: &str);
+}
+#[wasm_bindgen(module="/src/qr_ui/pairing-storage.js")]
+extern "C" {
+    #[wasm_bindgen(js_name=qrBrowserLink)] pub fn current_link()->String;
+    #[wasm_bindgen(js_name=useQrBrowserPairing)] pub fn join_link(link:&str);
+    #[wasm_bindgen(js_name=rememberQrPairing)] pub fn remember(link:&str);
 }
 fn callbacks(tx: mpsc::SyncSender<Scan>) -> (JsValue, JsValue) {
     let decode = Closure::<dyn FnMut(js_sys::Uint8Array, u32, u32) -> String>::new(

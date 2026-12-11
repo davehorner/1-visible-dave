@@ -26,6 +26,12 @@ pub fn set_scene_input_enabled(enabled:bool) {
     if was_enabled && !enabled {QUEUE.lock().unwrap().clear();}
 }
 static BOUNDS: Mutex<[[f32; 4]; 3]> = Mutex::new([[0.; 4]; 3]);
+static FLOATING_OVERLAY:Mutex<Option<[f32;4]>>=Mutex::new(None);
+pub fn set_floating_overlay(bounds:Option<[f32;4]>){*FLOATING_OVERLAY.lock().unwrap()=bounds;}
+const OVERLAY_CONTACT:usize=usize::MAX;
+fn overlay_hit(p:[f32;2])->bool{
+    FLOATING_OVERLAY.lock().unwrap().is_some_and(|b|p[0]>=b[0]&&p[1]>=b[1]&&p[0]<b[0]+b[2]&&p[1]<b[1]+b[3])
+}
 pub fn bounds(view: usize, b: gpui::Bounds<gpui::Pixels>) {
     BOUNDS.lock().unwrap()[view] = [
         b.origin.x.into(),
@@ -37,6 +43,7 @@ pub fn bounds(view: usize, b: gpui::Bounds<gpui::Pixels>) {
 #[cfg(any(target_os = "android", target_family = "wasm", test))]
 fn hit(p: [f32; 2]) -> Option<usize> {
     if !scene_input_allowed() {return None;}
+    if FLOATING_OVERLAY.lock().unwrap().is_some_and(|b|p[0]>=b[0]&&p[1]>=b[1]&&p[0]<b[0]+b[2]&&p[1]<b[1]+b[3]){return None;}
     BOUNDS.lock().unwrap().iter().position(|b| {
         b[2] > 0. && p[0] >= b[0] && p[1] >= b[1] && p[0] < b[0] + b[2] && p[1] < b[1] + b[3]
     })
@@ -128,7 +135,10 @@ pub fn install(handle: AnyWindowHandle, viewer: Entity<crate::ui::Viewer>, cx: &
             let pos = [t.x / scale, t.y / scale];
             if t.action == 0 {
                 next += 1;
-                active.insert(t.id, (next, hit(pos)));
+                // Capture the complete gesture at its starting target. GPUI's
+                // touch recognizer otherwise turns a drag into scrolling and
+                // only synthesizes mouse down/up after a stationary tap.
+                active.insert(t.id, (next, if overlay_hit(pos){Some(OVERLAY_CONTACT)}else{hit(pos)}));
             }
             if let Some(&(id, view)) = active.get(&t.id) {
                 let phase = match t.action {
@@ -161,7 +171,17 @@ pub fn install(handle: AnyWindowHandle, viewer: Entity<crate::ui::Viewer>, cx: &
                 continue;
             }
             for event in events {
-                let result = if event.view.is_some() {
+                let result = if event.view==Some(OVERLAY_CONTACT) {
+                    cx.update_window(handle, |_,window,cx| {
+                        let position=gpui::point(gpui::px(event.position[0]),gpui::px(event.position[1]));
+                        let input=match event.phase {
+                            0=>gpui::PlatformInput::MouseDown(gpui::MouseDownEvent{position,button:gpui::MouseButton::Left,click_count:1,..Default::default()}),
+                            1=>gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent{position,pressed_button:Some(gpui::MouseButton::Left),..Default::default()}),
+                            _=>gpui::PlatformInput::MouseUp(gpui::MouseUpEvent{position,button:gpui::MouseButton::Left,click_count:1,..Default::default()}),
+                        };
+                        window.dispatch_event(input,cx);
+                    })
+                } else if event.view.is_some() {
                     cx.update_window(handle, |_, _, cx| viewer.update(cx, |view, cx| view.touch(event, cx)))
                 } else {
                     cx.update_window(handle, |_, window, cx| {

@@ -13,6 +13,10 @@ use std::sync::{
 #[derive(Clone)]
 pub enum Event {
     Join(Pairing),
+    #[cfg(not(target_family="wasm"))]
+    Host,
+    #[cfg(target_family="wasm")]
+    PrepareAudio,
     Changed,
 }
 enum Scan {
@@ -33,6 +37,9 @@ pub struct QrUi {
     preview: Option<Arc<RenderImage>>,
     link: Option<String>,
     joining: bool,
+    close_on_connect:bool,
+    #[cfg(not(target_family="wasm"))]
+    awaiting_host:bool,
     found: Option<Pairing>,
     message: String,
     scanning: bool,
@@ -73,6 +80,9 @@ impl QrUi {
             preview: None,
             link: None,
             joining: false,
+            close_on_connect:true,
+            #[cfg(not(target_family="wasm"))]
+            awaiting_host:false,
             found: None,
             message: String::new(),
             scanning: false,
@@ -86,6 +96,8 @@ impl QrUi {
         }
     }
     pub fn show(&mut self, link: Option<String>, _window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(not(target_family="wasm"))]
+        {self.awaiting_host=false;}
         #[cfg(all(not(target_family = "wasm"), not(target_os = "android")))]
         {
             let tx = self.tx.clone();
@@ -111,15 +123,28 @@ impl QrUi {
             .as_ref()
             .and_then(|v| crate::qr_pairing::encode(v).ok())
             .map(render_image);
+        #[cfg(target_family="wasm")]
+        if let Some(link)=&self.link {web::remember(link);}
         self.message = if self.code.is_some() {
             "Scan this code on another device to join this music host. Both devices need a reachable connection."
         } else if cfg!(target_family = "wasm") {
             "Scan a music host's QR code to join. Start hosting in the desktop or Android app."
         } else {
-            "Start Host LAN to display your pairing code, or scan another host's code."
+            "Host a music session here, or scan another host's code."
         }.into();
         cx.emit(Event::Changed);
         cx.notify();
+    }
+    #[cfg(not(target_family="wasm"))]
+    pub fn poll_host(&mut self,status:&e_midi::network::Status,cx:&mut Context<Self>){
+        if !self.open||!self.awaiting_host{return;}
+        if status.host&&status.native_port>0&&!status.browser_endpoint.is_empty(){
+            match crate::qr_pairing::host_link(&status.browser_endpoint,status.native_port){
+                Ok(link)=>{self.code=crate::qr_pairing::encode(&link).ok().map(render_image);self.link=Some(link);self.message="Scan this code on another device to join this music host.".into();},
+                Err(error)=>self.message=error.to_string(),
+            }
+            self.awaiting_host=false;cx.notify();
+        }else if !status.active {self.message=status.message.clone();self.awaiting_host=false;cx.notify();}
     }
     #[cfg(not(target_family = "wasm"))]
     pub fn report(&mut self, message: String, cx: &mut Context<Self>) {
@@ -133,6 +158,18 @@ impl QrUi {
         self.preview = None;
         #[cfg(target_family = "wasm")]
         web::stop();
+    }
+    pub fn show_connected(&mut self,cx:&mut Context<Self>){
+        if let Some(pairing)=self.link.as_deref().and_then(|link|Pairing::parse(link).ok()){
+            self.message=format!("You are currently connected to {}. Scan this code on another device to join the same host.",pairing.label());
+            cx.notify();
+        }
+    }
+    pub fn connection_ready(&mut self,link:Option<String>,cx:&mut Context<Self>){
+        if !self.open{return;}
+        self.joining=false;
+        if let Some(link)=link {self.code=crate::qr_pairing::encode(&link).ok().map(render_image);self.link=Some(link);self.found=None;self.show_connected(cx);}
+        if self.close_on_connect {self.close(cx);}else{cx.notify();}
     }
     fn close(&mut self, cx: &mut Context<Self>) {
         self.stop_scan();
@@ -149,11 +186,18 @@ impl QrUi {
                     p.native.is_some()
                 } =>
             {
+                if self.joining && self.found.as_ref()==Some(&p){return;}
                 self.stop_scan();
                 self.code = None;
                 self.link = None;
-                self.message = format!("Found music host: {}", p.label());
-                self.found = Some(p);
+                #[cfg(target_family="wasm")]
+                if let Ok(link)=p.link(){
+                    web::remember(&link);
+                    self.code=crate::qr_pairing::encode(&link).ok().map(render_image);
+                    self.link=Some(link);
+                }
+                self.found = Some(p.clone());
+                self.probe(p,cx);
             }
             Ok(_) => {
                 self.stop_scan();
@@ -221,8 +265,9 @@ impl QrUi {
                     }
                     self.joining = false;
                     if connected {
+                        self.message="Joining music host...".into();
                         cx.emit(Event::Join(pairing));
-                        self.close(cx);
+                        cx.notify();
                     } else {
                         self.message =
                             "The host is not reachable. Check the network, then retry Join music."
@@ -239,6 +284,8 @@ impl QrUi {
         }
     }
     fn probe(&mut self, pairing: Pairing, cx: &mut Context<Self>) {
+        #[cfg(target_family="wasm")]
+        cx.emit(Event::PrepareAudio);
         self.stop_scan();
         self.stop = Arc::new(AtomicBool::new(false));
         self.joining = true;
@@ -273,6 +320,8 @@ impl QrUi {
         cx.notify();
     }
     fn scan(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_family="wasm")]
+        cx.emit(Event::PrepareAudio);
         self.stop_scan();
         while self.rx.try_recv().is_ok() {}
         self.stop = Arc::new(AtomicBool::new(false));
@@ -288,6 +337,8 @@ impl QrUi {
         cx.notify();
     }
     fn import(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_family="wasm")]
+        cx.emit(Event::PrepareAudio);
         self.stop_scan();
         cx.notify();
         #[cfg(all(not(target_family = "wasm"), not(target_os = "android")))]
@@ -414,6 +465,15 @@ impl Render for QrUi {
                         )),
                 )
                 .child(div().text_sm().child(self.message.clone()));
+        #[cfg(not(target_family="wasm"))]
+        if self.link.is_none(){
+            body=body.child(Button::new("qr-host").label(if self.awaiting_host{"Starting host..."}else{"Host LAN"})
+                .primary().disabled(self.awaiting_host).on_click(cx.listener(|this,_,_,cx|{
+                    this.stop_scan();this.found=None;this.awaiting_host=true;
+                    this.message="Starting music host on available ports...".into();
+                    cx.emit(Event::Host);cx.notify();
+                })));
+        }
         if let Some(image) = self.preview.as_ref().or(self.code.as_ref()).cloned() {
             body = body.child(
                 div().flex().justify_center().min_h_0().child(
@@ -496,16 +556,20 @@ impl Render for QrUi {
                     )
                 })
                 .when_some(self.link.clone(), |v, link| {
+                    let copy=link.clone();
                     v.child(
                         Button::new("qr-copy")
                             .label("Copy pairing link")
                             .small()
                             .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(link.clone()))
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
                             })),
                     )
                 }),
         );
+        body=body.child(gpui_kit::component::checkbox::Checkbox::new("qr-close-on-connect")
+            .label("Close on connect").checked(self.close_on_connect)
+            .on_click(cx.listener(|this,checked,_,cx|{this.close_on_connect=*checked;cx.notify();})));
         if let Some(pairing) = self.found.clone() {
             body = body.child(
                 Button::new("qr-join")

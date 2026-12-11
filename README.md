@@ -203,10 +203,12 @@ Native Android continues music in the background with a media notification and
 a Pause action. Its process-wide player and single-mesh cache preserve playback
 and the loaded surface when the viewer activity is recreated.
 
-The viewers use the published [e_midi 0.2.0 crate](https://crates.io/crates/e_midi/0.2.0)
+The viewers use the local e_midi `0.3.0` integration with crates.io Pd dependencies
+(`gpui-pd 0.1.0` and `pd-runtime 0.1.0`)
 with default features disabled: WASM enables `web-network`, desktop enables `audio-ipc`
 and `zeroconf-discovery`, and Android enables `zeroconf-discovery`. The catalog
-contains three Joplin pieces and twelve short effects. Parsing, synthesis and
+contains three Joplin pieces, twelve short effects, and five Pd arrangements
+when the optional `pd` feature is enabled. Parsing, synthesis and
 network playback live in e_midi, with at most 32 PCM/Web Audio voices and no
 SoundFont download.
 
