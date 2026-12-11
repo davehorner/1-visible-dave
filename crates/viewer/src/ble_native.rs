@@ -1,4 +1,13 @@
 //! Desktop BLE transport. Audio scheduling remains owned by e_midi.
+use ble_peripheral_rust::{
+    Peripheral, PeripheralImpl,
+    gatt::{
+        characteristic::Characteristic,
+        peripheral_event::{PeripheralEvent as E, RequestResponse, WriteRequestResponse},
+        properties::{AttributePermission as A, CharacteristicProperty as P},
+        service::Service,
+    },
+};
 use futures_util::StreamExt;
 use std::sync::{
     Arc, Mutex,
@@ -12,6 +21,18 @@ static STATUS: Mutex<String> = Mutex::new(String::new());
 static DEVICES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 static SELECTED: Mutex<Option<String>> = Mutex::new(None);
 static STOP: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+
+struct HostPeripheral {
+    peripheral: Peripheral,
+    events: tokio::sync::mpsc::Receiver<E>,
+    service_registered: bool,
+}
+
+// The macOS backend starts only one manager per process. Its command handle
+// and matching event receiver must survive disconnects and failed host starts.
+#[cfg(target_os = "macos")]
+static MAC_HOST: tokio::sync::Mutex<Option<HostPeripheral>> = tokio::sync::Mutex::const_new(None);
+
 pub fn status() -> String {
     STATUS.lock().unwrap().clone()
 }
@@ -113,8 +134,27 @@ pub fn scan(transport: e_midi::follower_transport::FollowerTransport) {
         let chars=service.discover_characteristics().await.map_err(|e|e.to_string())?;
         let rx=chars.iter().find(|c|c.uuid()==RX).ok_or("BLE receive characteristic missing")?;
         let tx=chars.iter().find(|c|c.uuid()==TX).ok_or("BLE notification characteristic missing")?;
-        let mut notifications=tx.notify().await.map_err(|e|e.to_string())?;let mut buffer=vec![];
+        let mut notifications=tx.notify().await.map_err(|e|e.to_string())?;
         let channel_id=(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u32 ^ std::process::id()).max(1);
+        // Bluest's notification queue is small. Drain it even while the
+        // session is waiting for a write response or forwarding a bridge write.
+        let (incoming, inbox) = tokio::sync::mpsc::channel(256);
+        let read_notifications = async {
+            let incoming = incoming;
+            loop {
+                let notification = tokio::select! {
+                    _ = incoming.closed() => break,
+                    notification = notifications.next() => notification,
+                };
+                let Some(notification) = notification else { break; };
+                if incoming.send(notification).await.is_err() {
+                    break;
+                }
+            }
+        };
+        let run_session = async {
+        let mut inbox = inbox;
+        let mut buffer = Vec::new();
         rx.write(&channel_frame(7,channel_id)).await.map_err(|e|e.to_string())?;
         let bridge=if cfg!(target_os="windows") {
             match e_midi::ble_bridge::BleBridge::start(device.name().unwrap_or_else(|_|"Desktop BLE link".into()),channel_id,&["https://dave.thehorners.com","https://davehorner.github.io"]){Ok(bridge)=>Some(bridge),Err(error)=>{log::warn!("BLE loopback bridge unavailable: {error}");None}}
@@ -125,7 +165,7 @@ pub fn scan(transport: e_midi::follower_transport::FollowerTransport) {
         while !stop.load(Ordering::Relaxed)||bridge.as_ref().is_some_and(|bridge|bridge.clients()>0){
             if native_active&&stop.load(Ordering::Relaxed){let _=rx.write(&channel_frame(8,channel_id)).await;native_active=false;}
             tokio::select!{
-                frame=notifications.next()=>{let frame=frame.ok_or("BLE disconnected")?.map_err(|e|e.to_string())?;
+                frame=inbox.recv()=>{let frame=frame.ok_or("BLE disconnected")?.map_err(|e|e.to_string())?;
                     if let Some(bridge)=&bridge{bridge.notification(&frame);}
                     if native_active&&channel(&frame)==Some(channel_id){
                     if frame.len()==19&&frame[0]==6{
@@ -134,7 +174,24 @@ pub fn scan(transport: e_midi::follower_transport::FollowerTransport) {
                             let t1=f64::from_le_bytes(frame[7..15].try_into().unwrap());let t2=t1+u32::from_le_bytes(frame[15..19].try_into().unwrap()) as f64/1000.;
                             transport.send(&serde_json::json!({"type":"pong","node":node,"host":host,"t0":t0,"t1":t1,"t2":t2}).to_string()).map_err(|e|e.to_string())?;
                         }
-                    }else{for text in receive(&mut buffer,&frame)?{let packet:serde_json::Value=serde_json::from_str(&text).map_err(|e|e.to_string())?;if packet["type"]!="pong"{transport.send(&text).map_err(|e|e.to_string())?;}}}}
+                    } else {
+                        for text in receive(&mut buffer, &frame)? {
+                            match serde_json::from_str::<serde_json::Value>(&text) {
+                                Ok(packet) if packet["type"] != "pong" => {
+                                    if let Err(error) = transport.send(&text) {
+                                        if error.downcast_ref::<serde_json::Error>().is_none() {
+                                            return Err(error.to_string());
+                                        }
+                                        log::warn!("Discarding malformed BLE message: {error}");
+                                    }
+                                }
+                                Ok(_) => {}
+                                // The newline has already been consumed, so the next
+                                // message can be decoded without dropping the connection.
+                                Err(error) => log::warn!("Discarding malformed BLE message: {error}"),
+                            }
+                        }
+                    }}
                 }
                 _=tokio::time::sleep(std::time::Duration::from_millis(2))=>{}
             }
@@ -148,7 +205,16 @@ pub fn scan(transport: e_midi::follower_transport::FollowerTransport) {
                 for frame in frames(channel_id,&text){rx.write(&frame).await.map_err(|e|e.to_string())?;}
             }}
         }
-        let _=rx.write(&channel_frame(8,channel_id)).await;drop(notifications);let _=adapter.disconnect_device(&device).await;Ok(())
+        Ok(())
+        };
+        let result = tokio::select! {
+            result = run_session => result,
+            _ = read_notifications => Err("BLE disconnected".into()),
+        };
+        let _ = rx.write(&channel_frame(8, channel_id)).await;
+        drop(notifications);
+        let _ = adapter.disconnect_device(&device).await;
+        result
     })
     });
 }
@@ -180,19 +246,64 @@ pub fn host(host: e_midi::peer_transport::PeerHost) {
     *STATUS.lock().unwrap() = "Starting BLE host…".into();
     launch(move |stop| {
         tokio::runtime::Runtime::new().map_err(|e|e.to_string())?.block_on(async move {
-        use ble_peripheral_rust::{Peripheral,PeripheralImpl,gatt::{service::Service,characteristic::Characteristic,properties::{CharacteristicProperty as P,AttributePermission as A},peripheral_event::{PeripheralEvent as E,WriteRequestResponse,RequestResponse}}};
         use std::collections::{HashMap,VecDeque};
-        let (tx,mut events)=tokio::sync::mpsc::channel(256);
-        let mut peripheral=Peripheral::new(tx).await.map_err(|e|e.to_string())?;
-        if !peripheral.is_powered().await.map_err(|e|e.to_string())?{return Err("Turn Bluetooth on before hosting".into());}
-        peripheral.add_service(&Service{uuid:SERVICE,primary:true,characteristics:vec![
-            Characteristic{uuid:RX,properties:vec![P::Write],permissions:vec![A::Writeable],..Default::default()},
-            Characteristic{uuid:TX,properties:vec![P::Notify],..Default::default()},
-        ]}).await.map_err(|e|e.to_string())?;
-        peripheral.start_advertising("Visible Dave",&[SERVICE]).await.map_err(|e|e.to_string())?;
+        #[cfg(target_os = "macos")]
+        let mut cached = MAC_HOST.lock().await;
+        #[cfg(target_os = "macos")]
+        let slot = &mut *cached;
+        #[cfg(not(target_os = "macos"))]
+        let slot = &mut None;
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        if slot.is_none() {
+            let (tx, events) = tokio::sync::mpsc::channel(256);
+            let peripheral = Peripheral::new(tx).await.map_err(|e| e.to_string())?;
+            *slot = Some(HostPeripheral { peripheral, events, service_registered: false });
+        }
+        let HostPeripheral { peripheral, events, service_registered } = slot.as_mut().unwrap();
+        #[cfg(target_os = "macos")]
+        while let Ok(event) = events.try_recv() {
+            if matches!(event, E::StateUpdate { is_powered: false }) {
+                *service_registered = false;
+            }
+        }
+        if !peripheral.is_powered().await.map_err(|e| e.to_string())? {
+            *service_registered = false;
+            #[cfg(not(target_os = "macos"))]
+            return Err("Turn Bluetooth on before hosting".into());
+            #[cfg(target_os = "macos")]
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                loop {
+                    match events.recv().await {
+                        Some(E::StateUpdate { is_powered: true }) => return Ok(()),
+                        Some(_) => {}
+                        None => return Err("BLE host stopped"),
+                    }
+                }
+            }).await.map_err(|_| "Turn Bluetooth on before hosting")??;
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        if !*service_registered {
+            peripheral.add_service(&Service{uuid:SERVICE,primary:true,characteristics:vec![
+                Characteristic{uuid:RX,properties:vec![P::Write],permissions:vec![A::Writeable],..Default::default()},
+                Characteristic{uuid:TX,properties:vec![P::Notify],..Default::default()},
+            ]}).await.map_err(|e| e.to_string())?;
+            *service_registered = true;
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let result = async {
+        peripheral.start_advertising("Visible Dave",&[SERVICE]).await.map_err(|e| e.to_string())?;
         let mut peers:HashMap<u32,HostPeer>=HashMap::new();
         let mut order=VecDeque::new();
         let mut shown=usize::MAX;
+        // Leave time for centrals with small notification queues to drain each burst.
+        #[cfg(target_os = "macos")]
+        let mut next_notification = std::time::Instant::now();
         while !stop.load(Ordering::Relaxed) {
             tokio::select! {
                 event=events.recv()=>match event.ok_or("BLE host stopped")? {
@@ -236,7 +347,10 @@ pub fn host(host: e_midi::peer_transport::PeerHost) {
                         }else{valid=false;}
                         let _=responder.send(WriteRequestResponse{response:if valid{RequestResponse::Success}else{RequestResponse::RequestNotSupported}});
                     }
-                    E::StateUpdate{is_powered:false}=>return Err("Bluetooth was turned off".into()),
+                    E::StateUpdate{is_powered:false}=>{
+                        *service_registered = false;
+                        return Err("Bluetooth was turned off".into());
+                    }
                     _=>{},
                 },
                 _=tokio::time::sleep(std::time::Duration::from_millis(2))=>{},
@@ -247,6 +361,10 @@ pub fn host(host: e_midi::peer_transport::PeerHost) {
             // Poll and transmit in round-robin order. One slow client cannot
             // monopolize the host, and every frame carries its logical channel.
             for _ in 0..order.len().min(4) {
+                #[cfg(target_os = "macos")]
+                if std::time::Instant::now() < next_notification {
+                    break;
+                }
                 let Some(id)=order.pop_front() else{break;};order.push_back(id);
                 let Some(peer)=peers.get_mut(&id) else{continue;};
                 if peer.output.len()<32 {
@@ -260,14 +378,48 @@ pub fn host(host: e_midi::peer_transport::PeerHost) {
                         }
                     }
                 }
-                let frame=if let Some((seq,t1))=peer.clocks.pop_front() {
-                    let mut frame=channel_frame(6,id);frame.extend(seq.to_le_bytes());frame.extend(t1.to_le_bytes());
-                    frame.extend((((peer.transport.clock_now()-t1)*1000.).clamp(0.,u32::MAX as f64) as u32).to_le_bytes());Some(frame)
-                }else{peer.output.pop_front()};
-                if let Some(frame)=frame {peripheral.update_characteristic(TX,frame).await.map_err(|e|e.to_string())?;}
+                let clock_reply = peer.clocks.front().copied();
+                let frame = if let Some((seq, t1)) = clock_reply {
+                    let mut frame = channel_frame(6, id);
+                    frame.extend(seq.to_le_bytes());
+                    frame.extend(t1.to_le_bytes());
+                    let delay = ((peer.transport.clock_now() - t1) * 1000.)
+                        .clamp(0., u32::MAX as f64) as u32;
+                    frame.extend(delay.to_le_bytes());
+                    Some(frame)
+                } else {
+                    peer.output.front().cloned()
+                };
+                if let Some(frame) = frame {
+                    #[cfg(target_os = "macos")]
+                    {
+                        let queued = peripheral.try_update_characteristic(TX, frame).await
+                            .map_err(|e| e.to_string())?;
+                        next_notification = std::time::Instant::now()
+                            + std::time::Duration::from_millis(10);
+                        if !queued {
+                            // Keep the fragment at the head of the queue. The event loop
+                            // must stay responsive to incoming GATT writes while we retry.
+                            log::debug!("CoreBluetooth notification queue full; retrying");
+                            break;
+                        }
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    peripheral.update_characteristic(TX, frame).await.map_err(|e| e.to_string())?;
+                    if clock_reply.is_some() {
+                        peer.clocks.pop_front();
+                    } else {
+                        peer.output.pop_front();
+                    }
+                }
             }
         }
-        let _=peripheral.stop_advertising().await;Ok(())
+        Ok(())
+        }.await;
+        if peripheral.is_powered().await.unwrap_or(false) {
+            let _ = peripheral.stop_advertising().await;
+        }
+        result
     })
     });
 }

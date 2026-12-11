@@ -1,10 +1,12 @@
 [workspace]
 members = ["crates/viewer-core", "crates/viewer", "crates/reconstruction-worker"]
 default-members = ["crates/viewer"]
-exclude = ["vendor/gpui-mobile", "vendor/zeroconf", "vendor/e-midi", "vendor/pd"]
+exclude = ["vendor/gpui-mobile", "vendor/zeroconf", "vendor/e-midi", "vendor/pd", "vendor/ble-peripheral-rust"]
 resolver = "3"
 
 [patch.crates-io]
+# 0.2.0 (675274a), with CoreBluetooth notification backpressure exposed to the host.
+ble-peripheral-rust = { path = "vendor/ble-peripheral-rust" }
 bluest = { git = "https://github.com/davehorner/bluest", rev = "ba8cdbc0d18a1db56fd02839667089b517898519" }
 zeroconf = { path = "vendor/zeroconf" }
 
