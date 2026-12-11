@@ -34,6 +34,7 @@ def bundle_info(version, minimum_os):
         "NSSupportsAutomaticGraphicsSwitching": True,
         "NSPrincipalClass": "NSApplication",
         "NSCameraUsageDescription": "Scan QR codes to join a Visible Dave music session.",
+        "NSBluetoothAlwaysUsageDescription": "Connect nearby music players and synchronize playback over Bluetooth.",
         "NSLocalNetworkUsageDescription": "Discover nearby e_midi players and synchronize playback over your local network.",
         "NSBonjourServices": ["_e-midi._tcp"],
     }

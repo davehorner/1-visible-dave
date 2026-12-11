@@ -300,12 +300,16 @@ jobs:
       contents: write
       id-token: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           pattern: native-*
           merge-multiple: true
           path: release
-      - uses: sigstore/cosign-installer@v4.1.0
+      - uses: sigstore/cosign-installer@v4.1.4
       - name: Hash, sign and verify downloads
         env:
           TAG: ${{ needs.version.outputs.tag }}
@@ -318,8 +322,16 @@ jobs:
           printf 'Workflow commit: %s\n' "$GITHUB_WORKFLOW_SHA" >> BUILD-INFO.txt
           sha256sum -- *.apk *.exe *.dmg *.txt > SHA256SUMS
           for file in *.apk *.exe *.dmg *.txt SHA256SUMS; do
-            cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
-            cosign verify-blob --bundle "$file.sigstore.json" --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' "$file"
+            signed=false
+            for attempt in 1 2 3 4 5; do
+              if cosign sign-blob --yes --bundle "$file.sigstore.json" "$file" &&
+                 cosign verify-blob --bundle "$file.sigstore.json" --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' "$file"; then
+                signed=true
+                break
+              fi
+              if ((attempt < 5)); then sleep $((attempt * 5)); fi
+            done
+            if [[ "$signed" != true ]]; then echo "Signing or verification failed: $file" >&2; exit 1; fi
           done
       - uses: actions/upload-artifact@v4
         with:
@@ -334,6 +346,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          args=(--repo "$GITHUB_REPOSITORY" --verify-tag --title "Visible Dave $TAG" --generate-notes)
+          args=(--repo "$GITHUB_REPOSITORY" --verify-tag --title "Visible Dave $TAG")
+          if [[ -f "docs/release-notes-$TAG.md" ]]; then
+            args+=(--notes-file "docs/release-notes-$TAG.md")
+          else
+            args+=(--generate-notes)
+          fi
           if [[ "$TAG" == *-* ]]; then args+=(--prerelease); fi
           gh release create "$TAG" release/* "${args[@]}"
