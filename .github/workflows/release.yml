@@ -154,6 +154,8 @@ jobs:
     env:
       CARGO_BUILD_JOBS: 2
       MACOSX_DEPLOYMENT_TARGET: '13.0'
+      # pd-engine-sys 0.1.0 omits Pd's Darwin endian-header detection define.
+      CFLAGS: -DHAVE_MACHINE_ENDIAN_H
       VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
