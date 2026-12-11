@@ -198,15 +198,16 @@ that use zeroconf. LAN playback is an opt-in native prototype.
 
 Open **Show controls**, choose a song, and tap **Play**. **Pause**, **Mute / Unmute**,
 and **Vol − / Vol +** control playback independently of the camera animation.
-Audio is off initially. The browser pauses audio when its tab is hidden.
-Native Android continues music in the background with a media notification and
-a Pause action. Its process-wide player and single-mesh cache preserve playback
+Audio is off initially. The browser pauses local audio when its tab is hidden;
+joined playback and BLE clock probes continue in the background.
+Native Android continues music in the background with exempt media Play/Pause
+notification controls that remain available while paused. Its process-wide player and single-mesh cache preserve playback
 and the loaded surface when the viewer activity is recreated.
 
-The viewers use the local e_midi `0.3.0` integration with crates.io Pd dependencies
+The viewers use published e_midi `0.3.1` with crates.io Pd dependencies
 (`gpui-pd 0.1.0` and `pd-runtime 0.1.0`)
 with default features disabled: WASM enables `web-network`, desktop enables `audio-ipc`
-and `zeroconf-discovery`, and Android enables `zeroconf-discovery`. The catalog
+and `network` (optional Bonjour discovery), and Android enables `zeroconf-discovery`. The catalog
 contains three Joplin pieces, twelve short effects, and five Pd arrangements
 when the optional `pd` feature is enabled. Parsing, synthesis and
 network playback live in e_midi, with at most 32 PCM/Web Audio voices and no
@@ -509,3 +510,24 @@ The six broad labels are left/right cerebral white matter, left/right generic ce
 Meshes use zero-padded marching cubes over the registered native labels, retaining each label's largest connected component. The single-voxel region is retained at its measured voxel scale. Preview framing does not change STL coordinates, so separately downloaded regions align when imported together. Surface generation uses existing labels and the brain-support mask; no registration is repeated at runtime. MRI decoding for the optional slice viewer happens separately in the background.
 
 The labels adapt the Harvard–Oxford cortical/subcortical and Diedrichsen cerebellar atlases, registered offline against the matching FSL MNI152 T1 1 mm brain template with affine + ANTs SyN and final 1 mm refinement. They are atlas-derived estimates, not new subject-specific segmentations. See the [offline reproduction guide](docs/atlas-pipeline.md) and [atlas data provenance and CC BY-SA 4.0 license](assets/atlas/README.md).
+
+## BLE music sessions (development)
+
+BLE uses published `e_midi 0.3.1`; no local e_midi source override is required.
+The Windows service-sharing fix is pinned to `davehorner/bluest` commit
+`ba8cdbc0d18a1db56fd02839667089b517898519` ([upstream PR #51](https://github.com/alexmoon/bluest/pull/51)).
+These additions were not included in the earlier Visible Dave `v0.7.0` build.
+
+On Android and native desktop, **BLE pairing** opens a **Host / Join** dialog. Host advertises the current music session and keeps playback running. Join scans nearby music hosts; selecting a device connects to its clock and catches up with its playback. The desktop backend uses the default `ble` feature; hosting requires an adapter and driver that support BLE peripheral mode. Android requests Nearby devices permission.
+
+On WASM, **BLE pairing opens device selection directly**, without an extra Join step. On Windows, an existing desktop BLE link is automatically offered in the GPUI picker. Otherwise Chrome/Edge opens its Web Bluetooth chooser. Browsers can join, but cannot advertise a BLE host. The desktop app must remain running while browsers share its link; disconnecting its player preserves active browser clients.
+
+The BLE link carries clock probes, scheduled playback controls, and acknowledgements. Each device renders its own embedded MIDI/Pd assets. Hosts support multiple followers with independent channel identities, clock probes, packet queues, and disconnect handling. The protocol allows up to 64 logical clients; the Bluetooth adapter and operating system determine the number of physical connections. Multiple applications on one central device can share its connection. All participants need the current BLE protocol build.
+
+Android hosting has been tested with three simultaneous logical clients: Windows native and two Chrome WASM tabs. All reached clock readiness and played Fuego with stereo meters. One browser left while the remaining clients continued, then Android, Windows, and WASM paused at the same displayed 0:45 position. Automated checks exercise eight isolated peers, including one disconnecting while the others keep working. Browser clock probes run independently of rendering so switching tabs does not stop the transport heartbeat.
+
+Browser leave/rejoin now closes only that logical BLE channel and reuses the live GATT session for the page. Hardware testing confirmed a browser can leave and rejoin while Windows remains clock-ready. Timed-out GATT requests also release their cross-tab lock instead of blocking later clients.
+
+Windows discovery recovery uses a loopback bridge to the desktop's BLE link, preserving the remote BLE clock. Hardware tests passed Windows-first and Chrome-first, last-tab reload, closing the last tab and opening a new page, and desktop-player disconnect while two browser clients continued. Each browser owns an isolated BLE channel. A browser pause request paused Android and WASM at the displayed 0:11 position.
+
+The bridge listens only on loopback, checks website origins and per-link tokens, and bounds client queues. Public HTTPS sites may require the browser's loopback/local-network permission; that production permission flow remains untested. Firefox, macOS/Linux BLE hardware, and large physical device groups also remain untested. RTT and estimated drift describe software timing, not measured acoustic alignment. See [BLE protocol and recovery](docs/ble-protocol.md).

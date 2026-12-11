@@ -2,6 +2,10 @@
 mod scripting;
 pub mod animation;
 mod music;
+#[cfg(target_os="android")]
+mod ble_clock;
+#[cfg(all(feature="ble",not(any(target_family="wasm",target_os="android"))))]
+mod ble_native;
 #[cfg(not(target_family = "wasm"))]
 mod native_mesh;
 mod export;

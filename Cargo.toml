@@ -5,6 +5,7 @@ exclude = ["vendor/gpui-mobile", "vendor/zeroconf", "vendor/e-midi", "vendor/pd"
 resolver = "3"
 
 [patch.crates-io]
+bluest = { git = "https://github.com/davehorner/bluest", rev = "ba8cdbc0d18a1db56fd02839667089b517898519" }
 zeroconf = { path = "vendor/zeroconf" }
 
 [profile.dev]

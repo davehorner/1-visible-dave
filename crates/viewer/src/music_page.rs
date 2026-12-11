@@ -56,6 +56,9 @@ impl Viewer {
         cx.notify();
     }
     pub(super) fn poll_music(&mut self,cx:&mut Context<Self>){
+        #[cfg(target_family="wasm")]
+        if self.music.ble_selection_pending(){self.ble_dialog=true;cx.notify();}
+        if self.ble_dialog{cx.notify();}
         #[cfg(all(feature="pd-editor",not(target_family="wasm")))]
         if super::pd_audit::pending(){cx.notify();}
         #[cfg(all(feature="pd-editor",not(target_family="wasm")))]

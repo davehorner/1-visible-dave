@@ -3,9 +3,71 @@ package org.visibledave.brain;
 public final class MainActivity extends android.app.NativeActivity {
     static { System.loadLibrary("brain_viewer"); }
     public static native void pauseMusic();
+    public static native void playMusic();
     public static native boolean isMusicPlaying();
     public static native boolean hasMusicSession();
     private static native void networkTestCommand(int action);
+    public static native void bleConnected();
+    public static native boolean blePeerOpen(String key);
+    public static native void blePeerClose(String key);
+    public static native double blePeerNow(String key);
+    public static native void blePeerHeartbeat(String key);
+    public static native boolean blePeerWrite(String key,String packet);
+    public static native void blePeerPoll(String key);
+    public static void deliverBlePeerPacket(android.app.Activity activity,String key,String packet){MainActivity main=(MainActivity)activity;if(main.bleServer!=null)main.bleServer.packet(key,packet);}
+    public static native void bleDisconnected();
+    public static native double bleClockNow();
+    public static native void bleClockHeartbeat();
+    public static native void blePollSession();
+    public static native boolean bleWriteSession(String packet);
+    public static native void bleStatus(String message);
+    private BleClockServer bleServer;
+    private BleClockClient bleClient;
+    private boolean bleJoining;
+    public static native void bleFound(String address,String name);
+    public static native void bleClientConnected();
+    public static native void bleClientDisconnected();
+    public static void bleJoin(android.app.Activity activity){
+        MainActivity main=(MainActivity)activity;main.runOnUiThread(()->{
+            main.bleJoining=true;main.bleRequested=true;
+            if(main.bleServer!=null){main.bleServer.stop();main.bleServer=null;}
+            if(main.bleClient!=null){main.bleClient.stop();main.bleClient=null;}
+            String[] permissions=android.os.Build.VERSION.SDK_INT>=31?new String[]{android.Manifest.permission.BLUETOOTH_SCAN,android.Manifest.permission.BLUETOOTH_CONNECT}:new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION};
+            for(String permission:permissions){if(main.checkSelfPermission(permission)!=android.content.pm.PackageManager.PERMISSION_GRANTED){main.requestPermissions(permissions,BLE_PERMISSION);return;}}
+            main.startBleClock();
+        });
+    }
+    public static void bleChoose(android.app.Activity activity,String address){MainActivity main=(MainActivity)activity;if(main.bleClient!=null)main.bleClient.connect(address);}
+    private boolean bleRequested;
+    private static final int BLE_PERMISSION=6420;
+    public static void bleClock(android.app.Activity activity,boolean enabled){
+        MainActivity main=(MainActivity)activity;
+        main.runOnUiThread(()->{
+            main.bleRequested=enabled;
+            main.bleJoining=false;
+            if(main.bleClient!=null){main.bleClient.stop();main.bleClient=null;}
+            if(main.bleServer!=null){main.bleServer.stop();main.bleServer=null;}
+            if(!enabled){bleStatus("BLE clock: off");return;}
+            if(android.os.Build.VERSION.SDK_INT>=31&&
+               (main.checkSelfPermission(android.Manifest.permission.BLUETOOTH_ADVERTISE)!=android.content.pm.PackageManager.PERMISSION_GRANTED||
+                main.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)!=android.content.pm.PackageManager.PERMISSION_GRANTED)){
+                main.requestPermissions(new String[]{android.Manifest.permission.BLUETOOTH_ADVERTISE,android.Manifest.permission.BLUETOOTH_CONNECT},BLE_PERMISSION);return;
+            }
+            main.startBleClock();
+        });
+    }
+    private void startBleClock(){if(bleRequested){if(bleJoining){bleClient=new BleClockClient(this);bleClient.start();}else{bleServer=new BleClockServer(this);bleServer.start();}}}
+    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){
+        super.onRequestPermissionsResult(request,permissions,grants);
+        if(request==BLE_PERMISSION){
+            boolean allowed=grants.length>0;for(int grant:grants)allowed&=grant==android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if(allowed)startBleClock();else{bleRequested=false;bleStatus("BLE: Nearby devices permission was denied");}
+        }
+    }
+    public static void deliverBlePacket(android.app.Activity activity,String packet){
+        MainActivity main=(MainActivity)activity;
+        if(main.bleClient!=null)main.bleClient.packet(packet);
+    }
 
     @Override public void onCreate(android.os.Bundle state) {
         super.onCreate(state);

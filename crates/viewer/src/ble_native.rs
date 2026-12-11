@@ -1,0 +1,273 @@
+//! Desktop BLE transport. Audio scheduling remains owned by e_midi.
+use futures_util::StreamExt;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use uuid::Uuid;
+const SERVICE: Uuid = Uuid::from_u128(0x770e320065ba44cc9e24816dba9222c0);
+const RX: Uuid = Uuid::from_u128(0x770e320165ba44cc9e24816dba9222c0);
+const TX: Uuid = Uuid::from_u128(0x770e320265ba44cc9e24816dba9222c0);
+static STATUS: Mutex<String> = Mutex::new(String::new());
+static DEVICES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+static SELECTED: Mutex<Option<String>> = Mutex::new(None);
+static STOP: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+pub fn status() -> String {
+    STATUS.lock().unwrap().clone()
+}
+pub fn enabled() -> bool {
+    STOP.lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|stop| !stop.load(Ordering::Relaxed))
+}
+pub fn devices() -> Vec<(String, String)> {
+    DEVICES.lock().unwrap().clone()
+}
+pub fn select(id: String) {
+    *SELECTED.lock().unwrap() = Some(id);
+}
+pub fn stop() {
+    if let Some(stop) = STOP.lock().unwrap().take() {
+        stop.store(true, Ordering::Relaxed);
+    }
+    DEVICES.lock().unwrap().clear();
+}
+fn launch(work: impl FnOnce(Arc<AtomicBool>) -> Result<(), String> + Send + 'static) {
+    stop();
+    let stop = Arc::new(AtomicBool::new(false));
+    *STOP.lock().unwrap() = Some(stop.clone());
+    std::thread::spawn(move || {
+        let result = work(stop.clone());
+        stop.store(true, Ordering::Relaxed);
+        if STOP
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &stop))
+        {
+            *STATUS.lock().unwrap() = result
+                .err()
+                .map_or_else(|| "BLE stopped".into(), |e| format!("BLE: {e}"));
+        }
+    });
+}
+fn channel_frame(kind: u8, channel: u32) -> Vec<u8> {
+    let mut frame = vec![kind];
+    frame.extend(channel.to_le_bytes());
+    frame
+}
+fn channel(frame: &[u8]) -> Option<u32> {
+    (frame.len() >= 5).then(|| u32::from_le_bytes(frame[1..5].try_into().unwrap()))
+}
+fn frames(channel: u32, text: &str) -> Vec<Vec<u8>> {
+    let mut bytes = text.as_bytes().to_vec();
+    bytes.push(b'\n');
+    bytes
+        .chunks(15)
+        .map(|c| {
+            let mut v = channel_frame(4, channel);
+            v.extend(c);
+            v
+        })
+        .collect()
+}
+fn receive(buffer: &mut Vec<u8>, frame: &[u8]) -> Result<Vec<String>, String> {
+    if frame.len() < 5 || frame.first() != Some(&4) {
+        return Err("Invalid BLE session frame".into());
+    }
+    buffer.extend_from_slice(&frame[5..]);
+    if buffer.len() > 4097 {
+        return Err("BLE packet exceeds limit".into());
+    }
+    let mut messages = vec![];
+    while let Some(n) = buffer.iter().position(|b| *b == b'\n') {
+        let line: Vec<_> = buffer.drain(..=n).collect();
+        messages.push(String::from_utf8(line[..n].to_vec()).map_err(|e| e.to_string())?);
+    }
+    Ok(messages)
+}
+pub fn scan(transport: e_midi::follower_transport::FollowerTransport) {
+    *SELECTED.lock().unwrap() = None;
+    *STATUS.lock().unwrap() = "Scanning for BLE music hosts…".into();
+    launch(move |stop| {
+        tokio::runtime::Runtime::new().map_err(|e|e.to_string())?.block_on(async move{
+        let adapter=bluest::Adapter::default().await.map_err(|e|e.to_string())?;
+        adapter.wait_available().await.map_err(|e|e.to_string())?;
+        let mut found:Vec<(String,bluest::Device)>=Vec::new();let mut scan=adapter.scan(&[SERVICE]).await.map_err(|e|e.to_string())?;
+        let device=loop{
+            if stop.load(Ordering::Relaxed){return Ok(());}
+            let selected=SELECTED.lock().unwrap().take();
+            if let Some(id)=selected{if let Some((_,device))=found.iter().find(|(key,_)|key==&id){break device.clone();}}
+            tokio::select!{
+                event=scan.next()=>{let Some(event)=event else{return Err("BLE scan ended".into());};
+                    let id=format!("{:?}",event.device.id());
+                    if !found.iter().any(|(key,_)|key==&id){DEVICES.lock().unwrap().push((id.clone(),event.device.name().unwrap_or_else(|_|"BLE music host".into())));found.push((id,event.device));}
+                }
+                _=tokio::time::sleep(std::time::Duration::from_millis(50))=>{}
+            }
+        };
+        drop(scan);DEVICES.lock().unwrap().clear();*STATUS.lock().unwrap()="Connecting BLE clock…".into();
+        adapter.connect_device(&device).await.map_err(|e|e.to_string())?;
+        let service=device.discover_services_with_uuid(SERVICE).await.map_err(|e|e.to_string())?.into_iter().next().ok_or("Music service missing")?;
+        let chars=service.discover_characteristics().await.map_err(|e|e.to_string())?;
+        let rx=chars.iter().find(|c|c.uuid()==RX).ok_or("BLE receive characteristic missing")?;
+        let tx=chars.iter().find(|c|c.uuid()==TX).ok_or("BLE notification characteristic missing")?;
+        let mut notifications=tx.notify().await.map_err(|e|e.to_string())?;let mut buffer=vec![];
+        let channel_id=(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u32 ^ std::process::id()).max(1);
+        rx.write(&channel_frame(7,channel_id)).await.map_err(|e|e.to_string())?;
+        let bridge=if cfg!(target_os="windows") {
+            match e_midi::ble_bridge::BleBridge::start(device.name().unwrap_or_else(|_|"Desktop BLE link".into()),channel_id,&["https://dave.thehorners.com","https://davehorner.github.io"]){Ok(bridge)=>Some(bridge),Err(error)=>{log::warn!("BLE loopback bridge unavailable: {error}");None}}
+        }else{None};
+        let mut native_active=true;
+        let mut identity:Option<(String,String)>=None;let mut sequence=0u16;let mut probes=std::collections::HashMap::new();
+        *STATUS.lock().unwrap()="Connected over BLE".into();
+        while !stop.load(Ordering::Relaxed)||bridge.as_ref().is_some_and(|bridge|bridge.clients()>0){
+            if native_active&&stop.load(Ordering::Relaxed){let _=rx.write(&channel_frame(8,channel_id)).await;native_active=false;}
+            tokio::select!{
+                frame=notifications.next()=>{let frame=frame.ok_or("BLE disconnected")?.map_err(|e|e.to_string())?;
+                    if let Some(bridge)=&bridge{bridge.notification(&frame);}
+                    if native_active&&channel(&frame)==Some(channel_id){
+                    if frame.len()==19&&frame[0]==6{
+                        let seq=u16::from_le_bytes(frame[5..7].try_into().unwrap());
+                        if let (Some(t0),Some((node,host)))=(probes.remove(&seq),identity.as_ref()){
+                            let t1=f64::from_le_bytes(frame[7..15].try_into().unwrap());let t2=t1+u32::from_le_bytes(frame[15..19].try_into().unwrap()) as f64/1000.;
+                            transport.send(&serde_json::json!({"type":"pong","node":node,"host":host,"t0":t0,"t1":t1,"t2":t2}).to_string()).map_err(|e|e.to_string())?;
+                        }
+                    }else{for text in receive(&mut buffer,&frame)?{let packet:serde_json::Value=serde_json::from_str(&text).map_err(|e|e.to_string())?;if packet["type"]!="pong"{transport.send(&text).map_err(|e|e.to_string())?;}}}}
+                }
+                _=tokio::time::sleep(std::time::Duration::from_millis(2))=>{}
+            }
+            if let Some(bridge)=&bridge{if let Some(write)=bridge.try_write(){let result=rx.write(&write.bytes).await.map_err(|e|e.to_string());write.complete(result);}}
+            if native_active {if let Ok(text)=transport.try_receive(){
+                let packet:serde_json::Value=serde_json::from_str(&text).map_err(|e|e.to_string())?;
+                if packet["type"]=="ping"{
+                    if identity.is_some(){sequence=sequence.wrapping_add(1);if probes.len()>=16{probes.clear();}probes.insert(sequence,transport.clock_now());let mut frame=channel_frame(5,channel_id);frame.extend(sequence.to_le_bytes());rx.write(&frame).await.map_err(|e|e.to_string())?;continue;}
+                    identity=Some((packet["node"].as_str().ok_or("Missing BLE node")?.into(),packet["host"].as_str().ok_or("Missing BLE host")?.into()));
+                }
+                for frame in frames(channel_id,&text){rx.write(&frame).await.map_err(|e|e.to_string())?;}
+            }}
+        }
+        let _=rx.write(&channel_frame(8,channel_id)).await;drop(notifications);let _=adapter.disconnect_device(&device).await;Ok(())
+    })
+    });
+}
+struct HostPeer {
+    owner: String,
+    transport: e_midi::peer_transport::PeerTransport,
+    input: Vec<u8>,
+    output: std::collections::VecDeque<Vec<u8>>,
+    clocks: std::collections::VecDeque<(u16, f64)>,
+    seen: std::time::Instant,
+    progress: std::time::Instant,
+    bound: bool,
+}
+impl HostPeer {
+    fn new(owner: String, host: &e_midi::peer_transport::PeerHost) -> Self {
+        Self {
+            owner,
+            transport: host.connect(),
+            input: vec![],
+            output: Default::default(),
+            clocks: Default::default(),
+            seen: std::time::Instant::now(),
+            progress: std::time::Instant::now() - std::time::Duration::from_secs(1),
+            bound: false,
+        }
+    }
+}
+pub fn host(host: e_midi::peer_transport::PeerHost) {
+    *STATUS.lock().unwrap() = "Starting BLE host…".into();
+    launch(move |stop| {
+        tokio::runtime::Runtime::new().map_err(|e|e.to_string())?.block_on(async move {
+        use ble_peripheral_rust::{Peripheral,PeripheralImpl,gatt::{service::Service,characteristic::Characteristic,properties::{CharacteristicProperty as P,AttributePermission as A},peripheral_event::{PeripheralEvent as E,WriteRequestResponse,RequestResponse}}};
+        use std::collections::{HashMap,VecDeque};
+        let (tx,mut events)=tokio::sync::mpsc::channel(256);
+        let mut peripheral=Peripheral::new(tx).await.map_err(|e|e.to_string())?;
+        if !peripheral.is_powered().await.map_err(|e|e.to_string())?{return Err("Turn Bluetooth on before hosting".into());}
+        peripheral.add_service(&Service{uuid:SERVICE,primary:true,characteristics:vec![
+            Characteristic{uuid:RX,properties:vec![P::Write],permissions:vec![A::Writeable],..Default::default()},
+            Characteristic{uuid:TX,properties:vec![P::Notify],..Default::default()},
+        ]}).await.map_err(|e|e.to_string())?;
+        peripheral.start_advertising("Visible Dave",&[SERVICE]).await.map_err(|e|e.to_string())?;
+        let mut peers:HashMap<u32,HostPeer>=HashMap::new();
+        let mut order=VecDeque::new();
+        let mut shown=usize::MAX;
+        while !stop.load(Ordering::Relaxed) {
+            tokio::select! {
+                event=events.recv()=>match event.ok_or("BLE host stopped")? {
+                    E::CharacteristicSubscriptionUpdate{request,subscribed:false} if request.characteristic==TX=>{
+                        peers.retain(|_,peer|peer.owner!=request.client);
+                    }
+                    E::WriteRequest{request,value,offset,responder}=>{
+                        let mut valid=request.characteristic==RX&&offset==0&&value.len()<=512;
+                        if let Some(id)=channel(&value).filter(|_|valid) {
+                            if value[0]==7&&value.len()==5 {
+                                if !peers.contains_key(&id)&&peers.len()<64 {
+                                    peers.insert(id,HostPeer::new(request.client.clone(),&host));order.push_back(id);
+                                }
+                            }
+                            valid=peers.get(&id).is_some_and(|peer|peer.owner==request.client);
+                            if valid {
+                                if value[0]==8&&value.len()==5 {peers.remove(&id);}
+                                else if let Some(peer)=peers.get_mut(&id) {
+                                    peer.seen=std::time::Instant::now();
+                                    match value[0] {
+                                        7 if value.len()==5=>{},
+                                        5 if value.len()==7=>{
+                                            if peer.clocks.len()<4 {
+                                                peer.clocks.push_back((u16::from_le_bytes(value[5..7].try_into().unwrap()),peer.transport.clock_now()));
+                                                let _=peer.transport.clock_heartbeat();
+                                            }else{valid=false;}
+                                        }
+                                        4=>match receive(&mut peer.input,&value) {
+                                            Ok(messages)=>for text in messages {
+                                                match peer.transport.send(&text) {
+                                                    Ok(())=>peer.bound=true,
+                                                    Err(error)=>{valid=false;log::warn!("Rejected BLE channel packet: {error}");}
+                                                }
+                                            },
+                                            Err(_)=>{peer.input.clear();valid=false;}
+                                        },
+                                        _=>valid=false,
+                                    }
+                                }
+                            }
+                        }else{valid=false;}
+                        let _=responder.send(WriteRequestResponse{response:if valid{RequestResponse::Success}else{RequestResponse::RequestNotSupported}});
+                    }
+                    E::StateUpdate{is_powered:false}=>return Err("Bluetooth was turned off".into()),
+                    _=>{},
+                },
+                _=tokio::time::sleep(std::time::Duration::from_millis(2))=>{},
+            }
+            peers.retain(|_,peer|peer.seen.elapsed()<std::time::Duration::from_secs(10));
+            order.retain(|id|peers.contains_key(id));
+            if shown!=peers.len(){shown=peers.len();*STATUS.lock().unwrap()=format!("Hosting BLE clock · {shown} connected client(s)");}
+            // Poll and transmit in round-robin order. One slow client cannot
+            // monopolize the host, and every frame carries its logical channel.
+            for _ in 0..order.len().min(4) {
+                let Some(id)=order.pop_front() else{break;};order.push_back(id);
+                let Some(peer)=peers.get_mut(&id) else{continue;};
+                if peer.output.len()<32 {
+                    if let Ok(text)=peer.transport.try_receive() {
+                        let packet:serde_json::Value=serde_json::from_str(&text).map_err(|e|e.to_string())?;
+                        let kind=packet["type"].as_str().unwrap_or("");
+                        let skip=kind=="pong"||(kind=="announce"&&peer.bound)||(kind=="progress"&&peer.progress.elapsed()<std::time::Duration::from_secs(1));
+                        if !skip {
+                            if kind=="progress"{peer.progress=std::time::Instant::now();}
+                            peer.output.extend(frames(id,&text));
+                        }
+                    }
+                }
+                let frame=if let Some((seq,t1))=peer.clocks.pop_front() {
+                    let mut frame=channel_frame(6,id);frame.extend(seq.to_le_bytes());frame.extend(t1.to_le_bytes());
+                    frame.extend((((peer.transport.clock_now()-t1)*1000.).clamp(0.,u32::MAX as f64) as u32).to_le_bytes());Some(frame)
+                }else{peer.output.pop_front()};
+                if let Some(frame)=frame {peripheral.update_characteristic(TX,frame).await.map_err(|e|e.to_string())?;}
+            }
+        }
+        let _=peripheral.stop_advertising().await;Ok(())
+    })
+    });
+}

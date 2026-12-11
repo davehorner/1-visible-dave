@@ -38,7 +38,7 @@ static ANDROID_PLAYER: std::sync::OnceLock<std::sync::Mutex<e_midi::audio::Playe
     std::sync::OnceLock::new();
 
 #[cfg(target_os = "android")]
-fn android_player() -> &'static std::sync::Mutex<e_midi::audio::Player> {
+pub(crate) fn android_player() -> &'static std::sync::Mutex<e_midi::audio::Player> {
     ANDROID_PLAYER.get_or_init(Default::default)
 }
 
@@ -150,8 +150,26 @@ pub extern "system" fn Java_org_visibledave_brain_MainActivity_pauseMusic(
     _: *mut std::ffi::c_void,
 ) {
     if let Some(mut player) = ANDROID_PLAYER.get().and_then(|p| p.lock().ok()) {
-        player.pause();
-        player.leave_network();
+        player.poll();
+        if player.network_status().active {
+            player.pause_together();
+        } else {
+            player.pause();
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_visibledave_brain_MainActivity_playMusic(
+    _: *mut std::ffi::c_void,
+    _: *mut std::ffi::c_void,
+) {
+    if let Some(mut player) = ANDROID_PLAYER.get().and_then(|p| p.lock().ok()) {
+        player.poll();
+        if !player.playing {
+            player.toggle();
+        }
     }
 }
 

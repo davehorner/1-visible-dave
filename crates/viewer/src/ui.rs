@@ -55,6 +55,7 @@ pub struct Viewer {
     script_appearance:bool,
     model: Model,
     qr: Entity<crate::qr_ui::QrUi>,
+    ble_dialog:bool,
     music_mode:bool,
     pd_mode:bool,
     #[cfg(feature="pd-editor")]
@@ -257,6 +258,7 @@ impl Viewer {
             editor_mode,editor:None,script_appearance:false,
             model: initial_model,
             qr,
+            ble_dialog:false,
             music_mode,pd_mode,
             #[cfg(feature="pd-editor")]
             pd_workspace:None,
@@ -1861,6 +1863,7 @@ impl Viewer {
         let (bars,parts)=self.music.group_settings();
         div().flex().flex_wrap().gap_1().items_center()
             .child(self.qr_button(cx))
+            .child(self.ble_button(cx))
             .child(self.button("music-browser-join","Join groups",s.ready).on_click(cx.listener(|this,_,_,cx|{this.music.join_groups();cx.notify();})))
             .child(self.button("music-browser-connection","Connection…",false).on_click(cx.listener(|this,_,_,cx|{this.music.change_connection();cx.notify();})))
             .child(self.button("music-browser-group",format!("Next group: {}",(b'A'+s.my_group) as char),false).on_click(cx.listener(|this,_,_,cx|{let g=this.music.network_status().my_group;this.music.set_group((g+1)%2);cx.notify();})))
@@ -1882,8 +1885,13 @@ impl Viewer {
         let s = self.music.network_status();
         let (bars, parts) = self.music.group_settings();
         let discovery = !cfg!(target_os = "windows") || cfg!(feature = "bonjour");
+        #[cfg(target_os="android")]
+        let ble_status=if crate::ble_clock::enabled()&&s.ready>0{format!("BLE clock: {} synchronized peer(s)",s.ready)}else{crate::ble_clock::status()};
+        #[cfg(not(target_os="android"))]
+        let ble_status=String::new();
         div().flex().flex_wrap().items_center().gap_1()
             .child(self.qr_button(cx))
+            .when(cfg!(any(target_os="android",feature="ble")),|view|view.child(self.ble_button(cx)))
             .child(self.button("music-host", "Host LAN", s.active && s.host).on_click(cx.listener(|this, _, _, cx| {this.music.start_network(e_midi::network::Options::host());cx.notify();})))
             .child(self.button("music-join", if discovery { "Join LAN" } else { "Join copied address" }, s.active && !s.host).on_click(cx.listener(move |this, _, _, cx| {
                 let endpoint = if discovery { None } else {
@@ -1921,8 +1929,60 @@ impl Viewer {
                 .child(self.button("music-pause-together", "Pause together", false).on_click(cx.listener(|this, _, _, cx| {this.music.pause_together();cx.notify();}))))
             .child(s.message)
             .child(s.discovery)
+            .when(!ble_status.is_empty(),|view|view.child(ble_status))
             .when(s.active && (s.alternating || s.group_performance), |v| v.child(format!("Bar {} · {}", s.bar + 1, s.turn)))
             .when_some(s.drift_ms, |v, drift| v.child(format!("Estimated drift {drift:+.1} ms")))
+    }
+    fn ble_button(&self,cx:&mut Context<Self>)->Button {
+        #[cfg(target_family="wasm")]
+        let active={let s=self.music.network_status();s.active&&s.transport=="BLE"};
+        #[cfg(target_os="android")]
+        let active=crate::ble_clock::enabled();
+        #[cfg(all(feature="ble",not(any(target_family="wasm",target_os="android"))))]
+        let active=crate::ble_native::enabled();
+        #[cfg(all(not(feature="ble"),not(any(target_family="wasm",target_os="android"))))]
+        let active=false;
+        self.button("music-ble-pairing","BLE pairing",active).on_click(cx.listener(|this,_,_,cx|{
+            #[cfg(target_family="wasm")]
+            this.music.join_ble();
+            #[cfg(target_os="android")]
+            {this.ble_dialog=true;}
+            #[cfg(not(any(target_family="wasm",target_os="android")))]
+            {this.ble_dialog=true;}
+            cx.notify();
+        }))
+    }
+    fn ble_dialog(&self,cx:&mut Context<Self>)->Div {
+        let mut content=div().flex().flex_col().gap_3().p_4().bg(rgb(0x202630)).rounded_lg().w(px(340.)).child("BLE music connection");
+        #[cfg(target_family="wasm")]
+        {
+            content=content.child("Available through this computer's BLE connection");
+            for (id,name) in self.music.ble_devices(){content=content.child(self.button(SharedString::from(format!("ble-desktop-{id}")),SharedString::from(name),false).on_click(cx.listener(move|this,_,_,cx|{this.music.select_ble_device(&id);this.ble_dialog=false;cx.notify();})));}
+        }
+        #[cfg(target_os="android")]
+        {content=content.child(self.button("ble-role-host","Host",false).on_click(cx.listener(|this,_,_,cx|{if let Err(e)=crate::ble_clock::host(){this.music.status=e;}cx.notify();})))
+            .child(self.button("ble-role-join","Join",false).on_click(cx.listener(|this,_,_,cx|{if let Err(e)=crate::ble_clock::join(){this.music.status=e;}cx.notify();})))
+            .child(crate::ble_clock::status())
+            .child(self.button("ble-stop","Disconnect",false).on_click(cx.listener(|this,_,_,cx|{if let Err(e)=crate::ble_clock::stop(){this.music.status=e;}cx.notify();})));
+            for (id,name) in crate::ble_clock::devices(){content=content.child(self.button(SharedString::from(format!("ble-device-{id}")),SharedString::from(name),false).on_click(cx.listener(move|this,_,_,cx|{if let Err(e)=crate::ble_clock::select(&id){this.music.status=e;}cx.notify();})));}
+        }
+        #[cfg(all(feature="ble",not(any(target_family="wasm",target_os="android"))))]
+        {content=content
+            .child(self.button("ble-role-host","Host",false).on_click(cx.listener(|this,_,_,cx|{
+                if !this.music.network_status().host{let mut options=e_midi::network::Options::host();options.advertise=false;this.music.start_network(options);}
+                match this.music.peer_host(){Ok(host)=>crate::ble_native::host(host),Err(e)=>this.music.status=e.to_string()};cx.notify();
+            })))
+            .child(self.button("ble-role-join","Join",false).on_click(cx.listener(|this,_,_,cx|{crate::ble_native::scan(this.music.join_ble_transport());cx.notify();})))
+            .child(crate::ble_native::status());
+            for (id,name) in crate::ble_native::devices(){content=content.child(self.button(SharedString::from(format!("ble-device-{id}")),SharedString::from(name),false).on_click(cx.listener(move|_,_,_,cx|{crate::ble_native::select(id.clone());cx.notify();})));}
+            content=content.child(self.button("ble-stop","Disconnect",false).on_click(cx.listener(|this,_,_,cx|{crate::ble_native::stop();this.music.leave_network();cx.notify();})));
+        }
+        content=content.child(self.button("ble-dialog-close","Close",false).on_click(cx.listener(|this,_,_,cx|{
+            #[cfg(target_family="wasm")]
+            this.music.select_ble_device("");
+            this.ble_dialog=false;cx.notify();
+        })));
+        div().absolute().inset_0().occlude().flex().items_center().justify_center().bg(rgba(0x00000099)).child(content)
     }
     fn qr_button(&self,cx:&mut Context<Self>)->Button {
         self.button("music-qr-pairing","QR pairing",false).on_click(cx.listener(|this,_,window,cx| {
@@ -2208,7 +2268,7 @@ impl Viewer {
         if self.music_mode {return self.music_workspace(window,cx,true);}
         if self.editor_mode {return self.story_workspace(window,cx);}
         if matches!(self.model,Model::AtlasRegion(_)) {return self.atlas_tour_workspace(window,cx);}
-        crate::touch::set_scene_input_enabled(!self.script_editor_open && !self.controls_visible && !self.qr.read(cx).open);
+        crate::touch::set_scene_input_enabled(!self.script_editor_open && !self.controls_visible && !self.qr.read(cx).open && !self.ble_dialog);
         let width = f32::from(window.viewport_size().width) - safe.1 - safe.3;
         let height = f32::from(window.viewport_size().height) - safe.0 - safe.2;
         let portrait=height>width;
@@ -2665,6 +2725,7 @@ impl Viewer {
 impl Render for Viewer {
     fn render(&mut self,window:&mut Window,cx:&mut Context<Self>)->impl IntoElement{
         let content=self.render_content(window,cx);
+        let content=div().relative().size_full().child(content).when(self.ble_dialog,|view|view.child(self.ble_dialog(cx)));
         #[cfg(feature="pd-editor")]
         {self.with_vu_overlay(content,window,cx)}
         #[cfg(not(feature="pd-editor"))]

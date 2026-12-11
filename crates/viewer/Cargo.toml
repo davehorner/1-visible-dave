@@ -4,7 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = ["scripting"]
+default = ["scripting", "ble"]
+ble = ["dep:bluest", "dep:ble-peripheral-rust", "dep:tokio", "dep:futures-util", "dep:uuid"]
 pd = ["e_midi/pd", "dep:e_midi"]
 pd-editor = ["pd", "dep:gpui-pd"]
 # Windows builds are portable by default; opt in to Bonjour discovery.
@@ -35,24 +36,29 @@ log = "0.4"
 web-time = "1"
 
 [build-dependencies]
-e_midi = { version = "=0.3.0", default-features = false, features = ["pd-web-assets"], optional = true }
+e_midi = { version = "=0.3.1", default-features = false, features = ["pd-web-assets"], optional = true }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "x11", "wayland"] }
 
 [target.'cfg(not(any(target_os = "android", target_family = "wasm")))'.dependencies]
+bluest = { version = "0.7", optional = true }
+ble-peripheral-rust = { version = "0.2", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"], optional = true }
+futures-util = { version = "0.3", optional = true }
+uuid = { version = "1", optional = true }
 gpui-shell = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "quickjs"], optional = true }
 env_logger = { version = "0.11", default-features = false }
 pollster = "1.0"
 
 [target.'cfg(windows)'.dependencies]
-e_midi = { version = "=0.3.0", default-features = false, features = ["audio-ipc", "network"] }
+e_midi = { version = "=0.3.1", default-features = false, features = ["audio-ipc", "network"] }
 
 [target.'cfg(not(any(target_os = "windows", target_os = "android", target_family = "wasm")))'.dependencies]
-e_midi = { version = "=0.3.0", default-features = false, features = ["audio-ipc", "zeroconf-discovery"] }
+e_midi = { version = "=0.3.1", default-features = false, features = ["audio-ipc", "zeroconf-discovery"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-e_midi = { version = "=0.3.0", default-features = false, features = ["web-network"] }
+e_midi = { version = "=0.3.1", default-features = false, features = ["web-network"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 bytemuck = "1"
@@ -61,7 +67,7 @@ web-sys = { version = "0.3", features = ["Window","Document","HtmlElement","Html
 
 [target.'cfg(target_os = "android")'.dependencies]
 zeroconf = "=0.18.0"
-e_midi = { version = "=0.3.0", default-features = false, features = ["zeroconf-discovery"] }
+e_midi = { version = "=0.3.1", default-features = false, features = ["zeroconf-discovery"] }
 gpui-mobile = { path = "../../vendor/gpui-mobile", default-features = false }
 android-activity = { version = "0.6", features = ["native-activity"] }
 android_logger = "0.15"
