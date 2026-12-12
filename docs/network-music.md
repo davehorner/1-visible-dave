@@ -161,3 +161,17 @@ been published to crates.io or submitted as an upstream zeroconf/CPAL change.
 Native and browser followers now use bounded transport-clock slewing from fresh host progress reports. The five-report median needs three observations, ignores a 2 ms deadband, and limits correction to +/-0.2% with gradual rate changes. Sustained notes are not restarted and oscillator pitch is unchanged. Future Web Audio notes and group gates follow the corrected score clock. Stale observations decay back to normal speed; new transport commands reset the controller. Errors above 250 ms remain diagnostic rather than triggering a seek.
 
 Visible Dave patches the `e_midi` dependency to its maintained `vendor/e-midi/e_midi` copy so both app targets use this implementation. The same changes are maintained in the e_midi workspace. See that crate's README for policy details. Physical-device acoustic alignment still needs an end-to-end measurement.
+
+## Share a BLE session over LAN
+
+Join the music host over BLE first, then choose **Host LAN**. The button changes
+to **Relaying BLE to LAN**. Playback continues on the original timeline; use the
+QR code or browser join link to bring other devices into the same session.
+Guests can request songs or pause, and the BLE host schedules the change for
+everyone. Closing one guest leaves other guests connected. **Leave session**
+stops the relay and its BLE upstream. If BLE disappears, LAN clients pause once
+the clock times out.
+
+Development builds for this change require the accompanying e_midi relay branch;
+the published 0.3.1 crate does not yet contain it. The local `target/relay-local.toml`
+Cargo override is used for testing without changing release dependency metadata.

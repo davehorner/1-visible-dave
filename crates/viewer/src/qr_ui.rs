@@ -138,11 +138,12 @@ impl QrUi {
     #[cfg(not(target_family="wasm"))]
     pub fn poll_host(&mut self,status:&e_midi::network::Status,cx:&mut Context<Self>){
         if !self.open||!self.awaiting_host{return;}
-        if status.host&&status.native_port>0&&!status.browser_endpoint.is_empty(){
+        if (status.host||status.native_port>0)&&status.native_port>0&&!status.browser_endpoint.is_empty(){
             match crate::qr_pairing::host_link(&status.browser_endpoint,status.native_port){
                 Ok(link)=>{self.code=crate::qr_pairing::encode(&link).ok().map(render_image);self.link=Some(link);self.message="Scan this code on another device to join this music host.".into();},
                 Err(error)=>self.message=error.to_string(),
             }
+            self.show_native_connection(status,cx);
             self.awaiting_host=false;cx.notify();
         }else if !status.active {self.message=status.message.clone();self.awaiting_host=false;cx.notify();}
     }
@@ -158,6 +159,20 @@ impl QrUi {
         self.preview = None;
         #[cfg(target_family = "wasm")]
         web::stop();
+    }
+    #[cfg(not(target_family="wasm"))]
+    pub fn show_native_connection(&mut self,status:&e_midi::network::Status,cx:&mut Context<Self>){
+        if status.active && !status.host && status.remote_endpoint.is_empty() {
+            self.message=if status.native_port>0 && self.code.is_some() {
+                let address=self.link.as_deref().and_then(|link|Pairing::parse(link).ok()).map(|p|p.label()).unwrap_or_default();
+                format!("Connected to the music host via BLE. Sharing that session over LAN at {address}. Other devices can scan this code to join your LAN relay.")
+            } else {
+                "Connected to the music host via BLE. Choose Host LAN to share this session with other devices and display a join QR code.".into()
+            };
+            cx.notify();
+        } else if status.active && !status.host {
+            self.show_connected(cx);
+        }
     }
     pub fn show_connected(&mut self,cx:&mut Context<Self>){
         if let Some(pairing)=self.link.as_deref().and_then(|link|Pairing::parse(link).ok()){

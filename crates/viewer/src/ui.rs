@@ -1892,7 +1892,7 @@ impl Viewer {
         div().flex().flex_wrap().items_center().gap_1()
             .child(self.qr_button(cx))
             .when(cfg!(any(target_os="android",feature="ble")),|view|view.child(self.ble_button(cx)))
-            .child(self.button("music-host", "Host LAN", s.active && s.host).on_click(cx.listener(|this, _, _, cx| {this.music.start_network(e_midi::network::Options::host());cx.notify();})))
+            .child(self.button("music-host", if !s.host && s.native_port > 0 { "Relaying BLE to LAN" } else { "Host LAN" }, s.active && (s.host||s.native_port>0)).on_click(cx.listener(|this, _, _, cx| {this.music.start_network(e_midi::network::Options::host());cx.notify();})))
             .child(self.button("music-join", if discovery { "Join LAN" } else { "Join copied address" }, s.active && !s.host).on_click(cx.listener(move |this, _, _, cx| {
                 let endpoint = if discovery { None } else {
                     let address = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
@@ -1908,7 +1908,7 @@ impl Viewer {
                 cx.notify();
             })))
             .when(!discovery, |v| v.child("Use QR pairing or copy the host's tcp/HOST:PORT address"))
-            .when(s.active, |v| v.child(self.button("music-leave", "Leave LAN", false).on_click(cx.listener(|this, _, _, cx| {this.music.leave_network();cx.notify();}))))
+            .when(s.active, |v| v.child(self.button("music-leave", "Leave session", false).on_click(cx.listener(|this, _, _, cx| {this.music.leave_network();cx.notify();}))))
             .when(!s.browser_endpoint.is_empty(), |v| v.child(self.button("music-browser-link","Copy browser join link",false).on_click(cx.listener(|this,_,_,cx| {
                 let status=this.music.network_status();
                 match crate::qr_pairing::host_link(&status.browser_endpoint,status.native_port) {
@@ -1987,17 +1987,18 @@ impl Viewer {
     fn qr_button(&self,cx:&mut Context<Self>)->Button {
         self.button("music-qr-pairing","QR pairing",false).on_click(cx.listener(|this,_,window,cx| {
             #[cfg(not(target_family="wasm"))]
-            let result={let status=this.music.network_status();if status.host {Some(crate::qr_pairing::host_link(&status.browser_endpoint,status.native_port))} else if status.active {crate::qr_pairing::joined_pairing(&status.remote_endpoint).map(|p|p.link())}else{None}};
+            let result={let status=this.music.network_status();if status.host||status.native_port>0 {Some(crate::qr_pairing::host_link(&status.browser_endpoint,status.native_port))} else if status.active {crate::qr_pairing::joined_pairing(&status.remote_endpoint).map(|p|p.link())}else{None}};
             #[cfg(not(target_family="wasm"))]
             let link=result.as_ref().and_then(|v|v.as_ref().ok()).cloned();
             #[cfg(target_family="wasm")]
             let link={let text=crate::qr_ui::web::current_link();if text.is_empty(){None}else{Some(text)}};
-            #[cfg(not(target_family="wasm"))]
-            let joined={let status=this.music.network_status();status.active&&!status.host&&status.ready>0};
             #[cfg(target_family="wasm")]
             let joined={let status=this.music.network_status();status.active&&status.ready};
             this.qr.update(cx,|qr,cx| {
                 qr.show(link,window,cx);
+                #[cfg(not(target_family="wasm"))]
+                qr.show_native_connection(&this.music.network_status(),cx);
+                #[cfg(target_family="wasm")]
                 if joined {qr.show_connected(cx);}
                 #[cfg(not(target_family="wasm"))]
                 if let Some(Err(error))=result {qr.report(error.to_string(),cx);}

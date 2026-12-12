@@ -205,7 +205,7 @@ notification controls that remain available while paused. Its process-wide playe
 and the loaded surface when the viewer activity is recreated.
 
 The viewers use published e_midi `0.3.1` with crates.io Pd dependencies
-(`gpui-pd 0.1.0` and `pd-runtime 0.1.0`)
+(`gpui-pd 0.1.1` and `pd-runtime 0.1.1`)
 with default features disabled: WASM enables `web-network`, desktop enables `audio-ipc`
 and `network` (optional Bonjour discovery), and Android enables `zeroconf-discovery`. The catalog
 contains three Joplin pieces, twelve short effects, and five Pd arrangements
@@ -513,7 +513,7 @@ The labels adapt the Harvard–Oxford cortical/subcortical and Diedrichsen cereb
 
 ## BLE music sessions (development)
 
-BLE uses published `e_midi 0.3.1`; no local e_midi source override is required.
+BLE uses published `e_midi 0.4.0`; no local e_midi source override is required.
 The Windows service-sharing fix is pinned to `davehorner/bluest` commit
 `ba8cdbc0d18a1db56fd02839667089b517898519` ([upstream PR #51](https://github.com/alexmoon/bluest/pull/51)).
 These additions were not included in the earlier Visible Dave `v0.7.0` build.

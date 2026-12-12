@@ -86,7 +86,7 @@ impl Viewer {
         #[cfg(not(target_family="wasm"))]
         let (key,events,link)={
             self.qr.update(cx,|qr,cx|qr.poll_host(&status,cx));
-            if !status.active {(String::new(),0,None)}else if status.host {
+            if !status.active {(String::new(),0,None)}else if status.host||status.native_port>0 {
                 (format!("host:{}",status.native_port),status.connection_events,None)
             }else{
                 (format!("guest:{}",status.remote_endpoint),u64::from(status.ready>0),crate::qr_pairing::joined_pairing(&status.remote_endpoint).and_then(|p|p.link().ok()))

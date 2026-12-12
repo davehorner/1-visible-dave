@@ -3,7 +3,7 @@ from pathlib import Path
 import os,shutil,subprocess
 root=Path(__file__).resolve().parent.parent
 tools=root/'target/pd-tools'
-subprocess.run(['cargo','install','gpui-pd','--version','=0.1.0','--locked',
+subprocess.run(['cargo','install','gpui-pd','--version','=0.1.1','--locked',
     '--no-default-features','--features','web-assets','--bin','gpui-pd-assets',
     '--root',str(tools)],cwd=root,check=True)
 output=root/'web/pd-editor'
