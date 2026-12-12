@@ -7,11 +7,11 @@ pub(super) enum Event{Mute,Close,Volume(u8)}
 pub(super) struct VuMonitor{
     pub source_pd:bool,pub muted:bool,volume:u8,levels:e_midi::metering::Levels,
     hold:[f32;2],held_at:[web_time::Instant;2],last_update:web_time::Instant,
-    position:[f32;2],drag:Option<[f32;2]>,sliding:bool,
+    position:Option<[f32;2]>,drag:Option<[f32;2]>,sliding:bool,
 }
 impl EventEmitter<Event> for VuMonitor{}
 impl VuMonitor{
-    pub fn new()->Self{let now=web_time::Instant::now();Self{source_pd:false,muted:false,volume:40,levels:Default::default(),hold:[-100.;2],held_at:[now;2],last_update:now,position:[24.,88.],drag:None,sliding:false}}
+    pub fn new()->Self{let now=web_time::Instant::now();Self{source_pd:false,muted:false,volume:40,levels:Default::default(),hold:[-100.;2],held_at:[now;2],last_update:now,position:None,drag:None,sliding:false}}
     pub fn update_levels(&mut self,levels:e_midi::metering::Levels,pd:bool,muted:bool,volume:u8,cx:&mut Context<Self>){
         let now=web_time::Instant::now();let dt=now.duration_since(self.last_update).as_secs_f32().min(0.25);self.last_update=now;
         if self.source_pd!=pd{self.hold=[-100.;2];self.held_at=[now;2];}
@@ -27,13 +27,17 @@ impl VuMonitor{
     }
     pub fn drag_to(&mut self,position:Point<Pixels>,size:Size<Pixels>,cx:&mut Context<Self>){
         if self.sliding{self.slide(position,size,cx);}
-        else if let Some(offset)=self.drag{self.position=[f32::from(position.x)+offset[0],f32::from(position.y)+offset[1]];cx.notify();}
+        else if let Some(offset)=self.drag{self.position=Some([f32::from(position.x)+offset[0],f32::from(position.y)+offset[1]]);cx.notify();}
     }
     pub fn end_drag(&mut self){self.drag=None;self.sliding=false;}
     pub fn dragging(&self)->bool{self.drag.is_some()||self.sliding}
     pub fn geometry(&self,size:Size<Pixels>)->([f32;2],f32){
-        let width=WIDTH.min(f32::from(size.width));
-        ([self.position[0].clamp(0.,(f32::from(size.width)-width).max(0.)),self.position[1].clamp(24.,(f32::from(size.height)-HEIGHT).max(24.))],width)
+        let safe=monitor_safe_area();
+        let width=WIDTH.min((f32::from(size.width)-safe.1-safe.3).max(0.));
+        let right=(f32::from(size.width)-safe.1-width-8.).max(safe.3);
+        let bottom=(f32::from(size.height)-safe.2-HEIGHT-8.).max(safe.0);
+        let position=self.position.unwrap_or([right,bottom]);
+        ([position[0].clamp(safe.3,right),position[1].clamp(safe.0,bottom)],width)
     }
 }
 impl Render for VuMonitor{
@@ -62,6 +66,13 @@ impl Render for VuMonitor{
                     .child(Button::new("vu-close").label("×").xsmall().on_click(cx.listener(|_,_,_,cx|cx.emit(Event::Close)))))))
     }
 }
+fn monitor_safe_area()->(f32,f32,f32,f32){
+    #[cfg(target_os="android")]
+    if let Some(window)=gpui_mobile::android::jni::platform().and_then(|platform|platform.primary_window()){
+        let safe=window.safe_area_insets_logical();return (safe.top,safe.right,safe.bottom,safe.left);
+    }
+    (0.,0.,0.,0.)
+}
 impl Viewer{
     pub(super) fn with_vu_overlay(&mut self,content:Div,window:&mut Window,cx:&mut Context<Self>)->Div{
         let (position,width)=self.vu_monitor.read(cx).geometry(window.viewport_size());
@@ -73,6 +84,6 @@ impl Viewer{
             .on_mouse_up(MouseButton::Left,cx.listener(|this,event:&MouseUpEvent,window,cx|{this.vu_monitor.update(cx,|monitor,cx|{monitor.drag_to(event.position,window.viewport_size(),cx);monitor.end_drag();});cx.notify();}))
             .on_mouse_up_out(MouseButton::Left,cx.listener(|this,event:&MouseUpEvent,window,cx|{this.vu_monitor.update(cx,|monitor,cx|{monitor.drag_to(event.position,window.viewport_size(),cx);monitor.end_drag();});cx.notify();}))
             .child(content)
-            .when(self.vu_visible,|page|page.child(div().absolute().left(px(position[0])).top(px(position[1])).w(px(width)).child(self.vu_monitor.clone())))
+            .when(self.vu_visible,|page|page.child(div().absolute().left(px(position[0]-monitor_safe_area().3)).top(px(position[1]-monitor_safe_area().0)).w(px(width)).child(self.vu_monitor.clone())))
     }
 }

@@ -30,6 +30,8 @@ static FLOATING_OVERLAY:Mutex<Option<[f32;4]>>=Mutex::new(None);
 pub fn set_floating_overlay(bounds:Option<[f32;4]>){*FLOATING_OVERLAY.lock().unwrap()=bounds;}
 const OVERLAY_CONTACT:usize=usize::MAX;
 fn overlay_hit(p:[f32;2])->bool{
+    #[cfg(feature="pd-editor")]
+    if gpui_pd::control_hit(p){return true;}
     FLOATING_OVERLAY.lock().unwrap().is_some_and(|b|p[0]>=b[0]&&p[1]>=b[1]&&p[0]<b[0]+b[2]&&p[1]<b[1]+b[3])
 }
 pub fn bounds(view: usize, b: gpui::Bounds<gpui::Pixels>) {
@@ -162,6 +164,7 @@ pub fn install(handle: AnyWindowHandle, viewer: Entity<crate::ui::Viewer>, cx: &
     #[cfg(target_family = "wasm")]
     install_web();
     cx.spawn(async move |cx| {
+        let mut ui_contacts=std::collections::HashMap::new();
         loop {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(16))
@@ -184,14 +187,30 @@ pub fn install(handle: AnyWindowHandle, viewer: Entity<crate::ui::Viewer>, cx: &
                 } else if event.view.is_some() {
                     cx.update_window(handle, |_, _, cx| viewer.update(cx, |view, cx| view.touch(event, cx)))
                 } else {
+                    // Arbitrate once: stationary contacts become clicks;
+                    // swipes enter GPUI's touch recognizer only after slop.
+                    // Feeding both paths can activate a menu and click through.
+                    if event.phase==0 {ui_contacts.insert(event.id,(event.position,false));continue;}
+                    let Some((start,moved))=ui_contacts.get_mut(&event.id) else {continue;};
+                    let start=*start;
+                    let begin_pan=!*moved&&(start[0]-event.position[0]).hypot(start[1]-event.position[1])>8.;
+                    *moved|=begin_pan;
+                    let pan=*moved;
+                    let tap=event.phase==2&&!pan;
+                    if event.phase>=2 {ui_contacts.remove(&event.id);}
+                    if !pan&&!tap {continue;}
                     cx.update_window(handle, |_, window, cx| {
+                        if begin_pan {
+                            window.dispatch_event(gpui::PlatformInput::Touch(gpui::TouchEvent{id:gpui::TouchId(event.id),phase:gpui::TouchPhase::Started,position:gpui::point(gpui::px(start[0]),gpui::px(start[1])),..Default::default()}),cx);
+                        }
                         let phase = match event.phase {
                             0 => gpui::TouchPhase::Started,
                             1 => gpui::TouchPhase::Moved,
+                            2 if tap => gpui::TouchPhase::Cancelled,
                             2 => gpui::TouchPhase::Ended,
                             _ => gpui::TouchPhase::Cancelled,
                         };
-                        window.dispatch_event(
+                        if pan {window.dispatch_event(
                             gpui::PlatformInput::Touch(gpui::TouchEvent {
                                 id: gpui::TouchId(event.id),
                                 phase,
@@ -202,7 +221,12 @@ pub fn install(handle: AnyWindowHandle, viewer: Entity<crate::ui::Viewer>, cx: &
                                 ..Default::default()
                             }),
                             cx,
-                        );
+                        );}
+                        if tap {
+                            let position=gpui::point(gpui::px(event.position[0]),gpui::px(event.position[1]));
+                            window.dispatch_event(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent{position,button:gpui::MouseButton::Left,click_count:1,..Default::default()}),cx);
+                            window.dispatch_event(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent{position,button:gpui::MouseButton::Left,click_count:1,..Default::default()}),cx);
+                        }
                     })
                 };
                 if result.is_err() {

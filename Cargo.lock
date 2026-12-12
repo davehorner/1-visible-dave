@@ -4343,18 +4343,20 @@ dependencies = [
 
 [[package]]
 name = "gpui-pd"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee6a89fccb0fd02892a4d6d1f5e6e480873b23a8f3b640cbbf959b72bb1a92b4"
+checksum = "6d21316e70aa08e6fdad60a594fd8fee58e8f5d308e40bb8925006720a0b168a"
 dependencies = [
  "console_error_panic_hook",
  "cpal",
  "futures-channel",
  "gpui-kit",
  "pd-runtime",
+ "quickjs-jit",
  "serde",
  "serde_json",
  "wasm-bindgen",
+ "web-time",
 ]
 
 [[package]]
@@ -7952,18 +7954,18 @@ dependencies = [
 
 [[package]]
 name = "pd-engine-sys"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c90b33a46a591cb1a7636c3912f1815c48dd97a6d8cff5218c7b8217e9a3818e"
+checksum = "04a7dc155c29357b2ef94bd1b23bb2ada0caf9740cad0367771e0fe0ab3c0eef"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "pd-runtime"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41a5f6270b77522358328d4bf3eb8e9c92d03c3e019d401d65d97e3a02621fe4"
+checksum = "1615db375510cdb7b97332af57be515f688416bd73e8369d7beb613b6ae1154e"
 dependencies = [
  "pd-engine-sys",
  "serde",
@@ -8669,6 +8671,7 @@ version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "de70d3b7f215521a57a1da2843ef54e0cdfcae1fadf2cfc712cb92d965931f77"
 dependencies = [
+ "bindgen 0.72.1",
  "cc",
 ]
 

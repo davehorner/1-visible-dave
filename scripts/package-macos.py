@@ -99,6 +99,7 @@ def main():
         with (contents / "Info.plist").open("wb") as file:
             plistlib.dump(info, file)
         root = Path(__file__).resolve().parent.parent
+        shutil.copytree(root / "assets" / "licenses", resources / "licenses", dirs_exist_ok=True)
         shutil.copy2(root / "assets/Inter-OFL.txt", resources)
         (stage / "README-MACOS.txt").write_text(instructions, encoding="utf-8")
         (stage / "Applications").symlink_to("/Applications", target_is_directory=True)

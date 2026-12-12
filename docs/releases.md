@@ -149,3 +149,9 @@ identity explicitly. `BUILD-INFO.txt` records both the source commit and workflo
 
 Official references: [Android app signing](https://developer.android.com/studio/publish/app-signing)
 and [Sigstore blob signing](https://docs.sigstore.dev/cosign/signing/signing_with_blobs/).
+
+## v0.8.3 Pd editor update
+
+Uses gpui-pd/pd-runtime 0.1.2 with live abstraction and GOP controls, embedded arrays, upstream text layout fixes, native and browser JavaScript consoles, and editable embedded [js name] scripts. The demo cancels earlier animation runs, silences its voice after 15 seconds, and clears bang flashes. Android keeps the clock/navigation bars visible and reserves their safe areas; stationary taps and swipe scrolling remain separate. The floating VU monitor starts at the bottom right and retains volume/mute/drag controls.
+
+Android builds with pd-editor configure libclang and the pinned NDK sysroot for QuickJS binding generation. CI installs LLVM 20.1.8 explicitly. The QuickJS notice ships with APK assets, macOS app resources, and Windows release downloads. e_midi remains at 0.4.0; Cargo.lock selects the shared pd-runtime 0.1.2.

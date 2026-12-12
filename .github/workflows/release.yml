@@ -113,6 +113,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force release | Out-Null
+          Copy-Item assets/licenses/QuickJS-MIT.txt release/QuickJS-MIT.txt
           Copy-Item target/x86_64-pc-windows-msvc/release/visible-dave.exe "release/visible-dave-$env:VERSION-windows-x86_64$env:FILE_SUFFIX.exe"
           @'
           Visible Dave - Windows x86-64
@@ -135,6 +136,7 @@ jobs:
           path: |
             release/visible-dave-${{ needs.version.outputs.version }}-windows-x86_64${{ matrix.suffix }}.exe
             release/README-WINDOWS${{ matrix.suffix }}.txt
+            release/QuickJS-MIT.txt
           if-no-files-found: error
 
   macos:
@@ -256,6 +258,11 @@ jobs:
           sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358'
           if ($LASTEXITCODE) { throw 'Android SDK installation failed' }
           "ANDROID_NDK_HOME=$env:ANDROID_HOME/ndk/28.2.13676358" >> $env:GITHUB_ENV
+      - name: Install libclang for Android JavaScript bindings
+        uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: "20.1.8"
+          env: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android

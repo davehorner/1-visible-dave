@@ -15,6 +15,7 @@ android {
         ndk { abiFilters += "arm64-v8a" }
     }
     packaging { jniLibs { useLegacyPackaging = true } }
+    sourceSets["main"].assets.srcDir("../../assets/licenses")
     sourceSets["main"].java.srcDir("../../vendor/zeroconf/android/src")
     if (releaseSigningReady) {
         signingConfigs.create("release") {

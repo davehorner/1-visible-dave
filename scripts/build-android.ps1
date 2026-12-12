@@ -19,6 +19,18 @@ $env:ANDROID_NDK_HOME = $ndkPath
 $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = $linker
 $env:CC_aarch64_linux_android = $linker
 $env:AR_aarch64_linux_android = Join-Path $toolchain 'llvm-ar.exe'
+if ($Features.Split(',') -contains 'pd-editor') {
+    # Native QuickJS generates Android bindings using libclang and the NDK sysroot.
+    if (!$env:LIBCLANG_PATH) {
+        foreach ($candidate in @($toolchain, 'C:/Program Files/LLVM/bin')) {
+            if (Test-Path -LiteralPath (Join-Path $candidate 'libclang.dll')) { $env:LIBCLANG_PATH=$candidate; break }
+        }
+    }
+    if (!$env:LIBCLANG_PATH) { throw 'Install LLVM/libclang or set LIBCLANG_PATH for Android JavaScript bindings' }
+    $sysroot = Join-Path (Split-Path -Parent $toolchain) 'sysroot'
+    $env:BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android = '--sysroot="' + $sysroot.Replace('\','/') + '"'
+
+}
 if (!$env:JAVA_HOME) {
     foreach ($candidate in @('C:/Program Files/Android/Android Studio/jbr','C:/Program Files/Java/jdk-21')) {
         if (Test-Path -LiteralPath (Join-Path $candidate 'lib/jvm.cfg')) {

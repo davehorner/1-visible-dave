@@ -2707,7 +2707,6 @@ impl Viewer {
                         .child(div().text_xs().h(px(24.)).px_2().child("3D cutaway - orbit / drag to slice"))
                         .child(self.scene_panel(0,cx)))));
         div().relative().flex().flex_col().size_full().font_family("Inter").bg(rgb(0x0c1422)).text_color(rgb(0xe5edf7))
-            .pt(px(safe.0)).pr(px(safe.1)).pb(px(safe.2)).pl(px(safe.3))
             .child(div().relative().flex_1().min_h_0().w_full().child(
                 div().id("viewer-page-scroll").size_full().overflow_y_scroll().track_scroll(&self.page_scroll)
                     .child(div().flex().flex_col().min_h_full().w_full()
@@ -2728,8 +2727,21 @@ impl Render for Viewer {
         let content=self.render_content(window,cx);
         let content=div().relative().size_full().child(content).when(self.ble_dialog,|view|view.child(self.ble_dialog(cx)));
         #[cfg(feature="pd-editor")]
-        {self.with_vu_overlay(content,window,cx)}
-        #[cfg(not(feature="pd-editor"))]
+        let content=self.with_vu_overlay(content,window,cx);
+        // Apply system bars to every view, including Music/Pd's early returns.
+        // Layout supplies absolute hit-test bounds, so touch coordinates stay in
+        // window space and must not have the insets subtracted a second time.
+        #[cfg(target_os="android")]
+        {
+            let safe=gpui_mobile::android::jni::platform()
+                .and_then(|platform|platform.primary_window())
+                .map(|window|window.safe_area_insets_logical())
+                .unwrap_or_default();
+            div().size_full().bg(rgb(0x0c1422))
+                .pt(px(safe.top)).pr(px(safe.right)).pb(px(safe.bottom)).pl(px(safe.left))
+                .child(content)
+        }
+        #[cfg(not(target_os="android"))]
         {content}
     }
 }
