@@ -142,6 +142,7 @@ impl RenderTargets {
         };
         let texture = |label, format, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
                 label: Some(label),
                 size,
                 mip_level_count: 1,

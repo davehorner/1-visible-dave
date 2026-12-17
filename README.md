@@ -39,6 +39,19 @@ In **All layers (cutaway)**, **Download scene STL (mm)** exports skin, skull and
 
 ## View navigation and controls
 
+**Scan** opens the desktop Nightshade scanning chamber: a looping red scan,
+irregular skin fractures that change each loop, separating anatomical layers,
+surface point cloud, and linked MRI monitor.
+Launch with `visible-dave --scan` or `visible-dave '?scan'`. See the
+[chamber guide](docs/scanning-chamber.md) for controls, local dependency
+setup, and renderer inspection. Scan and Printer run on desktop, web, and Android.
+
+The compact scan monitor links transverse, sagittal, and coronal MRI to draggable
+scanner heads. **Printer** prepares the current fractured/split surfaces for a
+custom bed, with skin wall thickness, part rotation, multiple plates, nine-head
+assignments, per-plate Layout/3D/Both previews, and STL exports (compressed ZIPs on web and Android). Skin shards are rebuilt as closed printable volumes;
+export blocks shards that fail manifold, winding, or volume checks. See [print-bed preparation](docs/printing.md).
+
 The interface uses GPUI Kit 0.13 with a shared dark theme, keyboard-focusable
 buttons, active view tabs, and an indeterminate loading indicator. The persistent
 **Scene / Cutaway / Skin / Skull / Brain** selector stays visible with controls
@@ -204,14 +217,18 @@ Native Android continues music in the background with exempt media Play/Pause
 notification controls that remain available while paused. Its process-wide player and single-mesh cache preserve playback
 and the loaded surface when the viewer activity is recreated.
 
-The viewers use published e_midi `0.3.1` with crates.io Pd dependencies
-(`gpui-pd 0.1.1` and `pd-runtime 0.1.1`)
-with default features disabled: WASM enables `web-network`, desktop enables `audio-ipc`
+The viewers use the published [e_midi 0.4.0 crate](https://crates.io/crates/e_midi/0.4.0) with default features disabled: WASM enables `web-network`, desktop enables `audio-ipc`
 and `network` (optional Bonjour discovery), and Android enables `zeroconf-discovery`. The catalog
 contains three Joplin pieces, twelve short effects, and five Pd arrangements
 when the optional `pd` feature is enabled. Parsing, synthesis and
 network playback live in e_midi, with at most 32 PCM/Web Audio voices and no
 SoundFont download.
+
+Music and PD are enabled alongside Scan by default. The PD editor, runtime and
+engine resolve from the sibling `../gpui-pd` checkout (`R:\w\gpui-pd` on this
+workstation), using GPUI Kit/Shell 1.0. Help catalogs load only when opening
+Help or using its search control; download errors stay in the editor console
+and the next help request retries. Help patch/media packs load on opening an item.
 
 For native LAN music, choose **Host LAN** on the desktop and **Join LAN** on the
 phone. Once the guest is ready, **Play together** starts the selected song on
@@ -413,7 +430,7 @@ In WASM, loss of either the scene or GPUI display GPU device shows a recovery no
 
 The build script compresses DICOM bytes only; it does not calculate masks or meshes. Decoding, masking, marching cubes and STL serialization execute at runtime on desktop, Android or in the browser. Native reconstruction runs on GPUI's background executor. Masking uses a 2 mm in-plane working grid; tissue meshing samples the native 256 × 256 × 124 MRI pixels at 1 × 1 × 1.5 mm. The largest connected surface is retained and coincident generated vertices are welded using a 0.0001 mm grid and neighboring-cell checks to avoid numerical cracks. The embedded series is uncompressed, implicit-VR little-endian, single-channel 16-bit MRI; this is not a general DICOM import application.
 
-GPUI is pinned to the `gpui-pre` 0.3.16 snapshot to match the mobile backend. GPUI Mobile is a submodule at commit `3352d2c` from <https://github.com/davehorner/gpui-mobile>, carrying our mobile adaptations of the upstream project. `Cargo.lock` pins the dependency graph. The Inter font is distributed with its SIL Open Font License in `assets/Inter-OFL.txt`.
+GPUI is pinned to official `gpui` 0.3.0 with GPUI Kit/Shell 1.0.0; the local mobile backend uses the same GPUI types. The renderer uses wgpu 31.0.1 and nalgebra-glm 0.21. GPUI Mobile is a submodule at commit `3352d2c` from <https://github.com/davehorner/gpui-mobile>, carrying our mobile adaptations of the upstream project. `Cargo.lock` pins the dependency graph. The Inter font is distributed with its SIL Open Font License in `assets/Inter-OFL.txt`.
 
 ## Skull segmentation in Rust
 
@@ -531,3 +548,10 @@ Browser leave/rejoin now closes only that logical BLE channel and reuses the liv
 Windows discovery recovery uses a loopback bridge to the desktop's BLE link, preserving the remote BLE clock. Hardware tests passed Windows-first and Chrome-first, last-tab reload, closing the last tab and opening a new page, and desktop-player disconnect while two browser clients continued. Each browser owns an isolated BLE channel. A browser pause request paused Android and WASM at the displayed 0:11 position.
 
 The bridge listens only on loopback, checks website origins and per-link tokens, and bounds client queues. Public HTTPS sites may require the browser's loopback/local-network permission; that production permission flow remains untested. Firefox, macOS/Linux BLE hardware, and large physical device groups also remain untested. RTT and estimated drift describe software timing, not measured acoustic alignment. See [BLE protocol and recovery](docs/ble-protocol.md).
+
+
+Source dependency revisions are pinned in `scripts/source-dependencies.json`.
+After cloning with submodules, run `python scripts/prepare-source-dependencies.py`
+to create the sibling PD/Nightshade checkouts and apply compatibility patches.
+Existing checkouts are verified without resetting local work. CI runs the same
+preparation before building web, Windows, macOS and Android releases.

@@ -3,3 +3,4 @@
 *.dcm binary
 *.ttf binary
 *.jar binary
+*.patch whitespace=-blank-at-eol

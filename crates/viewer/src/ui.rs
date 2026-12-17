@@ -44,6 +44,10 @@ impl RequestedView {
 }
 
 pub struct Viewer {
+    #[cfg(feature="scan")]
+    scan: Option<Entity<crate::scan::Chamber>>,
+    #[cfg(feature="scan")]
+    atlas_printer: Option<Entity<crate::scan::printer::Printer>>,
     tour_picker:Option<Entity<atlas_tour::StructurePicker>>,
     tour_show_all:bool,
     tour_mri:atlas_tour::TourMri,
@@ -253,6 +257,10 @@ impl Viewer {
             cx.notify();
         }).detach();
         let mut viewer = Self {
+            #[cfg(feature="scan")]
+            scan: None,
+            #[cfg(feature="scan")]
+            atlas_printer: None,
             tour_picker:None,tour_show_all:false,tour_mri:Default::default(),
             tour_elapsed:0.,tour_clock:web_time::Instant::now(),tour_playing:true,
             editor_mode,editor:None,script_appearance:false,
@@ -447,6 +455,11 @@ impl Viewer {
         .detach();
         if exploded_view {viewer.apply_exploded_layout(phone_preview);}
         if editor_mode {viewer.animate=[false;3];viewer.animation_enabled=[false;3];viewer.view_count=1;}
+        #[cfg(feature="scan")]
+        if crate::scan_start_requested() {
+            viewer.scan=Some(cx.new(crate::scan::Chamber::new));
+            return viewer;
+        }
         if !editor_mode&&!music_mode&&!pd_mode {viewer.load(viewer.model, cx);}
         viewer
     }
@@ -654,6 +667,8 @@ impl Viewer {
         self.dirty=true;
     }
     fn request_view(&mut self, view: RequestedView, cx: &mut Context<Self>) {
+        #[cfg(feature="scan")]
+        {self.scan=None;}
         let leaving_cinema=self.cinema.is_some() || self.script_loading;
         self.stop_cinema();
         if leaving_cinema && matches!(view,RequestedView::Model(_,false)) {self.enable_model_animation();}
@@ -797,6 +812,11 @@ impl Viewer {
                 cx.notify();
             })));
         }
+        #[cfg(feature="scan")]
+        tabs.push(Tab::new().label("Scan").on_click(cx.listener(|this,_,_,cx| {
+            this.stop_cinema();this.cancel_view_calculation();this.renderer=None;
+            this.scan=Some(cx.new(crate::scan::Chamber::new));cx.notify();
+        })));
         div().min_w_0().w_full().rounded_lg().bg(rgb(0x101d2e)).border_1().border_color(rgb(0x26364c))
             .child(TabBar::new("view-navigation").pill().small().menu(true)
                 .track_scroll(&self.view_nav_scroll).selected_index(selected).children(tabs))
@@ -1126,6 +1146,11 @@ impl Viewer {
         self.animation_bases[i] = self.cameras[i];
         self.animation_started[i] = web_time::Instant::now();
         cx.notify();
+    }
+    #[cfg(feature="scan")]
+    pub(crate) fn scan_touch(&mut self, event: crate::touch::Contact, cx: &mut Context<Self>) -> bool {
+        if let Some(printer)=self.atlas_printer.clone() {return printer.update(cx,|printer,cx|printer.touch(event,cx));}
+        self.scan.clone().is_some_and(|scan| scan.update(cx, |scan,cx| scan.touch(event,cx)))
     }
     pub(crate) fn touch(&mut self, event: crate::touch::Contact, cx: &mut Context<Self>) {
         let Some(i) = event.view else {
@@ -2235,6 +2260,8 @@ impl Viewer {
     fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         #[cfg(all(feature="pd-editor",not(target_family="wasm")))]
         self.poll_pd_audit(window,cx);
+        #[cfg(target_family="wasm")]
+        crate::web_recovery::viewer_started();
         #[cfg(target_os = "android")]
         let safe = gpui_mobile::android::jni::platform()
             .and_then(|platform| platform.primary_window())
@@ -2242,6 +2269,23 @@ impl Viewer {
             .unwrap_or((0.,0.,0.,0.));
         #[cfg(not(target_os = "android"))]
         let safe = (0.,0.,0.,0.);
+        #[cfg(all(feature="pd-editor",feature="scan"))]
+        gpui_pd::set_active(self.pd_mode && self.scan.is_none() && self.atlas_printer.is_none());
+        #[cfg(feature="scan")]
+        if let Some(printer)=self.atlas_printer.clone() {
+            crate::touch::set_scene_input_enabled(false);
+            return div().size_full().flex().flex_col().bg(rgb(0x080b0d))
+                .child(self.button("leave-atlas-printer","← Atlas viewer",false).on_click(cx.listener(|this,_,_,cx| {this.atlas_printer=None;cx.notify();})))
+                .child(div().flex_1().min_h_0().child(printer));
+        }
+        #[cfg(feature="scan")]
+        if let Some(scan)=self.scan.clone() {
+            crate::touch::set_scene_input_enabled(false);
+            return div().size_full().flex().flex_col().bg(rgb(0x080b0d))
+                .child(div().p_1().child(self.button("leave-scan","← Anatomy viewer",false)
+                    .on_click(cx.listener(|this,_,_,cx|this.request_view(RequestedView::Model(Model::All,false),cx)))))
+                .child(div().flex_1().min_h_0().child(scan));
+        }
         #[cfg(target_family = "wasm")]
         crate::web_recovery::viewer_started();
         #[cfg(target_family = "wasm")]

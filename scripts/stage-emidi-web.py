@@ -5,7 +5,7 @@ import json, shutil, subprocess
 root=Path(__file__).resolve().parent.parent
 result=subprocess.run(['cargo','check','--locked','-p','brain-viewer','--lib',
     '--target','wasm32-unknown-unknown','--features','pd,pd-editor','--message-format=json'],
-    cwd=root,stdout=subprocess.PIPE,text=True)
+    cwd=root,stdout=subprocess.PIPE,text=True,encoding="utf-8")
 if result.returncode:
     for line in result.stdout.splitlines():
         event=json.loads(line)
@@ -26,3 +26,5 @@ for name in ['pd-runtime','pd-songs']:
     if target.exists(): shutil.rmtree(target)
     if name=='pd-runtime':shutil.copytree(sources[0]/name,target)
 print('Staged shared Pd runtime; song content stays embedded in e_midi')
+
+subprocess.run([__import__("sys").executable, str(root/"scripts/stage-pd-editor.py")], cwd=root, check=True)

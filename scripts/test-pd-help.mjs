@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+const source=fs.readFileSync('../gpui-pd/web/editor-host.js','utf8');
+const start=source.indexOf('let helpLoading;');
+const end=source.indexOf('let helpReturnExample',start);
+let requests=0,fail=true,commands=[];
+const context=vm.createContext({URL,fetch:async()=>{requests++;if(fail)throw Error('offline');return {ok:true,json:async()=>({})};},createHelpLibrary:async()=>({examples:[{id:'pd-help-test'}],metadata:{entries:[]}}),wasm:{editor_command:(...args)=>commands.push(args)}});
+vm.runInContext("let helpLibrary=null,libraryPromise=null;"+source.slice(start,end).replace('import.meta.url',"'https://example.test/pd-editor/web/editor-host.js'"),context);
+assert.equal(requests,0,'initialization must not fetch help');
+await vm.runInContext('Promise.all([requestHelp(),requestHelp()])',context);
+assert.equal(requests,1,'concurrent requests share a download');
+assert(commands.some(([type,message])=>type==='event'&&message.includes('offline')&&message.includes('retry')));
+fail=false;await vm.runInContext('requestHelp()',context);
+assert.equal(requests,2,'a failed request can be retried');
+assert(commands.some(([type])=>type==='help-examples'));
+await vm.runInContext('requestHelp()',context);assert.equal(requests,2,'successful catalogs are reused');
+console.log('On-demand browser help: offline startup, shared request, failure, retry and reuse passed');

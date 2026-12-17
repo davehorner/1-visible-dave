@@ -109,3 +109,15 @@ extern "C" {
         animation: bool,
     ) -> js_sys::Promise;
 }
+
+#[cfg(target_os="android")]
+pub fn save_android(path:&str)->Result<(),String> {
+    use jni::objects::JValue;
+    gpui_mobile::android::jni::with_env(|env| {
+        let class=gpui_mobile::android::jni::find_app_class(env,"org.visibledave.brain.MainActivity")?;
+        let activity=gpui_mobile::android::jni::activity(env)?;
+        let path=env.new_string(path).map_err(|e|e.to_string())?;
+        env.call_static_method(&class,jni::jni_str!("savePrintExport"),jni::jni_sig!("(Landroid/app/Activity;Ljava/lang/String;)V"),&[JValue::Object(&activity),JValue::Object(&path)]).map_err(|e|{env.exception_clear();e.to_string()})?;
+        Ok(())
+    })
+}

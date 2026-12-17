@@ -1,6 +1,15 @@
 use super::*;
 use brain_viewer_core::atlas::Atlas;
 impl Viewer {
+    #[cfg(feature="scan")]
+    pub(super) fn open_atlas_printer(&mut self, selection: u8, window: &mut Window, cx: &mut Context<Self>) {
+        use brain_viewer_core::atlas::{TOUR_REGIONS,tour_selection_contains};
+        let ids=TOUR_REGIONS.into_iter().filter(|&id|tour_selection_contains(selection,id)).collect();
+        self.tour_playing=false;
+        self.atlas_printer=Some(cx.new(|cx|crate::scan::printer::Printer::atlas(ids,window,cx)));
+        cx.notify();
+    }
+
     pub(super) fn demo_region_follows_cut(&self)->bool {
         self.cinema.as_ref().is_some_and(|p|!p.paused && !p.complete)
     }

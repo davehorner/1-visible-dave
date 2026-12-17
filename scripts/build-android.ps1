@@ -18,6 +18,7 @@ $env:ANDROID_HOME = $sdkPath
 $env:ANDROID_NDK_HOME = $ndkPath
 $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = $linker
 $env:CC_aarch64_linux_android = $linker
+$env:CXX_aarch64_linux_android = Join-Path $toolchain 'aarch64-linux-android26-clang++.cmd'
 $env:AR_aarch64_linux_android = Join-Path $toolchain 'llvm-ar.exe'
 if ($Features.Split(',') -contains 'pd-editor') {
     # Native QuickJS generates Android bindings using libclang and the NDK sysroot.
@@ -57,6 +58,8 @@ try {
     New-Item -ItemType Directory -Force -Path $destination | Out-Null
     $targetRoot=if($env:CARGO_TARGET_DIR){$env:CARGO_TARGET_DIR}else{Join-Path $projectRoot 'target'}
     Copy-Item -LiteralPath (Join-Path $targetRoot "aarch64-linux-android/$profile/libbrain_viewer.so") -Destination $destination
+    # Nightshade's mesh/texture codecs link the NDK shared C++ runtime.
+    Copy-Item -LiteralPath (Join-Path $ndkPath 'toolchains/llvm/prebuilt/windows-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so') -Destination $destination
     Push-Location (Join-Path $projectRoot 'android')
     try {
         $gradleTask = if ($ReleaseApk) { 'assembleRelease' } else { 'assembleDebug' }

@@ -31,6 +31,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - name: Prepare pinned source dependencies
+        run: python scripts/prepare-source-dependencies.py
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -42,9 +44,6 @@ jobs:
           tool: trunk@0.21.14
       - name: Test immutable web asset URLs
         run: python scripts/test-version-web-assets.py
-      - name: Stage published Pd editor assets
-        run: |
-          python scripts/stage-pd-editor.py
       - name: Build the on-device DICOM viewer
         env:
           NO_COLOR: "true"
@@ -53,10 +52,16 @@ jobs:
           --public-url "/${{ github.event.repository.name }}/"
       - name: Test GPU readiness retries
         run: node --test web/tests/gpu-readiness.test.mjs
+      - name: Test on-demand help
+        run: node scripts/test-pd-help.mjs
       - name: Test music scheduling and late-join playback
-        run: node --test vendor/e-midi/e_midi/tests/browser-audio.test.mjs
+        run: python scripts/test-midi-browser.py
       - name: Test cinema layout and reconstruction cancellation
         run: node --test scripts/test-cinema-layout.mjs scripts/test-worker-cancellation.mjs scripts/test-qr-camera.mjs
+      - name: Test atlas print worker and 3MF packages
+        run: |
+          node scripts/test-print-worker.mjs dist/web
+          python scripts/test-print-3mf.py inspection/h3c-worker/together.3mf inspection/h3c-worker/separate.3mf
       - name: Disable Jekyll processing
         run: touch dist/web/.nojekyll
       - uses: actions/upload-pages-artifact@v3

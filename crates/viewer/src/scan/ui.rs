@@ -1,0 +1,709 @@
+use super::*;
+use gpui_kit::component::{
+    Disableable, Sizable,
+    button::{Button, ButtonVariants},
+    combobox::{Combobox, ComboboxState},
+    searchable_list::SearchableVec,
+    popover::Popover,
+};
+
+fn button(id: &'static str, label: impl Into<SharedString>) -> Button {
+    Button::new(id).label(label).small()
+}
+fn point(p: Point<Pixels>) -> [f32; 2] {
+    [p.x.into(), p.y.into()]
+}
+fn bounds(b: Bounds<Pixels>) -> [f32; 4] {
+    [
+        b.origin.x.into(),
+        b.origin.y.into(),
+        b.size.width.into(),
+        b.size.height.into(),
+    ]
+}
+
+impl Chamber {
+    pub(crate) fn touch(&mut self, event: crate::touch::Contact, cx: &mut Context<Self>) -> bool {
+        if let Some(printer)=self.printer.clone() { return printer.update(cx,|printer,cx|printer.touch(event,cx)); }
+        let position = gpui::point(px(event.position[0]), px(event.position[1]));
+        if event.phase == 0 {
+            if self.touch_id.is_some() { return false; }
+            if slicing::uv(event.position, self.viewport_bounds, false).is_some() {
+                self.touch_id = Some(event.id);
+                self.viewport_down(position, false, cx);
+                return true;
+            }
+            for axis in 0..3 {
+                if self.reference.read(cx).at(axis).is_none() && self.pick_mri(axis, position, false, cx) {
+                    self.touch_id = Some(event.id);
+                    self.dragging = Some(Drag::Dicom(axis));
+                    return true;
+                }
+            }
+            return false;
+        }
+        if self.touch_id != Some(event.id) { return false; }
+        if event.phase == 1 { self.move_pointer(position, cx); }
+        else { self.touch_id = None; self.dragging = None; }
+        true
+    }
+
+    fn step_slice(&mut self, axis: usize, delta: f32, cx: &mut Context<Self>) {
+        let mut c = self.controls.lock().unwrap();
+        let mut slices = c.slices.unwrap_or(self.slices);
+        slices.set(axis, slices.positions[axis] + delta);
+        slices.active = axis;
+        c.slices = Some(slices);
+        c.paused = true;
+        c.cloud = false;
+        cx.notify();
+    }
+    fn pick_mri(
+        &mut self,
+        axis: usize,
+        p: Point<Pixels>,
+        dragging: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let rect = slicing::image_rect(self.mri_bounds[axis], self.mri_sizes[axis]);
+        let Some(uv) = slicing::uv(point(p), rect, dragging) else {
+            return false;
+        };
+        let mut c = self.controls.lock().unwrap();
+        let mut slices = c.slices.unwrap_or(self.slices);
+        slicing::pick(&mut slices, axis, uv);
+        c.slices = Some(slices);
+        c.paused = true;
+        c.cloud = false;
+        cx.notify();
+        true
+    }
+    fn viewport_down(&mut self, p: Point<Pixels>, orbit: bool, cx: &mut Context<Self>) {
+        let rect = slicing::image_rect(self.viewport_bounds, self.image_size);
+        if !orbit {
+            if let (Some(presentation), Some(uv)) =
+                (self.presentation, slicing::uv(point(p), rect, false))
+            {
+                if presentation.geometry.visible {
+                    let hit = (0..3)
+                        .filter_map(|axis| {
+                            let center = presentation
+                                .geometry
+                                .project(presentation.geometry.heads[axis])?;
+                            let distance = ((center[0] - uv[0]) * rect[2]).powi(2)
+                                + ((center[1] - uv[1]) * rect[3]).powi(2);
+                            (distance < 28f32.powi(2)).then_some((axis, distance))
+                        })
+                        .min_by(|a, b| a.1.total_cmp(&b.1));
+                    if let Some((axis, _)) = hit {
+                        let mut slices = presentation.slices;
+                        slices.active = axis;
+                        let mut c = self.controls.lock().unwrap();
+                        c.slices = Some(slices);
+                        c.paused = true;
+                        c.cloud = false;
+                        self.dragging = Some(Drag::Scanner {
+                            geometry: presentation.geometry,
+                            axis,
+                            start: uv,
+                            slices,
+                        });
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+        }
+        self.dragging = Some(Drag::Orbit(p));
+    }
+    fn move_pointer(&mut self, p: Point<Pixels>, cx: &mut Context<Self>) {
+        match self.dragging {
+            Some(Drag::Orbit(old)) => {
+                let mut c = self.controls.lock().unwrap();
+                c.yaw += f32::from(p.x - old.x) * 0.006;
+                c.pitch = (c.pitch + f32::from(p.y - old.y) * 0.004).clamp(-0.5, 0.8);
+                self.dragging = Some(Drag::Orbit(p));
+                cx.notify();
+            }
+            Some(Drag::Scanner {
+                geometry,
+                axis,
+                start,
+                slices,
+            }) => {
+                let rect = slicing::image_rect(self.viewport_bounds, self.image_size);
+                if let Some(uv) = slicing::uv(point(p), rect, true) {
+                    let mut next = slices;
+                    next.set(axis, geometry.drag(axis, start, uv, slices.positions[axis]));
+                    self.controls.lock().unwrap().slices = Some(next);
+                    cx.notify();
+                }
+            }
+            Some(Drag::Dicom(axis)) => {
+                self.pick_mri(axis, p, true, cx);
+            }
+            None => {}
+        }
+    }
+    fn dicom_panel(&self, axis: usize, cx: &mut Context<Self>) -> Div {
+        let weak = cx.entity().downgrade();
+        let active = self.controls.lock().unwrap().slices.is_some() && self.slices.active == axis;
+        let video = self.reference.read(cx).at(axis);
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h(px(65.))
+            .border_1()
+            .border_color(rgb(if active {
+                slicing::COLORS[axis]
+            } else {
+                0x29323a
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(22.))
+                    .px_1()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .cursor_pointer()
+                            .text_color(rgb(slicing::COLORS[axis]))
+                            .child(format!(
+                                "{} {:.0}%",
+                                slicing::NAMES[axis],
+                                (self.slices.positions[axis] + 1.) * 50.
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| this.step_slice(axis, 0., cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new(ElementId::Name(format!("scan-slice-minus-{axis}").into()))
+                            .label("−")
+                            .small()
+                            .ghost()
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.step_slice(axis, -0.025, cx)
+                                }),
+                            ),
+                    )
+                    .child(
+                        Button::new(ElementId::Name(format!("scan-slice-plus-{axis}").into()))
+                            .label("+")
+                            .small()
+                            .ghost()
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.step_slice(axis, 0.025, cx)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .bg(rgb(0x000000))
+                    .overflow_hidden()
+                    .cursor_crosshair()
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |b, _, _, cx| {
+                                let _ =
+                                    weak.update(cx, |this, _| this.mri_bounds[axis] = bounds(b));
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .when_some(self.mri[axis].clone(), |view, image| {
+                        view.child(
+                            img(image)
+                                .absolute()
+                                .size_full()
+                                .object_fit(ObjectFit::Contain),
+                        )
+                    })
+                    .when_some(video, |view, video| {
+                        view.child(div().absolute().size_full().child(video))
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            if this.pick_mri(axis, e.position, false, cx) {
+                                this.dragging = Some(Drag::Dicom(axis));
+                            }
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                        if e.pressed_button.is_some() {
+                            this.move_pointer(e.position, cx);
+                        } else {
+                            this.dragging = None;
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.dragging = None),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.dragging = None),
+                    )
+                    .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
+                        let delta = f32::from(e.delta.pixel_delta(px(16.)).y);
+                        if delta != 0. {
+                            this.step_slice(axis, -delta.signum() * 0.025, cx);
+                        }
+                        cx.stop_propagation();
+                    })),
+            )
+    }
+}
+
+impl Render for Chamber {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.fracture_count_input.is_none() {
+            self.fracture_count_input = Some(cx.new(|cx| {
+                let items = SearchableVec::new((1..=fracture::MAX_PIECES).map(|n| n.to_string()).collect::<Vec<_>>());
+                let mut state = ComboboxState::new(items, vec![], window, cx).searchable(true);
+                state.set_selected_values(&[fracture::DEFAULT_PIECES.to_string()], window, cx);
+                state
+            }));
+        }
+        let fracture_count_input = self.fracture_count_input.as_ref().unwrap().clone();
+        let fracture_chamber = cx.entity().downgrade();
+
+            if let Some(snapshot) = self.pending_print.take() {
+            self.printer = Some(cx.new(|cx| super::printer::Printer::new(snapshot, window, cx)));
+        }
+            if let Some(printer) = self.printer.clone() {
+            self.reference.update(cx, |r, cx| r.hide(cx));
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(rgb(0x080b0d))
+                .child(
+                    button("close-printer", "← Scanning chamber").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.printer = None;
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(div().flex_1().min_h_0().child(printer))
+                .into_any_element();
+        }
+        for old in std::mem::take(&mut self.retired) {
+            window.on_next_frame(move |window, _| {
+                let _ = window.drop_image(old);
+            });
+        }
+        let narrow = f32::from(window.viewport_size().width) < 780.;
+        let c = self.controls.lock().unwrap().clone();
+        let cue = scene::cue(self.time);
+        let accent = rgb(0xff613b);
+        let weak = cx.entity().downgrade();
+        let mut viewport = div()
+            .id("scan-viewport")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .bg(rgb(0x080d12))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |b, _, _, cx| {
+                        let _ = weak.update(cx, |this, _| {
+                            this.viewport_bounds = bounds(b);
+                            let w = f32::from(b.size.width).max(1.);
+                            let h = f32::from(b.size.height).max(1.);
+                            let scale = (if cfg!(target_os="android"){640.}else{1440.} / w).min(1.);
+                            this.controls.lock().unwrap().size =
+                                [(w * scale).round() as u32, (h * scale).round() as u32];
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    this.viewport_down(e.position, false, cx)
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    this.viewport_down(e.position, true, cx)
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                if e.pressed_button.is_some() {
+                    this.move_pointer(e.position, cx);
+                } else {
+                    this.dragging = None;
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.dragging = None),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, _, _, _| this.dragging = None),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.dragging = None),
+            )
+            .on_mouse_up_out(
+                MouseButton::Right,
+                cx.listener(|this, _, _, _| this.dragging = None),
+            )
+            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
+                let mut c = this.controls.lock().unwrap();
+                c.zoom = (c.zoom * (1. - f32::from(e.delta.pixel_delta(px(20.)).y) * 0.001))
+                    .clamp(0.6, 1.6);
+                cx.notify();
+            }));
+        if let Some(image) = &self.image {
+            viewport = viewport.child(
+                img(image.clone())
+                    .absolute()
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
+            );
+        } else {
+            viewport = viewport.child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child("Preparing Dave’s anatomy and scanning chamber…"),
+            );
+        }
+        if let Some(presentation) = self.presentation.filter(|p| p.geometry.visible) {
+            let rect = slicing::image_rect(self.viewport_bounds, self.image_size);
+            for axis in 0..3 {
+                if let Some(p) = presentation
+                    .geometry
+                    .project(presentation.geometry.heads[axis])
+                    .filter(|p| p.iter().all(|v| (0. ..=1.).contains(v)))
+                {
+                    viewport = viewport.child(
+                        div()
+                            .absolute()
+                            .left(px(rect[0] - self.viewport_bounds[0] + p[0] * rect[2] - 10.))
+                            .top(px(rect[1] - self.viewport_bounds[1] + p[1] * rect[3] - 10.))
+                            .w(px(20.))
+                            .h(px(20.))
+                            .border_1()
+                            .border_color(rgb(slicing::COLORS[axis]))
+                            .bg(rgba(0x080d12d0))
+                            .rounded_sm()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_color(rgb(slicing::COLORS[axis]))
+                            .child(slicing::SHORT[axis]),
+                    );
+                }
+            }
+        }
+        viewport = viewport
+            .child(
+                div()
+                    .absolute()
+                    .top_2()
+                    .left_2()
+                    .text_color(accent)
+                    .child("CHAMBER 01 / DAVE"),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_2()
+                    .right_2()
+                    .text_color(rgb(0xaac2cf))
+                    .child(format!("{:05.2} / 28.00", self.time)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .bottom_2()
+                    .left_2()
+                    .text_color(rgb(0x91a4ae))
+                    .child("Drag S / T / C heads: slice · Right-drag: orbit · Wheel: zoom"),
+            );
+        let reference_visible = self.reference.read(cx).video();
+        let stacked = f32::from(window.viewport_size().width) < 430.;
+        let mut side = div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .gap_1()
+            .p_1()
+            .bg(rgb(0x0d1216))
+            .border_color(rgb(0x273139))
+            .child(self.reference.clone());
+        if narrow {
+            side = side
+                .w_full()
+                .h(px(if reference_visible {
+                    if stacked { 760. } else { 540. }
+                } else {
+                    205.
+                }))
+                .flex_shrink_0()
+                .border_t_1();
+        } else {
+            side = side
+                .w(px(if reference_visible { 424. } else { 252. }))
+                .h_full()
+                .flex_shrink_0()
+                .border_l_1();
+        }
+        let panel = |axis, cx: &mut Context<Self>| {
+            let p = self.dicom_panel(axis, cx);
+            if reference_visible {
+                p.min_h(px(232.))
+            } else {
+                p
+            }
+        };
+        if reference_visible && !stacked {
+            side = side
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h(px(232.))
+                        .gap_1()
+                        .child(panel(1, cx))
+                        .child(panel(0, cx)),
+                )
+                .child(panel(2, cx));
+        } else {
+            let mut dicoms = div().flex().flex_1().min_h_0().gap_1();
+            if !narrow || reference_visible {
+                dicoms = dicoms.flex_col();
+            }
+            for axis in slicing::DISPLAY_ORDER {
+                dicoms = dicoms.child(panel(axis, cx));
+            }
+            side = side.child(dicoms);
+        }
+        let mut body = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .border_1()
+            .border_color(rgb(0x273139));
+        if narrow {
+            body = body.flex_col();
+            if reference_visible {
+                viewport = viewport.min_h(px(180.)).flex_shrink_0();
+                body = body.min_h(px(if stacked { 950. } else { 730. }));
+            }
+        } else if reference_visible {
+            body = body.min_h(px(550.));
+        }
+        body = body.child(viewport).child(side);
+        div()
+            .id("scan-page")
+            .overflow_y_scroll()
+            .track_scroll(&self.page_scroll)
+            .size_full()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .px_2()
+            .pb_2()
+            .gap_1()
+            .font_family("Fira Mono")
+            .text_size(px(10.))
+            .text_color(rgb(0xd6e0e3))
+            .bg(rgb(0x080b0d))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .h(px(24.))
+                    .child(div().text_size(px(14.)).child("DAVE / SCANNING CHAMBER"))
+                    .child(div().text_color(accent).child(if self.error.is_some() {
+                        "RENDER ERROR"
+                    } else if !self.ready {
+                        "PREPARING"
+                    } else if c.paused {
+                        "PAUSED"
+                    } else {
+                        "LIVE"
+                    })),
+            )
+            .when_some(self.error.clone(), |view, error| {
+                view.child(div().p_1().text_color(rgb(0xff9478)).child(error))
+            })
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        button(
+                            "scan-play",
+                            if c.slices.is_some() {
+                                "Resume demo"
+                            } else if c.paused {
+                                "Play"
+                            } else {
+                                "Pause"
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let mut c = this.controls.lock().unwrap();
+                            if c.slices.take().is_some() {
+                                c.paused = false;
+                            } else {
+                                c.paused = !c.paused;
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        button("scan-restart", "Restart")
+                            .on_click(cx.listener(|this, _, _, cx| this.seek(0., cx))),
+                    )
+                    .child(
+                        button("scan-center-slices", "Center slices").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                let mut c = this.controls.lock().unwrap();
+                                c.slices = Some(Default::default());
+                                c.paused = true;
+                                c.cloud = false;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        Popover::new("scan-fracture-menu")
+                            .trigger(button("scan-new-fracture", "New fracture ▾"))
+                            .content(move |_, _, cx| {
+                                let input = fracture_count_input.clone();
+                                let chamber = fracture_chamber.clone();
+                                div().flex().flex_col().gap_2().w(px(210.))
+                                    .child("Number of pieces")
+                                    .child(Combobox::new(&input).small().w_full()
+                                        .search_placeholder("Type a number (1–128)")
+                                        .menu_width(px(210.)).menu_max_h(px(220.)))
+                                    .child(button("scan-apply-fracture", "Fracture").on_click(cx.listener(move |menu, _, window, cx| {
+                                        let count = input.read(cx).selected_value()
+                                            .and_then(|v| v.parse::<usize>().ok())
+                                            .unwrap_or(fracture::DEFAULT_PIECES);
+                                        let _ = chamber.update(cx, |this, cx| {
+                                            let mut controls = this.controls.lock().unwrap();
+                                            controls.fracture_count = count.clamp(1, fracture::MAX_PIECES);
+                                            controls.fracture_revision += 1;
+                                            cx.notify();
+                                        });
+                                        menu.dismiss(window, cx);
+                                    })))
+                            }),
+                    )
+                    .child(
+                        button(
+                            "scan-cloud",
+                            if c.cloud { "Solid view" } else { "Point cloud" },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let mut c = this.controls.lock().unwrap();
+                            c.cloud = !c.cloud;
+                            if c.cloud {
+                                c.slices = None;
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .when(
+                        true,
+                        |view| {
+                            view.child(
+                                button(
+                                    "scan-printer",
+                                    if self.print_loading {
+                                        "Preparing printer…"
+                                    } else {
+                                        "Printer"
+                                    },
+                                )
+                                .disabled(self.print_loading || !self.ready)
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        let mut c = this.controls.lock().unwrap();
+                                        c.print_requested = true;
+                                        c.paused = true;
+                                        this.print_loading = true;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        },
+                    )
+                    .child(
+                        button("scan-reset", "Reset camera")
+                            .ghost()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let mut c = this.controls.lock().unwrap();
+                                c.yaw = 0.;
+                                c.pitch = 0.;
+                                c.zoom = 1.;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .children(scene::PHASES.iter().enumerate().map(|(i, name)| {
+                        div()
+                            .id(ElementId::Name(format!("scan-phase-{i}").into()))
+                            .flex_1()
+                            .min_w_0()
+                            .cursor_pointer()
+                            .border_t_2()
+                            .border_color(if c.slices.is_none() && cue.phase == i {
+                                accent
+                            } else {
+                                rgb(0x28343a)
+                            })
+                            .pt_1()
+                            .text_color(rgb(0x899aa2))
+                            .child(format!("{:02} {}", i + 1, name))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.seek([0., 4., 10., 16., 22.][i], cx)
+                            }))
+                    })),
+            )
+            .into_any_element()
+    }
+}

@@ -88,7 +88,7 @@ impl Viewer{
                 let storage=crate::EXPORT_DIR.get().cloned().unwrap_or_else(std::env::temp_dir).join("pd-editor");
                 #[cfg(not(target_os="android"))]
                 let storage=std::env::temp_dir().join(format!("visible-dave-pd-editor-{}",std::process::id()));
-                let native=gpui_pd::native_host::NativeHost::new(storage).expect("Native Pd editor storage");
+                let native=gpui_pd::native_host::NativeHost::new_with_help(storage,true).expect("Native Pd editor storage");
                 native.mount(e_midi::pd::EDITOR_MANIFEST,e_midi::pd::EDITOR_ASSETS).expect("Embedded Pd song assets");
                 #[cfg(target_os="android")]
                 let native=native.with_file_dialog(android_pd_document);
@@ -104,6 +104,8 @@ impl Viewer{
         let Some(workspace)=&self.pd_workspace else{return;};
         let views=[("Demo","demo"),("Scene","scene"),("Cutaway","cutaway"),("Exploded","exploded"),("Skin","skin"),("Skull","skull"),("Brain","brain"),("Tour","tour"),("DICOM","dicom"),("Script editor","editor"),("Music","music"),("Pure Data","pd")];
         let mut items=vec![MenuItem::action("Floating VU monitor",PdViewAction{view:"vu-monitor".into()}).checked(self.vu_visible),MenuItem::Separator];
+        #[cfg(feature="scan")]
+        items.push(MenuItem::action("Scan",PdViewAction{view:"scan".into()}));
         items.extend(views.into_iter().map(|(name,view)|MenuItem::action(name,PdViewAction{view:view.into()}).checked(view=="pd")));
         let menu=Menu{name:"View".into(),disabled:false,items}.owned();
         workspace.update(cx,|workspace,cx|workspace.configure_menu(false,vec![menu],cx));
@@ -151,6 +153,15 @@ impl Viewer{
         if view=="pd"{self.select_music_panel(true,window,cx);return;}
         if view=="demo"{self.start_demo(window,cx);return;}
         self.pd_mode=false;self.music_mode=false;
+        #[cfg(feature="scan")]
+        if view=="scan" {
+            self.stop_cinema();self.cancel_view_calculation();self.renderer=None;
+            gpui_pd::set_active(false);
+            self.scan=Some(cx.new(crate::scan::Chamber::new));
+            #[cfg(target_family="wasm")]
+            crate::web_recovery::set_view_url("scan");
+            cx.notify();return;
+        }
         if view=="editor"{self.story_set_editor(true,window,cx);return;}
         let target=match view{
             "cutaway"=>RequestedView::Model(Model::All,true),"exploded"=>RequestedView::Exploded,

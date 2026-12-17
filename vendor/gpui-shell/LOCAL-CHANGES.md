@@ -1,0 +1,1 @@
+Published gpui-shell 1.0.0 compatibility snapshot. Only Cargo.toml changes: align quickjs-jit, quickjs-jit-runtime and quickjs-jit-stdlib to 0.15.1, matching the pinned local gpui-pd SDK. This prevents duplicate QuickJS C symbols while retaining scripting and PD. Upstream source and licenses are preserved.

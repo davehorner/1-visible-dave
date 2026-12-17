@@ -174,6 +174,12 @@ pub fn install(handle: AnyWindowHandle, viewer: Entity<crate::ui::Viewer>, cx: &
                 continue;
             }
             for event in events {
+                #[cfg(feature="scan")]
+                match cx.update_window(handle, |_, _, cx| viewer.update(cx, |view,cx| view.scan_touch(event,cx))) {
+                    Ok(true) => continue,
+                    Err(_) => return,
+                    Ok(false) => {}
+                }
                 let result = if event.view==Some(OVERLAY_CONTACT) {
                     cx.update_window(handle, |_,window,cx| {
                         let position=gpui::point(gpui::px(event.position[0]),gpui::px(event.position[1]));

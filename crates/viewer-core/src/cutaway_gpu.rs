@@ -20,6 +20,7 @@ impl SliceGpu {
             depth_or_array_layers: volume.dims[2],
         };
         let texture = device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: Some("Registered MRI and tissue labels"),
             size,
             mip_level_count: 1,
@@ -47,6 +48,7 @@ impl SliceGpu {
         });
         let labels=crate::atlas::Atlas::embedded()?.slice_labels(volume.dims);
         let atlas_texture=device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label:Some("Offline registered atlas regions"), size, mip_level_count:1,sample_count:1,
             dimension:wgpu::TextureDimension::D3,format:wgpu::TextureFormat::R8Uint,
             usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[],

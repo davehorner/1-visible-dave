@@ -84,6 +84,7 @@ public final class MainActivity extends android.app.NativeActivity {
             getWindow().setStatusBarContrastEnforced(false);
             getWindow().setNavigationBarContrastEnforced(false);
         }
+        android.webkit.WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0);
         org.zeroconf.android.NsdBridge.initialize(getApplicationContext());
         testAction(getIntent());
     }
@@ -99,6 +100,110 @@ public final class MainActivity extends android.app.NativeActivity {
         }
     }
 
+    public static boolean scanRequested(android.app.Activity activity) {
+        android.content.Intent intent=activity.getIntent();
+        if(intent==null)return false;
+        android.net.Uri uri=intent.getData();
+        return intent.getBooleanExtra("scan",false) || (uri!=null && uri.getQueryParameterNames().contains("scan"));
+    }
+    private final android.webkit.WebView[] referencePlayers=new android.webkit.WebView[2];
+    private final android.widget.PopupWindow[] referenceWindows=new android.widget.PopupWindow[2];
+    private boolean referenceResumed;
+    private final int[][] referenceRects=new int[2][4];
+    private final boolean[] referenceVisible=new boolean[2];
+    private final String[] referenceCommands=new String[2];
+    private static final java.util.concurrent.atomic.AtomicInteger referenceScroll=new java.util.concurrent.atomic.AtomicInteger();
+    public static float takeReferenceScroll(){return referenceScroll.getAndSet(0)/1024f;}
+    private static final java.util.concurrent.atomic.AtomicInteger referenceStart=new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic.AtomicIntegerArray referenceStatuses=new java.util.concurrent.atomic.AtomicIntegerArray(2);
+    public static int referenceStatus(int index){return index>=0&&index<2?referenceStatuses.get(index):0;}
+    public static int takeReferenceStart(){return referenceStart.getAndSet(0);}
+    public final class ReferenceBridge {
+        @android.webkit.JavascriptInterface public void started(int index){if(index>=0&&index<2)referenceStart.set(index+1);}
+        @android.webkit.JavascriptInterface public void status(int index,int status){if(index>=0&&index<2)referenceStatuses.set(index,status);}
+    }
+    public static void referenceVideo(android.app.Activity activity,int index,int x,int y,int width,int height,boolean visible,String command,String html) {
+        MainActivity main=(MainActivity)activity;if(index<0||index>=2)return;
+        main.runOnUiThread(()->{
+            main.referenceVisible[index]=visible;main.referenceCommands[index]=command;
+            main.referenceRects[index]=new int[]{x,y,width,height};
+            if(!main.referenceResumed)return;
+            android.webkit.WebView view=main.referencePlayers[index];
+            if(!visible){if(view!=null){view.evaluateJavascript("window.referenceCommand&&window.referenceCommand({running:false,audible:false,suspend:true})",null);main.referenceWindows[index].dismiss();}return;}
+            if(view==null){
+                view=new android.webkit.WebView(main);main.referencePlayers[index]=view;
+                view.setBackgroundColor(android.graphics.Color.BLACK);view.getSettings().setJavaScriptEnabled(true);
+                view.getSettings().setDomStorageEnabled(true);
+                // Playback is requested explicitly by the Scan Video button or the player's Play control.
+                view.getSettings().setMediaPlaybackRequiresUserGesture(false);
+                view.addJavascriptInterface(main.new ReferenceBridge(),"ReferenceBridge");
+                final float density=main.getResources().getDisplayMetrics().density;
+                view.setOnGenericMotionListener((v,e)->{
+                    if(e.getAction()==android.view.MotionEvent.ACTION_SCROLL){referenceScroll.addAndGet(Math.round(-e.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL)*48*1024));return true;}return false;
+                });
+                view.setOnTouchListener(new android.view.View.OnTouchListener(){
+                    float startX,startY,lastY;boolean scrolling;
+                    public boolean onTouch(android.view.View v,android.view.MotionEvent e){
+                        float x=e.getRawX(),y=e.getRawY();int action=e.getActionMasked();
+                        if(action==android.view.MotionEvent.ACTION_DOWN){startX=x;startY=lastY=y;scrolling=false;return false;}
+                        if(action==android.view.MotionEvent.ACTION_MOVE){
+                            if(!scrolling && Math.abs(y-startY)>8*density && Math.abs(y-startY)>Math.abs(x-startX)){
+                                scrolling=true;android.view.MotionEvent cancel=android.view.MotionEvent.obtain(e);cancel.setAction(android.view.MotionEvent.ACTION_CANCEL);((android.webkit.WebView)v).onTouchEvent(cancel);cancel.recycle();
+                            }
+                            if(scrolling){referenceScroll.addAndGet(Math.round((lastY-y)/density*1024));lastY=y;return true;}
+                        }
+                        return scrolling;
+                    }
+                });
+                view.setWebViewClient(new android.webkit.WebViewClient());view.setWebChromeClient(new android.webkit.WebChromeClient());
+                // NativeActivity owns the window surface; ordinary child views cannot draw
+                // above it. Each player needs its own Android window surface.
+                android.widget.PopupWindow popup=new android.widget.PopupWindow(view,width,height,false);
+                popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK));
+                popup.setOutsideTouchable(false);popup.setClippingEnabled(true);
+                main.referenceWindows[index]=popup;
+                view.loadDataWithBaseURL("https://"+main.getPackageName()+"/reference-player.html?index="+index,html,"text/html","utf-8",null);
+            }
+            main.showReferenceWindow(index);
+            view.evaluateJavascript("window.referenceCommand&&window.referenceCommand("+command+")",null);
+        });
+    }
+    private void showReferenceWindow(int index) {
+        int[] r=referenceRects[index];android.widget.PopupWindow popup=referenceWindows[index];
+        if(popup.isShowing())popup.update(r[0],r[1],r[2],r[3]);
+        else {popup.setWidth(r[2]);popup.setHeight(r[3]);popup.showAtLocation(findViewById(android.R.id.content),android.view.Gravity.TOP|android.view.Gravity.LEFT,r[0],r[1]);}
+    }
+    private void pauseReferencePlayers(){
+        referenceResumed=false;
+        for(int i=0;i<2;i++){android.webkit.WebView view=referencePlayers[i];if(view!=null){
+            view.evaluateJavascript("window.referenceCommand&&window.referenceCommand({running:false,audible:false,suspend:true})",null);
+            referenceWindows[i].dismiss();
+        }}
+    }
+    private void removeReferencePlayer(){for(int i=0;i<2;i++){android.webkit.WebView view=referencePlayers[i];if(view!=null){referenceWindows[i].dismiss();view.loadUrl("about:blank");view.destroy();referencePlayers[i]=null;}}}
+    @Override protected void onResume(){
+        super.onResume();referenceResumed=true;
+        for(int i=0;i<2;i++){android.webkit.WebView view=referencePlayers[i];if(view!=null&&referenceVisible[i]){
+            showReferenceWindow(i);view.evaluateJavascript("window.referenceCommand&&window.referenceCommand("+referenceCommands[i]+")",null);
+        }}
+    }
+    @Override protected void onDestroy(){removeReferencePlayer();super.onDestroy();}
+
+    private static final int PRINT_EXPORT=6412;
+    private String pendingPrintExport;
+    public static void savePrintExport(android.app.Activity activity,String path) {
+        MainActivity main=(MainActivity)activity;
+        main.runOnUiThread(()->{
+            main.pendingPrintExport=path;
+            try {
+                android.content.Intent intent=new android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+                intent.setType(path.endsWith(".3mf") ? "model/3mf" : "application/zip");
+                intent.putExtra(android.content.Intent.EXTRA_TITLE,new java.io.File(path).getName());
+                main.startActivityForResult(intent,PRINT_EXPORT);
+            } catch(Exception error) {main.pendingPrintExport=null;android.widget.Toast.makeText(main,error.getMessage(),android.widget.Toast.LENGTH_LONG).show();}
+        });
+    }
     private String qrResultPath;
     private static final int QR_CAMERA=6404, QR_IMAGE=6405;
     private static final int PD_OPEN=6410,PD_SAVE=6411;
@@ -177,7 +282,22 @@ public final class MainActivity extends android.app.NativeActivity {
                 finishPd(value,null);
             }catch(Exception error){finishPd(null,error.getMessage());}return;
         }
-        if(request==QR_CAMERA) {
+        if(request==PRINT_EXPORT) {
+            String path=pendingPrintExport;pendingPrintExport=null;
+            if(result!=RESULT_OK || data==null || data.getData()==null || path==null)return;
+            android.net.Uri uri=data.getData();
+            new Thread(()->{
+                String message;
+                try(java.io.InputStream input=new java.io.FileInputStream(path);
+                    java.io.OutputStream output=getContentResolver().openOutputStream(uri)) {
+                    if(output==null)throw new java.io.IOException("Cannot open destination");
+                    byte[] buffer=new byte[65536];int count;
+                    while((count=input.read(buffer))!=-1)output.write(buffer,0,count);
+                    message="Print set saved";
+                }catch(Exception error){message="Save failed: "+error.getMessage();}
+                String toast=message;runOnUiThread(()->android.widget.Toast.makeText(this,toast,android.widget.Toast.LENGTH_LONG).show());
+            },"print-export").start();
+        } else if(request==QR_CAMERA) {
             com.google.zxing.integration.android.IntentResult scan=com.google.zxing.integration.android.IntentIntegrator.parseActivityResult(result,data);
             finishQr(scan==null?null:scan.getContents(),null,null);
         } else if(request==QR_IMAGE) {
@@ -200,6 +320,7 @@ public final class MainActivity extends android.app.NativeActivity {
     @Override public void onBackPressed() { moveTaskToBack(true); }
 
     @Override protected void onPause() {
+        pauseReferencePlayers();
         if (hasMusicSession()) {
             android.content.Intent service = new android.content.Intent(this, MusicService.class);
             startForegroundService(service);

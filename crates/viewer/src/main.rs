@@ -7,6 +7,14 @@
 fn main() -> anyhow::Result<()> {
     use brain_viewer_core::{Camera, Mesh, Model, Renderer};
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(feature="scan")]
+    if let Some(i)=args.iter().position(|a|a=="--scan-render") {
+        let path=args.get(i+1).ok_or_else(||anyhow::anyhow!("Expected --scan-render OUTPUT.png [--scan-time SECONDS]"))?;
+        let time=args.iter().position(|a|a=="--scan-time").and_then(|i|args.get(i+1)).map(|v|v.parse::<f32>()).transpose()?.unwrap_or(7.);
+        return brain_viewer::scan::render_preview(path,time);
+    }
+    #[cfg(not(feature="scan"))]
+    anyhow::ensure!(!brain_viewer::scan_requested(&args),"Desktop scan requires a build with --features scan");
     if let Some(i) = args.iter().position(|arg| arg == "--script") {
         anyhow::ensure!(cfg!(feature = "scripting"), "Build with --features scripting to run GPUI Shell scripts");
         anyhow::ensure!(args.get(i+1).is_some(), "Expected --script PATH.js");

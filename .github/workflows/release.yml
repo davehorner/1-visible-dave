@@ -80,6 +80,8 @@ jobs:
           ref: ${{ needs.version.outputs.commit }}
           submodules: recursive
           persist-credentials: false
+      - name: Prepare pinned source dependencies
+        run: python scripts/prepare-source-dependencies.py
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
@@ -165,6 +167,8 @@ jobs:
           ref: ${{ needs.version.outputs.commit }}
           submodules: recursive
           persist-credentials: false
+      - name: Prepare pinned source dependencies
+        run: python scripts/prepare-source-dependencies.py
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -255,7 +259,7 @@ jobs:
       - name: Install pinned Android toolchain
         shell: pwsh
         run: |
-          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358'
+          sdkmanager 'platforms;android-36' 'build-tools;35.0.0' 'ndk;28.2.13676358'
           if ($LASTEXITCODE) { throw 'Android SDK installation failed' }
           "ANDROID_NDK_HOME=$env:ANDROID_HOME/ndk/28.2.13676358" >> $env:GITHUB_ENV
       - name: Install libclang for Android JavaScript bindings
@@ -263,6 +267,8 @@ jobs:
         with:
           version: "20.1.8"
           env: false
+      - name: Prepare pinned source dependencies
+        run: python scripts/prepare-source-dependencies.py
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android

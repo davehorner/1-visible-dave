@@ -10,7 +10,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 glam = "0.34"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-wgpu = "=30.0.2"
+wgpu = "=31.0.1"
 futures-channel = "0.3"
 dicom-object = { version = "0.10", default-features = false }
 mcubes = "0.1.7"
@@ -19,5 +19,8 @@ lin_alg = "1.4.3"
 [build-dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
-[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+[target.'cfg(not(any(target_family = "wasm", target_os = "android")))'.dependencies]
+rayon = "1"
+
+[target.'cfg(not(any(target_family = "wasm", target_os = "android")))'.dev-dependencies]
 pollster = "1.0"

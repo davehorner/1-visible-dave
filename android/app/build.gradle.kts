@@ -4,7 +4,7 @@ val releaseSigningReady = listOf(
 ).all { !System.getenv(it).isNullOrBlank() }
 android {
     namespace = "org.visibledave.brain"
-    compileSdk = 35
+    compileSdk = 36
     ndkVersion = "28.2.13676358"
     defaultConfig {
         applicationId = "org.visibledave.brain"
@@ -37,10 +37,10 @@ gradle.taskGraph.whenReady {
 }
 
 dependencies {
-    implementation(platform("org.jetbrains.kotlin:kotlin-bom:2.0.21"))
+    implementation(platform("org.jetbrains.kotlin:kotlin-bom:2.3.21"))
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     // ZXing 4.3's published POM omits these runtime dependencies.
-    // These AndroidX releases support our compileSdk 35.
-    implementation("androidx.core:core:1.16.0")
-    implementation("androidx.fragment:fragment:1.8.9")
+    // These AndroidX releases support compileSdk 36.
+    implementation("androidx.core:core:1.18.0")
+    implementation("androidx.fragment:fragment:1.9.2")
 }

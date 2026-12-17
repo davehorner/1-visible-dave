@@ -15,3 +15,4 @@ pub use renderer::{Camera, Renderer};
 pub mod dicom_view;
 
 pub mod model_pose;
+pub mod print_shell;

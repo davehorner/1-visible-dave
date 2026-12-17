@@ -153,9 +153,8 @@ scheduled starts/cancellation, actual Zenoh TCP peers and cross-process iceoryx2
 Android clock regression tests also run directly on the phone. Vendored discovery
 checks and the app's Java bridge compilation are included in CI.
 
-The current source is a vendored e_midi 0.2.0 development snapshot; it has not
-been published to crates.io or submitted as an upstream zeroconf/CPAL change.
-
+The viewer now uses the published e_midi 0.4.0 crate. The earlier development
+snapshot described in the historical test results is no longer the application dependency.
 ## Gentle drift correction
 
 Native and browser followers now use bounded transport-clock slewing from fresh host progress reports. The five-report median needs three observations, ignores a 2 ms deadband, and limits correction to +/-0.2% with gradual rate changes. Sustained notes are not restarted and oscillator pitch is unchanged. Future Web Audio notes and group gates follow the corrected score clock. Stale observations decay back to normal speed; new transport commands reset the controller. Errors above 250 ms remain diagnostic rather than triggering a seek.

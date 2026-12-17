@@ -533,6 +533,13 @@ impl Viewer {
                         self.button("tour-next", "Next", false)
                             .on_click(cx.listener(|this, _, _, cx| this.tour_step(1, cx))),
                     )
+                    .when(cfg!(feature="scan"), |row| {
+                        #[cfg(feature="scan")]
+                        {return row.child(self.button("tour-print","Print atlas…",false).disabled(self.busy)
+                            .on_click(cx.listener(move |this,_,window,cx|this.open_atlas_printer(id,window,cx))));}
+                        #[cfg(not(feature="scan"))]
+                        row
+                    })
                     .child(
                         self.button(
                             "tour-stl",

@@ -154,11 +154,14 @@ pub fn reconstruct_scene(scene: &Mesh, threshold: f32, percent: f32) -> Result<M
 }
 
 #[derive(Clone,Copy)]
-struct QuarterClip {cut:crate::cutaway::Cutaway,bounds:[Vec3;2],center:Vec3}
+struct QuarterClip {cut:crate::cutaway::Cutaway,bounds:[Vec3;2],center:Vec3,planes:[Option<(usize,f32,f32)>;2]}
 impl QuarterClip {
     fn distance(self,patient:Vec3)->f32 {
         let p=(patient-self.center)/100.;
         let world=Vec3::new(p.x,p.z,-p.y);
+        if self.planes[0].is_some() {
+            return self.planes.into_iter().flatten().map(|(axis,limit,sign)|(limit-world[axis])*sign).fold(f32::INFINITY,f32::min)*10.;
+        }
         let planes=self.cut.planes(self.bounds);
         let signs=self.cut.quarter.signs();
         let mut keep=((planes[0]-world.x)*signs[0]).max((planes[1]-world.z)*signs[1]);
@@ -174,13 +177,25 @@ pub fn reconstruct_quarter(scene:&Mesh,threshold:f32,cut:crate::cutaway::Cutaway
     ensure!((5. ..=80.).contains(&threshold),"Surface threshold must be between 5 and 80 percent");
     ensure!(cut.offset.iter().chain(cut.height.iter()).all(|p|p.is_finite() && (-0.98..=0.98).contains(p)),"Invalid quarter cut position");
     let bounds=scene.vertices.iter().fold([Vec3::splat(f32::INFINITY),Vec3::splat(f32::NEG_INFINITY)],|[lo,hi],v|{let p=Vec3::from_array(v.position);[lo.min(p),hi.max(p)]});
-    let clip=QuarterClip {cut,bounds,center:Vec3::from_array(scene.center_mm)};
+    let clip=QuarterClip {cut,bounds,center:Vec3::from_array(scene.center_mm),planes:[None;2]};
     let mut layers=Vec::new();
     for (model,layer) in [(Model::Tissue,0.),(Model::Skull,2.),(Model::Skin,1.)] {
         if let Some(mesh)=reconstruct_single(model,threshold,None,1,Some(clip))? {layers.push((mesh,layer));}
     }
     ensure!(!layers.is_empty(),"The selected cuts remove the entire model");
     Ok(Mesh::integrated(layers))
+}
+/// Reconstruct capped planar intersections directly from the MRI scalar field.
+/// Plane limits are renderer-world millimeters relative to `center_mm`; positive
+/// sign keeps coordinates below the plane, negative keeps coordinates above it.
+pub fn reconstruct_planar(model:Model,threshold:f32,center_mm:[f32;3],planes:&[(usize,f32,f32)],preview:bool)->Result<Option<Mesh>> {
+    ensure!((5. ..=80.).contains(&threshold),"Surface threshold must be between 5 and 80 percent");
+    ensure!(matches!(model,Model::Skin|Model::Skull|Model::Tissue),"Planar export requires an anatomical surface");
+    ensure!(!planes.is_empty()&&planes.len()<=2,"Expected one or two clipping planes");
+    ensure!(center_mm.iter().all(|v|v.is_finite())&&planes.iter().all(|&(axis,limit,sign)|axis<3&&limit.is_finite()&&matches!(sign,1.0|-1.0)),"Invalid physical clipping plane");
+    let mut normalized=[None;2];for (i,&(axis,limit,sign)) in planes.iter().enumerate(){normalized[i]=Some((axis,limit/100.,sign));}
+    let clip=QuarterClip {cut:Default::default(),bounds:[Vec3::ZERO;2],center:Vec3::from_array(center_mm),planes:normalized};
+    reconstruct_single(model,threshold,None,if preview {2}else{1},Some(clip))
 }
 fn reconstruct_single(
     model: Model,
@@ -310,6 +325,20 @@ fn reconstruct_single(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn planar_print_intersections_close_porous_skull_in_physical_coordinates() {
+        use super::*;
+        let reference=reconstruct_preview(Model::All,28.).unwrap();
+        let mesh=reconstruct_planar(Model::Skull,28.,reference.center_mm,&[(0,0.,1.),(2,0.,1.)],true).unwrap().unwrap();
+        let mut edges=std::collections::HashMap::new();
+        for face in mesh.indices.chunks_exact(3) {for (a,b) in [(face[0],face[1]),(face[1],face[2]),(face[2],face[0])] {if a!=b {*edges.entry(if a<b{(a,b)}else{(b,a)}).or_insert(0)+=1;}}}
+        assert!(edges.values().all(|&n|n==2));
+        for vertex in &mesh.vertices {
+            let x=vertex.position[0]*100.+mesh.center_mm[0]-reference.center_mm[0];
+            let z=vertex.position[2]*100.-mesh.center_mm[1]+reference.center_mm[1];
+            assert!(x<=0.01&&z<=0.01,"Capped mesh crossed its physical clipping planes");
+        }
+    }
     use super::*;
     #[test]
     fn phone_preview_reduces_geometry_and_preserves_physical_scene_scale() {

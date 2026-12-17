@@ -7,6 +7,9 @@
   <link data-trunk rel="rust" href="../crates/viewer/Cargo.toml" data-target-name="brain_viewer" data-cargo-features="pd,pd-editor" data-cargo-profile-release="web-release" data-wasm-opt="z" data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --strip-debug --strip-producers">
   <link data-trunk rel="rust" href="../crates/reconstruction-worker/Cargo.toml" data-bin="reconstruction-worker" data-type="worker" data-bindgen-target="web">
   <link data-trunk rel="copy-file" href="reconstruct-job.js">
+  <link data-trunk rel="rust" href="../crates/reconstruction-worker/Cargo.toml" data-bin="print-worker" data-type="worker" data-bindgen-target="web">
+  <link data-trunk rel="copy-file" href="print-job.js">
+  <link data-trunk rel="copy-file" href="reference-player.html">
   <link data-trunk rel="copy-file" href="../scripts/cinema-demo/timeline.js">
   <link data-trunk rel="copy-dir" href="pd-runtime">
   <link data-trunk rel="copy-dir" href="pd-editor">

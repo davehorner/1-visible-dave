@@ -15,6 +15,9 @@ mod ui;
 mod qr_pairing;
 mod qr_ui;
 mod render_mode;
+#[cfg(feature = "scan")]
+pub mod scan;
+mod reference_video;
 #[cfg(target_family = "wasm")]
 mod web_recovery;
 #[cfg(target_family = "wasm")]
@@ -90,7 +93,15 @@ pub fn open_window(cx: &mut App) {
                     viewer.update(cx, |view, cx| view.start_demo(window, cx));
                 }
                 #[cfg(target_os = "android")]
-                viewer.update(cx, |view, cx| view.start_demo(window, cx));
+                {
+                    #[cfg(feature = "scan")]
+                    let auto_demo = !scan_start_requested();
+                    #[cfg(not(feature = "scan"))]
+                    let auto_demo = true;
+                    if auto_demo {
+                        viewer.update(cx, |view, cx| view.start_demo(window, cx));
+                    }
+                }
                 #[cfg(all(feature = "scripting", not(any(target_family = "wasm", target_os = "android"))))]
                 {
                     let args: Vec<_> = std::env::args().collect();
@@ -116,9 +127,15 @@ pub fn open_window(cx: &mut App) {
 
 #[cfg(all(feature="scripting",not(any(target_family="wasm",target_os="android"))))]
 fn desktop_starts_demo(args:&[String])->bool {
-    if args.iter().any(|arg|matches!(arg.as_str(),"--tour"|"--editor"|"--script"|"--music"|"--pd")) {return false;}
+    if crate::scan_requested(args) || args.iter().any(|arg|matches!(arg.as_str(),"--tour"|"--editor"|"--script"|"--music"|"--pd")) {return false;}
     args.iter().any(|arg|arg=="--demo") || !args.iter().any(|arg|matches!(arg.as_str(),
         "--all"|"--scene"|"--brain"|"--skin"|"--skull"|"--mask"|"--experimental-skull"|"--cutaway-view"|"--dicom-view"|"--exploded-view"))
+}
+
+/// Desktop accepts the same query selector as the planned web view, or --scan.
+pub fn scan_requested(args: &[String]) -> bool {
+    args.iter().skip(1).any(|arg| arg == "--scan" || arg.split_once('?').is_some_and(|(_, query)|
+        query.split('#').next().unwrap_or("").split('&').any(|part| part.split('=').next() == Some("scan"))))
 }
 
 #[cfg(all(test,feature="scripting",not(any(target_family="wasm",target_os="android"))))]
@@ -127,10 +144,24 @@ mod startup_tests {
     fn desktop_defaults_to_demo_but_preserves_explicit_views_and_scripts() {
         let args=|values:&[&str]|values.iter().map(|v|v.to_string()).collect::<Vec<_>>();
         assert!(super::desktop_starts_demo(&args(&["visible-dave"])));
-        for mode in ["--music","--tour","--editor","--script","--all","--cutaway-view","--dicom-view","--exploded-view","--skin","--skull","--mask"] {
+        for mode in ["--scan","?scan","--pd","--music","--tour","--editor","--script","--all","--cutaway-view","--dicom-view","--exploded-view","--skin","--skull","--mask"] {
             assert!(!super::desktop_starts_demo(&args(&["visible-dave",mode])));
         }
         assert!(super::desktop_starts_demo(&args(&["visible-dave","--demo"])));
+    }
+}
+
+#[cfg(test)]
+mod scan_selector_tests {
+    #[test]
+    fn scan_selector_matches_query_keys_and_preserves_other_views() {
+        let args=|value:&str|vec!["visible-dave".to_owned(),value.to_owned()];
+        for value in ["--scan","?scan","?scan=1&other=2","https://example.test/?scan#pairing"] {
+            assert!(super::scan_requested(&args(value)),"{value}");
+        }
+        for value in ["--skin","?scaner","?view=scan","?tour#scan","?scanning"] {
+            assert!(!super::scan_requested(&args(value)),"{value}");
+        }
     }
 }
 
@@ -188,3 +219,17 @@ fn android_main(app: android_activity::AndroidApp) {
 
 #[cfg(target_os = "android")]
 pub(crate) static EXPORT_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(feature="scan")]
+pub fn scan_start_requested()->bool {
+    #[cfg(target_family="wasm")]
+    { return scan_requested(&[String::new(),web_sys::window().and_then(|w|w.location().search().ok()).unwrap_or_default()]); }
+    #[cfg(target_os="android")]
+    { return gpui_mobile::android::jni::with_env(|env| {
+        let class=gpui_mobile::android::jni::find_app_class(env,"org.visibledave.brain.MainActivity")?;
+        let activity=gpui_mobile::android::jni::activity(env)?;
+        env.call_static_method(&class,jni::jni_str!("scanRequested"),jni::jni_sig!("(Landroid/app/Activity;)Z"),&[jni::objects::JValue::Object(&activity)]).and_then(|v|v.z()).map_err(|e|e.to_string())
+    }).unwrap_or(false); }
+    #[cfg(not(any(target_family="wasm",target_os="android")))]
+    { scan_requested(&std::env::args().collect::<Vec<_>>()) }
+}
