@@ -1,0 +1,11 @@
+--- a/crates/plugins/compose/nightshade-wgpu/src/lib.rs
++++ b/crates/plugins/compose/nightshade-wgpu/src/lib.rs
+@@ -20,7 +20,7 @@
+         MaterialUpdate, PassDecl, PassExecutionContext, PassNode, PassPosition, PassStage,
+         RenderGraph, RenderGraphError, ResourceId, ResourcePublisher, ResourceReader, Result,
+         render_graph_add_color_texture, render_graph_add_pass_at, render_graph_bind_pass_slot,
+-        render_graph_get_pass_mut, render_graph_set_external_texture,
++        render_graph_get_texture_view, render_graph_get_pass_mut, render_graph_set_external_texture,
+     };
+     pub use crate::renderer::text_mesh::{
+         TextMeshParams, generate_text_mesh_screen, generate_text_mesh_world,

@@ -1,6 +1,6 @@
 //! Two official YouTube players mixed and moved only inside Scan.
 use gpui::{prelude::*, *};
-use gpui_kit::component::{Sizable, button::Button, menu::{DropdownMenu, PopupMenuItem}};
+use gpui_kit::component::{Sizable, button::{Button, DropdownButton}, menu::PopupMenuItem};
 use std::{
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
@@ -8,8 +8,9 @@ use std::{
 use web_time::Instant;
 pub const IDS: [&str; 2] = ["IXRrc9gljB0", "RFglU47Mxyg"];
 const PAGE: &str = include_str!("../../../web/reference-player.html");
+static TIMELINES: std::sync::Mutex<[Option<serde_json::Value>;2]> = std::sync::Mutex::new([None,None]);
 static USER_START: AtomicUsize = AtomicUsize::new(0);
-static STATUS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+static STATUS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 static SCROLL: std::sync::Mutex<f32> = std::sync::Mutex::new(0.);
 pub fn take_scroll() -> f32 {
     #[cfg(target_family = "wasm")]
@@ -39,9 +40,13 @@ pub fn take_scroll() -> f32 {
         std::mem::take(&mut *SCROLL.lock().unwrap())
     }
 }
-const PLACEMENTS: [[usize; 2]; 12] = [[0, 1], [1, 0], [0, 2], [2, 0], [1, 2], [2, 1], [3, 0], [0, 3], [3, 1], [1, 3], [3, 2], [2, 3]];
+const PLACEMENTS: [[usize; 2]; 6] = [[0, 1], [1, 0], [0, 2], [2, 0], [1, 2], [2, 1]];
 fn player_failed(error: bool, previous: bool, status: usize, timed_out: bool) -> bool {
     error || status == 2 || status >= 1000 || timed_out || (previous && status == 0)
+}
+fn playback_command(running: bool, audible: bool, present: bool) -> String {
+    let playing=running && (present || audible);
+    serde_json::json!({"running":playing,"audible":playing&&audible,"suspend":!playing,"ready":present}).to_string()
 }
 fn inside_clip(bounds: Bounds<Pixels>, clip: Bounds<Pixels>) -> bool {
     // Content masks use exclusive edges; full-size players share those edges.
@@ -50,24 +55,40 @@ fn inside_clip(bounds: Bounds<Pixels>, clip: Bounds<Pixels>) -> bool {
         && f32::from(bounds.right()) <= f32::from(clip.right()) + 1.
         && f32::from(bounds.bottom()) <= f32::from(clip.bottom()) + 1.
 }
+fn overlay_fits(bounds: Bounds<Pixels>, clip: Bounds<Pixels>, height: Pixels) -> bool {
+    f32::from(bounds.size.width)>0. && f32::from(bounds.size.height)>0.
+        && f32::from(bounds.origin.y)>=32.
+        && bounds.bottom()<=height && inside_clip(bounds,clip)
+}
 fn random(state: &mut u64) -> u64 {
     *state ^= *state << 13;
     *state ^= *state >> 7;
     *state ^= *state << 17;
     *state
 }
-fn shuffle(slots: [usize; 2], rng: &mut u64, all: bool) -> [usize; 2] {
-    let choices = &PLACEMENTS[..if all { 12 } else { 6 }];
+fn shuffle(slots: [usize; 2], rng: &mut u64, all: bool, chamber_ready: bool) -> [usize; 2] {
+    let _ = (all,chamber_ready);
+    let choices = &PLACEMENTS;
     let candidates: Vec<_> = choices.iter().copied().filter(|s| *s != slots).collect();
     candidates[random(rng) as usize % candidates.len()]
 }
+fn shuffle_target(slots: [usize;2], active: usize, visible: [bool;3], available: [bool;2]) -> Option<usize> {
+    let candidates=[active,active^1];
+    candidates.into_iter().find(|&i| available[i] && slots[i]<3 && !visible[slots[i]])
+        .or_else(||candidates.into_iter().find(|&i|available[i] && slots[i]<3))
+        .map(|i|slots[i])
+}
 pub struct ReferenceVideo {
     players: [Entity<VideoSurface>; 2],
+    mirrors: [Entity<VideoSurface>; 2],
     pub enabled: bool,
     running: bool,
     active: usize,
     slots: [usize; 2],
     all: bool,
+    chamber_ready: bool,
+    shuffle_revision: u64,
+    visible_axes: [bool;3],
     rng: u64,
     clock: Instant,
     next_move: f32,
@@ -97,7 +118,8 @@ impl ReferenceVideo {
                             changed = true;
                         }
                         if this.enabled && now >= this.next_move {
-                            this.slots = shuffle(this.slots, &mut this.rng, this.all);
+                            this.slots = shuffle(this.slots, &mut this.rng, this.all, this.chamber_ready);
+                            this.shuffle_revision+=1;
                             this.next_move = now + 12. + (random(&mut this.rng) % 13) as f32;
                             changed = true;
                         }
@@ -124,29 +146,49 @@ impl ReferenceVideo {
             .as_nanos() as u64
             | 1;
         Self {
+            mirrors: std::array::from_fn(|i| cx.new(|cx| VideoSurface::new(i+2,cx))),
             players,
             enabled: true,
             running: false,
             active: 0,
-            slots: [3, 0],
+            slots: [1, 0],
             all: true,
+            chamber_ready: false,
+            shuffle_revision: 0,
+            visible_axes: [true;3],
             rng: seed,
             clock: Instant::now(),
             next_move: 16.,
             next_turn: 24.,
         }
     }
+    pub fn wall_picture(&mut self, projections: [Option<[[f32; 4]; 3]>; 2], image_size: [u32; 2], mask: String, cx: &mut Context<Self>) {
+        for i in 0..2 { self.mirrors[i].update(cx, |p, _| { p.occlusion = mask.clone(); p.wall = true; p.projection = projections[i]; p.image_size = image_size; p.running=self.enabled&&self.running; p.selected=i==self.active; p.session_active=true; }); }
+    }
     fn configure(&mut self, cx: &mut Context<Self>) {
         for i in 0..2 {
             self.players[i].update(cx, |p, cx| {
                 p.running = self.enabled && self.running;
                 p.audible = i == self.active;
+                p.parked = self.slots[i] < 3 && !self.visible_axes[self.slots[i]];
                 cx.notify();
             });
         }
     }
+    fn reshuffle(&mut self, cx: &mut Context<Self>) {
+        self.enabled=true;
+        self.slots=shuffle(self.slots,&mut self.rng,self.all,self.chamber_ready);
+        self.shuffle_revision+=1;
+        self.next_move=self.clock.elapsed().as_secs_f32()+16.;
+        self.configure(cx);
+        cx.notify();
+    }
     pub fn video(&self, cx: &App) -> bool {
         self.enabled && self.players.iter().any(|p| !p.read(cx).failed)
+    }
+    pub fn wall_players(&self, cx: &App) -> Vec<Entity<VideoSurface>> {
+        (0..2).filter(|&i| self.enabled && self.all && self.chamber_ready && !self.mirrors[i].read(cx).failed)
+            .map(|i| self.mirrors[i].clone()).collect()
     }
     pub fn at(&self, axis: usize, cx: &App) -> Option<Entity<VideoSurface>> {
         self.enabled
@@ -155,18 +197,46 @@ impl ReferenceVideo {
             .filter(|&i| !self.players[i].read(cx).failed)
             .map(|i| self.players[i].clone())
     }
+    pub fn allow_chamber(&mut self, ready: bool) {
+        self.chamber_ready |= ready;
+    }
+    pub fn shuffle_focus(&self, cx: &App) -> (u64,Option<usize>) {
+        let available=std::array::from_fn(|i| self.enabled && !self.players[i].read(cx).failed);
+        (self.shuffle_revision,shuffle_target(self.slots,self.active,self.visible_axes,available))
+    }
+    pub fn active_view(&self, cx: &App) -> Option<(usize,usize)> {
+        (self.enabled && self.running && !self.players[self.active].read(cx).failed)
+            .then_some((self.active,self.slots[self.active]))
+    }
+    pub fn slice_video_target(&self, cx: &App) -> Option<usize> {
+        [self.active, self.active^1].into_iter()
+            .find(|&i| self.enabled && self.slots[i]<3 && !self.players[i].read(cx).failed)
+            .map(|i| self.slots[i])
+    }
+    pub fn visible_axes(&mut self, axes: [bool;3], cx: &mut Context<Self>) {
+        if self.visible_axes != axes {
+            self.visible_axes = axes;
+            self.configure(cx);
+            cx.notify();
+        }
+    }
     pub fn hide(&mut self, cx: &mut App) {
-        for p in &self.players {
-            p.update(cx, |p, _| p.host.hide());
+        for p in self.players.iter().chain(self.mirrors.iter()) {
+            p.update(cx, |p, _| {p.session_active=false;p.host.hide();});
         }
     }
 }
 impl Render for ReferenceVideo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for player in &self.players { player.update(cx, |player,_| player.session_active=true); }
+        let parked = self.players.iter().filter(|p| p.read(cx).parked && self.enabled && !p.read(cx).failed).cloned().collect::<Vec<_>>();
         let weak = cx.entity().downgrade();
         let all = self.all;
-        let shuffle_menu = Button::new("reference-shuffle")
-            .label(if all { "Shuffle: All ▾" } else { "Shuffle: DICOM ▾" }).small()
+        let shuffle_menu = DropdownButton::new("reference-shuffle")
+            .button(Button::new("reference-shuffle-action")
+                .label("Shuffle")
+                .on_click(cx.listener(|this,_,_,cx| this.reshuffle(cx))))
+            .small().menu_accessibility_label(if all {"Shuffle scope: All"} else {"Shuffle scope: DICOM"})
             .dropdown_menu(move |mut menu, _, _| {
                 for (value, label) in [(true, "All"), (false, "DICOM views")] {
                     let weak = weak.clone();
@@ -174,17 +244,15 @@ impl Render for ReferenceVideo {
                         .on_click(move |_, _, cx| {
                             let _ = weak.update(cx, |this, cx| {
                                 this.all = value;
-                                this.enabled = true;
-                                this.slots = shuffle(this.slots, &mut this.rng, value);
-                                this.next_move = this.clock.elapsed().as_secs_f32() + 16.;
-                                this.configure(cx);
-                                cx.notify();
+                                this.reshuffle(cx);
                             });
                         }));
                 }
                 menu
             });
         div()
+            .relative()
+            .children(parked.into_iter().map(|player| div().absolute().top_0().left_0().w(px(200.)).h(px(200.)).child(player)))
             .flex()
             .flex_col()
             .gap_1()
@@ -200,7 +268,7 @@ impl Render for ReferenceVideo {
                             .label(if self.running {
                                 "Pause videos"
                             } else {
-                                "Video ▶"
+                                "Play videos"
                             })
                             .small()
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -232,7 +300,6 @@ impl Render for ReferenceVideo {
                             .small()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.enabled = true;
-                                this.running = true;
                                 this.active ^= 1;
                                 this.next_turn = this.clock.elapsed().as_secs_f32() + 24.;
                                 this.configure(cx);
@@ -273,8 +340,15 @@ impl Render for ReferenceVideo {
 }
 pub struct VideoSurface {
     index: usize,
+    parked: bool,
+    wall: bool,
+    projection: Option<[[f32; 4]; 3]>,
+    image_size: [u32; 2],
+    session_active: bool,
     running: bool,
     audible: bool,
+    selected: bool,
+    occlusion: String,
     host: Host,
     creating: bool,
     error: Option<String>,
@@ -301,8 +375,10 @@ impl VideoSurface {
                                 && this
                                     .loading_since
                                     .is_some_and(|s| s.elapsed() > Duration::from_secs(20)));
-                        if this.failed || this.painted.elapsed() > Duration::from_millis(850) {
+                        if this.failed || !this.session_active {
                             this.host.hide();
+                        } else if this.painted.elapsed() > Duration::from_millis(850) {
+                            this.host.conceal(this.running, this.audible);
                         }
                         cx.notify();
                     })
@@ -315,8 +391,13 @@ impl VideoSurface {
         .detach();
         Self {
             index,
+            parked: false,
+            wall: false, projection: None, image_size: [0,0],
+            session_active: true,
             running: false,
             audible: index == 0,
+            selected: false,
+            occlusion: String::new(),
             host: Host::new(index),
             creating: false,
             error: None,
@@ -337,9 +418,8 @@ impl Render for VideoSurface {
                     this.painted=Instant::now();
                     if this.failed {this.host.hide();return;}
                     let clip=window.content_mask().bounds;
-                    let fits=f32::from(b.size.width)>=200.&&f32::from(b.size.height)>=200.&&f32::from(b.origin.y)>=32.&&f32::from(b.origin.y+b.size.height)<=f32::from(window.viewport_size().height)
-                        &&inside_clip(b,clip);
-                    let present=this.status==1&&fits;
+                    let fits=overlay_fits(b,clip,window.viewport_size().height);
+                    let present=this.running&&this.status==1&&fits&&!this.parked&&(!this.wall||this.projection.is_some());
                     #[cfg(any(windows,target_os="macos"))]
                     if this.host.view.is_none()&&!this.creating&&this.error.is_none(){
                         use wry::raw_window_handle::HasWindowHandle;
@@ -351,7 +431,17 @@ impl Render for VideoSurface {
                             let _=this.update(cx,|this,cx|{this.creating=false;match result{Ok(view)=>this.host.view=Some(view),Err(e)=>this.error=Some(format!("YouTube unavailable: {e}"))}cx.notify();});
                         }).detach();return;
                     }
-                    if !this.creating&&this.error.is_none(){let command=serde_json::json!({"running":this.running&&present,"audible":this.audible&&present,"suspend":!present,"ready":present}).to_string();
+                    if !this.creating&&this.error.is_none(){let mut state: serde_json::Value=serde_json::from_str(&playback_command(this.running,this.audible,present)).unwrap();
+                        if this.wall { if let Some([o,u,v])=this.projection {
+                            let rect=crate::scan::picture_image_rect([0.,0.,b.size.width.into(),b.size.height.into()],this.image_size);
+                            let x=|p:[f32;4]| rect[2]*0.5*p[0]+(rect[0]+rect[2]*0.5)*p[3];
+                            let y=|p:[f32;4]| -rect[3]*0.5*p[1]+(rect[1]+rect[3]*0.5)*p[3];
+                            state["occlusion"]=serde_json::json!({"svg":this.occlusion,"rect":rect});
+                            state["active"]=serde_json::json!(this.selected);
+                            state["picture"]=serde_json::json!([x(u)/640.,y(u)/640.,0.,u[3]/640.,x(v)/360.,y(v)/360.,0.,v[3]/360.,0.,0.,1.,0.,x(o),y(o),0.,o[3]]);
+                        }}
+                        if this.index>=2 {state["source"]=TIMELINES.lock().unwrap()[this.index%2].clone().unwrap_or(serde_json::Value::Null);}
+                        let command=state.to_string();
                         match this.host.show(b,window,&command,present){
                             Ok(())=>{if this.status==0 {this.loading_since.get_or_insert_with(Instant::now);}}
                             Err(e)=>this.error=Some(e),
@@ -394,6 +484,8 @@ struct Host {
     visible: bool,
     presented: bool,
     bounds: Option<[i32; 4]>,
+    #[cfg(target_os="android")]
+    scale: f32,
     command: String,
     #[cfg(any(windows, target_os = "macos"))]
     view: Option<wry::WebView>,
@@ -405,6 +497,8 @@ impl Host {
             visible: false,
             presented: false,
             bounds: None,
+            #[cfg(target_os="android")]
+            scale: 1.,
             command: String::new(),
             #[cfg(any(windows, target_os = "macos"))]
             view: None,
@@ -454,7 +548,7 @@ impl Host {
             present,
         );
         #[cfg(target_os = "android")]
-        android_update(self.index, rect, true, window.scale_factor(), command)?;
+        { self.scale=window.scale_factor(); android_update(self.index, rect, true, self.scale, command)?; }
         #[cfg(not(any(
             windows,
             target_os = "macos",
@@ -470,6 +564,24 @@ impl Host {
         self.bounds = Some(rect);
         self.command = command.into();
         Ok(())
+    }
+    fn conceal(&mut self, running: bool, audible: bool) {
+        if !self.visible { return; }
+        let command = playback_command(running,audible,false);
+        #[cfg(any(windows,target_os="macos"))]
+        if let Some(view)=&self.view {
+            #[cfg(windows)]
+            let _=native_opacity(view,0);
+            #[cfg(target_os="macos")]
+            let _=view.set_visible(false);
+            let _=view.evaluate_script(&format!("window.referenceCommand?.({command})"));
+        }
+        #[cfg(target_family="wasm")]
+        web::conceal(self.index as u32,&command);
+        #[cfg(target_os="android")]
+        if let Some(rect)=self.bounds {let _=android_update(self.index,rect,true,self.scale,&command);}
+        self.presented=false;
+        self.command=command;
     }
     fn hide(&mut self) {
         if !self.visible {
@@ -559,7 +671,8 @@ fn create_native(b: Bounds<Pixels>, parent: &Parent, index: usize) -> Result<wry
         ))
         .with_ipc_handler(|request| {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(request.body()) {
-                if let Some(i) = v["index"].as_u64().filter(|&i| i < 2) {
+                if let Some(i) = v["index"].as_u64().filter(|&i| i < 4) {
+                    if i<2 && v["type"] == "scan-reference-time" {TIMELINES.lock().unwrap()[i as usize]=Some(v["source"].clone());}
                     if v["type"] == "scan-reference-scroll" {
                         if let Some(delta) = v["delta"].as_f64().filter(|v| v.is_finite()) {
                             *SCROLL.lock().unwrap() += delta.clamp(-10000., 10000.) as f32;
@@ -579,6 +692,7 @@ fn create_native(b: Bounds<Pixels>, parent: &Parent, index: usize) -> Result<wry
         })
         .with_autoplay(true)
         .with_bounds(native_bounds(b))
+        .with_transparent(true)
         .with_visible(false)
         .with_focused(false);
     #[cfg(windows)]
@@ -612,17 +726,17 @@ fn native_opacity(view: &wry::WebView, alpha: u8) -> Result<(), String> {
 mod web {
     use wasm_bindgen::prelude::*;
     #[wasm_bindgen(inline_js = r#"
- const frames=new Map();const statuses=[0,0];let pending=0,scrollDelta=0;
+ const frames=new Map();const statuses=[0,0,0,0];let pending=0,scrollDelta=0;
  export function referenceScroll(){const delta=scrollDelta;scrollDelta=0;return delta;}
- window.addEventListener('message',e=>{if(e.origin!==location.origin)return;const i=e.data?.index;if((i!==0&&i!==1)||frames.get(i)?.contentWindow!==e.source)return;if(e.data.type==='scan-reference-start')pending=i+1;if(e.data.type==='scan-reference-status')statuses[i]=e.data.status;});
+ window.addEventListener('message',e=>{if(e.origin!==location.origin)return;const i=e.data?.index;if((!Number.isInteger(i)||i<0||i>3)||frames.get(i)?.contentWindow!==e.source)return;if(e.data.type==='scan-reference-start')pending=i+1;if(e.data.type==='scan-reference-status')statuses[i]=e.data.status;});
  export function referenceStatus(i){return statuses[i]||0;}
  export function referenceStart(){const i=pending;pending=0;return i;}
  export function showReference(i,x,y,w,h,json,ready){
   let frame=frames.get(i);if(!frame){frame=document.createElement('iframe');frame.title='Reference video '+(i+1);frame.tabIndex=-1;frame.src=new URL('reference-player.html?index='+i,document.baseURI).href;
    frame.allow='autoplay; encrypted-media; picture-in-picture; fullscreen';frame.allowFullscreen=true;frame.referrerPolicy='strict-origin-when-cross-origin';
-   const host=document.createElement('div');host.style.cssText='position:fixed;z-index:10000;overflow-y:scroll;overflow-x:hidden;scrollbar-width:none;overscroll-behavior:contain;background:#080d12';
+   const host=document.createElement('div');host.style.cssText='position:fixed;z-index:10000;overflow-y:scroll;overflow-x:hidden;scrollbar-width:none;overscroll-behavior:contain;background:transparent';
    // A native scroll ancestor receives scroll chaining even from YouTube's cross-origin iframe.
-   frame.style.cssText='position:sticky;top:0;display:block;border:0;width:100%;background:#080d12';
+   frame.style.cssText='position:sticky;top:0;display:block;border:0;width:100%;background:transparent';
    host.append(frame);const spacer=document.createElement('div');spacer.style.height='200000px';host.append(spacer);
    frame.scrollHost=host;frames.set(i,frame);document.body.append(host);
    let last=0,initialized=false;requestAnimationFrame(()=>{host.scrollTop=100000;last=host.scrollTop;initialized=true;});
@@ -631,6 +745,7 @@ mod web {
   frame.command=json;Object.assign(frame.scrollHost.style,{display:'block',visibility:'visible',opacity:ready?'0.5':'0',pointerEvents:'none',left:x+'px',top:y+'px',width:w+'px',height:h+'px'});frame.style.height=h+'px';
   frame.contentWindow.postMessage({type:'scan-reference-command',state:JSON.parse(json)},location.origin);
  }
+ export function concealReference(i,json){const f=frames.get(i);if(!f)return;f.scrollHost.style.opacity='0';f.contentWindow.postMessage({type:'scan-reference-command',state:JSON.parse(json)},location.origin);}
  export function hideReference(i,remove){const f=frames.get(i);if(!f)return;f.contentWindow.postMessage({type:'scan-reference-command',state:{running:false,audible:false,suspend:true}},location.origin);f.scrollHost.style.display='none';if(remove){f.scrollHost.remove();frames.delete(i);}}
  export function startReferenceGesture(active,running){for(const [i,f]of frames){try{f.contentWindow.referenceCommand?.({running,audible:i===active,suspend:false});}catch(_){}}}
  document.addEventListener('visibilitychange',()=>{if(document.hidden)for(const i of frames.keys())hideReference(i,false);});
@@ -638,6 +753,8 @@ mod web {
     extern "C" {
         #[wasm_bindgen(js_name=showReference)]
         pub fn show(i: u32, x: i32, y: i32, w: i32, h: i32, command: &str, ready: bool);
+        #[wasm_bindgen(js_name=concealReference)]
+        pub fn conceal(i:u32,command:&str);
         #[wasm_bindgen(js_name=hideReference)]
         pub fn hide(i: u32, remove: bool);
         #[wasm_bindgen(js_name=referenceScroll)]
@@ -707,6 +824,48 @@ fn android_take_start() -> Result<i32, String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn shuffle_reveals_hidden_slice_even_when_the_audible_player_is_already_visible() {
+        assert_eq!(super::shuffle_target([0,1],0,[true,false,false],[true,true]),Some(1));
+        assert_eq!(super::shuffle_target([0,1],1,[true,false,false],[true,true]),Some(1));
+        assert_eq!(super::shuffle_target([3,0],0,[false,true,false],[true,true]),Some(0));
+        assert_eq!(super::shuffle_target([0,1],0,[true,false,false],[true,false]),Some(0));
+    }
+    #[test]
+    fn all_scope_excludes_nightshade_until_the_chamber_loop_is_complete() {
+        let mut rng=17;
+        let mut slots=[1,0];
+        for _ in 0..200 {
+            slots=shuffle(slots,&mut rng,true,false);
+            assert!(slots.iter().all(|&slot|slot<3));
+        }
+        for _ in 0..200 {
+            slots=shuffle(slots,&mut rng,true,true);
+            assert!(slots.iter().all(|&slot|slot<3), "wall mirrors never replace DICOM players");
+        }
+    }
+    #[test]
+    fn compact_visible_videos_are_not_hidden_by_a_200_pixel_cutoff() {
+        use gpui::{Bounds, point, px, size};
+        let bounds=Bounds::new(point(px(10.),px(80.)),size(px(240.),px(140.)));
+        assert!(super::overlay_fits(bounds,bounds,px(300.)));
+        assert!(!super::overlay_fits(bounds,bounds,px(200.)));
+    }
+    #[test]
+    fn active_audio_does_not_depend_on_overlay_visibility() {
+        for present in [true,false] {
+            let command: serde_json::Value=serde_json::from_str(&super::playback_command(true,true,present)).unwrap();
+            assert_eq!(command["running"],true);
+            assert_eq!(command["audible"],true);
+            assert_eq!(command["suspend"],false);
+            assert_eq!(command["ready"],present);
+        }
+        for (running,audible) in [(false,true),(true,false),(false,false)] {
+            let command: serde_json::Value=serde_json::from_str(&super::playback_command(running,audible,false)).unwrap();
+            assert_eq!(command["running"],false);
+            assert_eq!(command["audible"],false);
+        }
+    }
+    #[test]
     fn players_aligned_with_clip_edges_are_visible() {
         use gpui::{Bounds, point, px, size};
         let clip = Bounds::new(point(px(694.), px(134.)), size(px(204.), px(267.)));
@@ -733,7 +892,7 @@ mod tests {
         let mut slots = [0, 1];
         let mut seen = std::collections::HashSet::new();
         for _ in 0..100 {
-            let next = shuffle(slots, &mut rng, false);
+            let next = shuffle(slots, &mut rng, false, true);
             assert_ne!(next, slots);
             assert_ne!(next[0], next[1]);
             assert!(PLACEMENTS[..6].contains(&next));
@@ -743,15 +902,15 @@ mod tests {
         assert_eq!(seen.len(), 6);
         seen.clear();
         for _ in 0..300 {
-            let next = shuffle(slots, &mut rng, true);
+            let next = shuffle(slots, &mut rng, true, true);
             assert_ne!(next, slots);
-            assert_ne!(next[0], next[1]);
+            assert!(next == [3,3] || next[0] != next[1]);
             assert!(PLACEMENTS.contains(&next));
             seen.insert(next);
             slots = next;
         }
-        assert_eq!(seen.len(), 12);
-        assert!(shuffle([3, 0], &mut rng, false).iter().all(|s| *s < 3));
+        assert_eq!(seen.len(), 6);
+        assert!(shuffle([3, 0], &mut rng, false, true).iter().all(|s| *s < 3));
     }
 }
 

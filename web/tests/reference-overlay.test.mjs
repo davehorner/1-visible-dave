@@ -21,6 +21,12 @@ test('loading controllers initialize invisibly and ready video overlays always p
   assert.equal(host.style.opacity,'0');
   assert.equal(host.style.pointerEvents,'none');
   assert.equal(messages.at(-1).state.suspend,true);
+  sandbox.concealReference(0,JSON.stringify({running:true,audible:true,suspend:false,ready:false}));
+  assert.equal(host.style.opacity,'0');
+  assert.equal(host.style.display,'block');
+  assert.equal(messages.at(-1).state.running,true);
+  assert.equal(messages.at(-1).state.audible,true);
+  assert.equal(messages.at(-1).state.suspend,false);
   sandbox.showReference(0,10,20,320,220,JSON.stringify({running:true,audible:true,suspend:false}),true);
   assert.equal(appended.length,1,'reuse the prepared player');
   assert.equal(host.style.visibility,'visible');

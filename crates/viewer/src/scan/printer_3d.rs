@@ -1,11 +1,3 @@
-#[cfg(any(target_family = "wasm", target_os = "android"))]
-const WIDTH: u32 = 640;
-#[cfg(any(target_family = "wasm", target_os = "android"))]
-const HEIGHT: u32 = 480;
-#[cfg(not(any(target_family = "wasm", target_os = "android")))]
-const WIDTH: u32 = 960;
-#[cfg(not(any(target_family = "wasm", target_os = "android")))]
-const HEIGHT: u32 = 720;
 async fn pause() {
     #[cfg(target_family = "wasm")]
     super::browser_tick().await;
@@ -39,6 +31,7 @@ pub struct Request {
     pub plate: usize,
     pub selected: Option<String>,
     pub camera: [f32; 3],
+    pub size: [u32; 2],
 }
 pub struct Preview {
     pending: Arc<Mutex<Option<Request>>>,
@@ -89,6 +82,7 @@ async fn worker(
             pause().await;
             continue;
         };
+        let [width, height] = request.size;
         let rendered: Result<CpuFrame, Box<dyn std::error::Error>> = async {
             let changed = last.as_ref().is_none_or(|(plan, plate, selected)| {
                 !Arc::ptr_eq(plan, &request.plan)
@@ -103,8 +97,8 @@ async fn worker(
                     host = Some(
                         SceneHost::from_single_view(
                             scene,
-                            WIDTH,
-                            HEIGHT,
+                            width,
+                            height,
                             if cfg!(target_family = "wasm") {
                                 wgpu::Backends::BROWSER_WEBGPU
                             } else {
@@ -123,21 +117,21 @@ async fn worker(
             let host = host.as_mut().ok_or("Missing plate renderer")?;
             host.yaw = request.camera[0];
             host.pitch = request.camera[1];
-            host.distance = 4.2 / request.camera[2];
+            if host.renderer.surface_config.width != width || host.renderer.surface_config.height != height {
+                host.renderer.set_owned_output(width, height)?;
+            }
             let unit = 2. / request.plan.settings.bed[0].max(request.plan.settings.bed[1]);
-            let height = request
-                .plan
-                .parts
-                .iter()
-                .filter(|p| p.plate == request.plate && p.fits)
-                .map(|p| p.size[2])
-                .fold(0f32, f32::max);
-            host.target = glm::vec3(0., height * unit * 0.35, 0.);
+            let height_mm = request.plan.parts.iter().filter(|p| p.plate == request.plate && p.fits)
+                .map(|p| p.size[2]).fold(0f32, f32::max);
+            let bed = request.plan.settings.bed;
+            let (target, distance) = frame_camera([bed[0]*unit, height_mm*unit, bed[1]*unit], request.size, request.camera);
+            host.target = target;
+            host.distance = distance;
             host.render()?;
             let mut ring = ReadbackRing::new(
                 &host.renderer.device,
-                WIDTH,
-                HEIGHT,
+                width,
+                height,
                 request.id,
                 host.renderer.surface_format,
                 AlphaMode::Opaque,
@@ -167,6 +161,42 @@ async fn worker(
         .await;
         *result.lock().unwrap() = Some((request.id, rendered.map_err(|e| e.to_string())));
     }
+}
+
+pub fn render_size(width: f32, height: f32) -> [u32; 2] {
+    let limit = if cfg!(any(target_family="wasm", target_os="android")) {640.} else {960.};
+    let scale = (limit / width.max(height).max(1.)).min(1.);
+    [(width*scale).round().max(1.) as u32, (height*scale).round().max(1.) as u32]
+}
+fn frame_camera(size: [f32;3], viewport: [u32;2], camera: [f32;3]) -> (glm::Vec3, f32) {
+    let center = glm::vec3(0., (size[1]-0.04)*0.5, 0.);
+    let mut target = center;
+    let half = glm::vec3(size[0]*0.5, (size[1]+0.04)*0.5, size[2]*0.5);
+    let eye = glm::vec3(camera[0].sin()*camera[1].cos(), camera[1].sin(), camera[0].cos()*camera[1].cos());
+    let right = glm::normalize(&glm::cross(&glm::vec3(0.,1.,0.), &eye));
+    let up = glm::cross(&eye, &right);
+    let tan_y = (std::f32::consts::FRAC_PI_4*0.5).tan();
+    let tan_x = tan_y * viewport[0] as f32 / viewport[1].max(1) as f32;
+    let mut distance = 0.2f32;
+    for x in [-half.x,half.x] {for y in [-half.y,half.y] {for z in [-half.z,half.z] {
+        let p = glm::vec3(x,y,z);
+        let depth = glm::dot(&p,&eye);
+        distance = distance.max(depth + 1.1*(glm::dot(&p,&right).abs()/tan_x).max(glm::dot(&p,&up).abs()/tan_y));
+    }}}
+    // Perspective makes nearer corners occupy more of the view. Center their
+    // projected bounds as well as the physical bounds, without changing orbit.
+    for _ in 0..8 {
+        let mut low = [f32::INFINITY;2];
+        let mut high = [f32::NEG_INFINITY;2];
+        for x in [-half.x,half.x] {for y in [-half.y,half.y] {for z in [-half.z,half.z] {
+            let p = center + glm::vec3(x,y,z) - target;
+            let depth = distance - glm::dot(&p,&eye);
+            let projected = [glm::dot(&p,&right)/depth, glm::dot(&p,&up)/depth];
+            for i in 0..2 {low[i]=low[i].min(projected[i]);high[i]=high[i].max(projected[i]);}
+        }}}
+        target += right*((low[0]+high[0])*0.5*distance) + up*((low[1]+high[1])*0.5*distance);
+    }
+    (target, distance/camera[2].max(0.01))
 }
 
 fn material(scene: &mut SingleViewHost, color: [f32; 3]) -> u32 {
@@ -321,6 +351,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn framing_fits_portrait_and_landscape_views_at_multiple_orbits() {
+        for viewport in [[320,700],[1200,300],[600,600]] {
+            let size = render_size(viewport[0] as f32, viewport[1] as f32);
+            assert!((size[0] as f32/size[1] as f32 - viewport[0] as f32/viewport[1] as f32).abs() < 0.01);
+            for camera in [[0.6,0.65,1.],[1.8,0.2,1.],[3.,1.4,1.]] {
+                let (target,distance)=frame_camera([2.,1.8,1.94],size,camera);
+                let eye=glm::vec3(camera[0].sin()*camera[1].cos(),camera[1].sin(),camera[0].cos()*camera[1].cos());
+                let right=glm::normalize(&glm::cross(&glm::vec3(0.,1.,0.),&eye));
+                let up=glm::cross(&eye,&right);
+                for x in [-1.,1.] {for y in [-0.92,0.92] {for z in [-0.97,0.97] {
+                    let p=glm::vec3(x,y+0.88,z)-target;
+                    let depth=distance-glm::dot(&p,&eye);
+                    let tan=(std::f32::consts::FRAC_PI_4*0.5).tan();
+                    assert!(glm::dot(&p,&right).abs() < depth*tan*size[0] as f32/size[1] as f32);
+                    assert!(glm::dot(&p,&up).abs() < depth*tan);
+                }}}
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "Requires a graphics adapter"]
     fn plate_preview_changes_plate_and_camera() {
         let cube = nightshade_render::data::procedural_meshes::create_cube_mesh();
@@ -358,13 +409,14 @@ mod tests {
             seed: 1,
         });
         let preview = Preview::new();
-        let render = |id, plate, camera| {
+        let render = |id, plate, camera, size| {
             preview.request(Request {
                 id,
                 plan: plan.clone(),
                 plate,
                 selected: None,
                 camera,
+                size,
             });
             let deadline = web_time::Instant::now() + std::time::Duration::from_secs(60);
             loop {
@@ -379,9 +431,11 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         };
-        let first = render(1, 0, [0.6, 0.65, 1.]);
-        let second = render(2, 1, [0.6, 0.65, 1.]);
-        let orbit = render(3, 1, [1.2, 0.8, 1.]);
+        let first = render(1, 0, [0.6, 0.65, 1.], [960,720]);
+        let second = render(2, 1, [0.6, 0.65, 1.], [960,720]);
+        let orbit = render(3, 1, [1.2, 0.8, 1.], [960,720]);
+        let portrait = render(4, 1, [0.6, 0.65, 1.], [320,640]);
+        assert_eq!([portrait.width,portrait.height],[320,640]);
         let changed = |a: &CpuFrame, b: &CpuFrame| {
             a.rgba
                 .chunks_exact(4)
@@ -403,6 +457,7 @@ mod tests {
             ("printer-plate-1", first),
             ("printer-plate-2", second),
             ("printer-plate-orbit", orbit),
+            ("printer-plate-portrait", portrait),
         ] {
             image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba)
                 .unwrap()

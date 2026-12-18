@@ -7,6 +7,7 @@ pub(crate) mod printer;
 mod printer_3d;
 mod printing;
 mod scene;
+mod picture_mask;
 mod slicing;
 mod ui;
 use gpui::{prelude::*, *};
@@ -51,12 +52,26 @@ impl Default for Controls {
         }
     }
 }
+fn advance_chamber(time: f32, delta: f32, paused: bool, seek: Option<f32>, full_cycle: &mut bool, completed: &mut bool) -> f32 {
+    if let Some(seek)=seek {
+        *full_cycle=seek==0.;
+        return seek;
+    }
+    if paused {return time;}
+    let next=time+delta;
+    if next>=scene::DURATION {
+        *completed |= *full_cycle;
+        *full_cycle=true;
+    }
+    next%scene::DURATION
+}
 struct MriUpdate {
     images: [brain_viewer_core::dicom_view::SliceImage; 3],
     slices: slicing::Slices,
 }
 #[derive(Clone, Copy)]
 struct Presentation {
+    chamber_loop_complete: bool,
     geometry: slicing::Geometry,
     slices: slicing::Slices,
     time: f32,
@@ -86,6 +101,12 @@ enum Drag {
 pub struct Chamber {
     fracture_count_input: Option<Entity<gpui_kit::component::combobox::ComboboxState<gpui_kit::component::searchable_list::SearchableVec<String>>>>,
     page_scroll: ScrollHandle,
+    shared_axis: usize,
+    ct_axis: usize,
+    slice_space: [f32;2],
+    last_video_focus: Option<(usize,usize)>,
+    last_shuffle_revision: Option<u64>,
+    last_slice_layout: Option<(bool,bool)>,
     reference: Entity<crate::reference_video::ReferenceVideo>,
     printer: Option<Entity<printer::Printer>>,
     pending_print: Option<printing::Snapshot>,
@@ -145,6 +166,8 @@ async fn worker_async(
     chamber.set_slice_bounds(bounds);
     mailbox.lock().unwrap().points = chamber.points;
     let mut time = 0f32;
+    let mut full_cycle = true;
+    let mut chamber_loop_complete = false;
     let mut previous = Instant::now();
     let mut mri_key = None;
     let mut last_rendered = None;
@@ -161,11 +184,7 @@ async fn worker_async(
         };
         let delta = tick.duration_since(previous).as_secs_f32().min(0.1);
         previous = tick;
-        if let Some(seek) = c.seek {
-            time = seek;
-        } else if !c.paused {
-            time = (time + delta) % scene::DURATION;
-        }
+        time=advance_chamber(time,delta,c.paused,c.seek,&mut full_cycle,&mut chamber_loop_complete);
         if c.fracture_revision != fracture_revision {
             chamber.fracture_count = c.fracture_count;
             chamber.reroll();
@@ -207,6 +226,7 @@ async fn worker_async(
             chamber.resize(c.size[0], c.size[1])?;
             chamber.render(time, c.yaw, c.pitch, c.zoom, c.cloud)?;
             let presentation = Presentation {
+                chamber_loop_complete,
                 geometry: chamber.geometry(
                     slices,
                     c.slices.is_some() || !(scene::cue(time).cloud || c.cloud),
@@ -236,8 +256,11 @@ async fn worker_async(
                 .find(|(sequence, _)| *sequence == frame.id.sequence)
             {
                 let mut out = mailbox.lock().unwrap();
+                let sequence=frame.id.sequence;
                 out.frame = Some(frame);
-                out.presentation = Some(*presentation);
+                let mut presentation=*presentation;
+                presentation.geometry.occlusion=chamber.take_picture_mask(sequence).unwrap_or([u64::MAX;576]);
+                out.presentation = Some(presentation);
             }
         }
         let elapsed = tick.elapsed();
@@ -323,6 +346,7 @@ impl Chamber {
                             this.points = out.points;
                             if let Some(presentation) = out.presentation {
                                 this.time = presentation.time;
+                                this.reference.update(cx,|reference,_|reference.allow_chamber(presentation.chamber_loop_complete));
                                 this.seed = presentation.seed;
                                 this.fragments = presentation.fragments;
                                 this.presentation = Some(presentation);
@@ -386,6 +410,12 @@ impl Chamber {
             ready: false,
             dragging: None,
             touch_id: None,
+            shared_axis: 1,
+            ct_axis: 2,
+            slice_space: [0.;2],
+            last_video_focus: None,
+            last_shuffle_revision: None,
+            last_slice_layout: None,
         }
     }
     fn seek(&mut self, time: f32, cx: &mut Context<Self>) {
@@ -438,6 +468,22 @@ pub fn render_preview(path: &str, time: f32) -> anyhow::Result<()> {
 #[cfg(test)]
 mod gpu_tests {
     use super::{CpuFrame, Duration, Instant, scene};
+    #[test]
+    fn chamber_first_loop_excludes_pauses_and_partial_seeked_cycles() {
+        let (mut full,mut completed)=(true,false);
+        let t=super::advance_chamber(0.,27.,false,None,&mut full,&mut completed);
+        assert!(!completed);
+        assert_eq!(super::advance_chamber(t,60.,true,None,&mut full,&mut completed),t);
+        assert!(!completed);
+        assert_eq!(super::advance_chamber(t,1.,false,None,&mut full,&mut completed),0.);
+        assert!(completed);
+        completed=false;
+        let t=super::advance_chamber(0.,0.,false,Some(20.),&mut full,&mut completed);
+        let t=super::advance_chamber(t,8.,false,None,&mut full,&mut completed);
+        assert!(!completed,"seeking near the end does not count as viewing the full chamber");
+        super::advance_chamber(t,28.,false,None,&mut full,&mut completed);
+        assert!(completed);
+    }
     fn frame(scene: &mut scene::ChamberScene) -> CpuFrame {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
@@ -595,3 +641,5 @@ async fn browser_tick() {
     });
     let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
 }
+
+pub(crate) use slicing::image_rect as picture_image_rect;

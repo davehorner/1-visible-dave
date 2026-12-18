@@ -32,7 +32,7 @@ struct Face {
 struct Node {
     lo: Vec3,
     hi: Vec3,
-    mask: u64,
+    mask: u128,
     start: usize,
     len: usize,
     children: Option<[usize; 2]>,
@@ -156,7 +156,7 @@ impl Surface {
             let f = &self.faces[i];
             lo = lo.min(f.lo);
             hi = hi.max(f.hi);
-            mask |= 1u64 << f.patch;
+            mask |= 1u128 << f.patch;
         }
         let id = self.nodes.len();
         self.nodes.push(Node {
@@ -240,7 +240,7 @@ impl Surface {
         while count > 0 {
             count -= 1;
             let node = &self.nodes[stack[count]];
-            if node.mask & (1u64 << patch) == 0 || boxes_distance(lo, hi, node.lo, node.hi) > range
+            if node.mask & (1u128 << patch) == 0 || boxes_distance(lo, hi, node.lo, node.hi) > range
             {
                 continue;
             }
@@ -493,7 +493,7 @@ pub fn solidify(
     pitch: f32,
     clip: Option<(usize, f32, f32)>,
 ) -> Result<Vec<Solid>> {
-    ensure!(patches > 0 && patches <= 64, "Expected 1–64 skin shards");
+    ensure!(patches > 0 && patches <= 128, "Expected 1–128 skin shards");
     ensure!(
         wall.is_finite() && pitch.is_finite() && wall > 0. && pitch > 0. && pitch <= wall / 2.5,
         "Shell grid cannot resolve the selected wall thickness"
@@ -540,8 +540,7 @@ pub fn solidify(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn tetrahedra_preserve_closed_winding_across_blocks_and_a_clip() {
+    fn cube_triangles() -> Vec<Triangle> {
         let mut triangles = Vec::new();
         for axis in 0..3 {
             for sign in [-1f32, 1.] {
@@ -568,6 +567,27 @@ mod tests {
                 }
             }
         }
+        triangles
+    }
+    #[test]
+    fn all_128_ui_shards_preserve_distinct_patch_membership() {
+        let triangles = cube_triangles();
+        let expected = solidify(&triangles, 2, 1., 0.3, None).unwrap();
+        let high = triangles.into_iter().map(|mut t| {
+            t.patch = if t.patch == 0 { 64 } else { 127 };
+            t
+        }).collect::<Vec<_>>();
+        let actual = solidify(&high, 128, 1., 0.3, None).unwrap();
+        assert_eq!(actual.iter().filter(|s| !s.indices.is_empty()).count(), 2);
+        for (index, shard) in [(0, 64), (1, 127)] {
+            assert_eq!(actual[shard].vertices, expected[index].vertices);
+            assert_eq!(actual[shard].indices, expected[index].indices);
+            validate_mesh(&actual[shard].vertices, &actual[shard].indices).unwrap();
+        }
+    }
+    #[test]
+    fn tetrahedra_preserve_closed_winding_across_blocks_and_a_clip() {
+        let triangles = cube_triangles();
         let solids = solidify(&triangles, 2, 1., 0.3, Some((1, 1.23, 1.))).unwrap();
         for solid in solids {
             validate_mesh(&solid.vertices, &solid.indices).unwrap();

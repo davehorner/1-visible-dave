@@ -1,0 +1,11 @@
+--- a/crates/gpui-nightshade/src/host.rs
++++ b/crates/gpui-nightshade/src/host.rs
+@@ -293,3 +293,8 @@
+         backends, width, height,
+     )?))
+ }
++
++/// Depth from the most recently rendered main viewport, for presentation masks.
++pub fn presentation_depth(renderer: &WgpuRenderer) -> Option<crate::wgpu::TextureView> {
++    nightshade_wgpu::backend::render_graph_get_texture_view(&renderer.graph, renderer.targets.depth).cloned()
++}

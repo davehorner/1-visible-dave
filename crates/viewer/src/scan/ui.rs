@@ -22,6 +22,23 @@ fn bounds(b: Bounds<Pixels>) -> [f32; 4] {
     ]
 }
 
+fn slice_layout(width: f32, height: f32, video: bool) -> (bool,bool) {
+    let two_columns = width >= 408.;
+    (two_columns, two_columns && height >= if video {448.} else {240.})
+}
+fn select_axis(axis: usize, shared: &mut usize, ct: &mut usize) {
+    if axis < 3 {
+        *shared=axis;
+        if axis != 0 {*ct=axis;}
+    }
+}
+fn reveal_layout_video(previous: &mut Option<(bool,bool)>, layout: (bool,bool), target: Option<usize>, shared: &mut usize, ct: &mut usize) {
+    if *previous != Some(layout) {
+        *previous=Some(layout);
+        if let Some(axis)=target {select_axis(axis,shared,ct);}
+    }
+}
+
 impl Chamber {
     pub(crate) fn touch(&mut self, event: crate::touch::Contact, cx: &mut Context<Self>) -> bool {
         if let Some(printer)=self.printer.clone() { return printer.update(cx,|printer,cx|printer.touch(event,cx)); }
@@ -145,7 +162,7 @@ impl Chamber {
             None => {}
         }
     }
-    fn dicom_panel(&self, axis: usize, cx: &mut Context<Self>) -> Div {
+    fn dicom_panel(&self, axis: usize, choices: &[usize], cx: &mut Context<Self>) -> Div {
         let weak = cx.entity().downgrade();
         let active = self.controls.lock().unwrap().slices.is_some() && self.slices.active == axis;
         let video = self.reference.read(cx).at(axis, cx);
@@ -168,21 +185,17 @@ impl Chamber {
                     .h(px(22.))
                     .px_1()
                     .gap_1()
-                    .child(
-                        div()
-                            .flex_1()
-                            .cursor_pointer()
-                            .text_color(rgb(slicing::COLORS[axis]))
-                            .child(format!(
-                                "{} {:.0}%",
-                                slicing::NAMES[axis],
-                                (self.slices.positions[axis] + 1.) * 50.
-                            ))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| this.step_slice(axis, 0., cx)),
-                            ),
-                    )
+                    .children(choices.iter().copied().map(|choice| {
+                        div().id(ElementId::Name(format!("scan-axis-{axis}-{choice}").into()))
+                            .px_1().cursor_pointer()
+                            .text_color(rgb(if choice == axis {slicing::COLORS[choice]} else {0x81959f}))
+                            .child(slicing::SHORT[choice])
+                            .on_mouse_down(MouseButton::Left,cx.listener(move |this,_,_,cx| {
+                                select_axis(choice,&mut this.shared_axis,&mut this.ct_axis);
+                                cx.notify();
+                            }))
+                    }))
+                    .child(div().flex_1())
                     .child(
                         Button::new(ElementId::Name(format!("scan-slice-minus-{axis}").into()))
                             .label("−")
@@ -452,11 +465,25 @@ impl Render for Chamber {
                     .text_color(rgb(0x91a4ae))
                     .child("Drag S / T / C heads: slice · Right-drag: orbit · Wheel: zoom"),
             );
-        viewport = viewport.when_some(self.reference.read(cx).at(3, cx), |view, video| {
-            view.child(div().absolute().size_full().child(video))
-        });
+        let picture = std::array::from_fn(|i| self.presentation.and_then(|p| p.geometry.wall_picture(i)));
+        self.reference.update(cx, |r,cx| r.wall_picture(picture,self.image_size,self.presentation.map(|p|p.geometry.occlusion_svg()).unwrap_or_default(),cx));
+        for video in self.reference.read(cx).wall_players(cx) {
+            viewport = viewport.child(div().absolute().size_full().child(video));
+        }
         let reference_visible = self.reference.read(cx).video(cx);
-        let stacked = f32::from(window.viewport_size().width) < 430.;
+        let focus = self.reference.read(cx).active_view(cx);
+        if self.last_video_focus != focus {
+            self.last_video_focus = focus;
+            if let Some((_,axis)) = focus.filter(|(_,axis)| *axis < 3) {
+                select_axis(axis,&mut self.shared_axis,&mut self.ct_axis);
+            }
+        }
+        let (revision,target)=self.reference.read(cx).shuffle_focus(cx);
+        if self.last_shuffle_revision != Some(revision) {
+            self.last_shuffle_revision=Some(revision);
+            if let Some(axis)=target {select_axis(axis,&mut self.shared_axis,&mut self.ct_axis);}
+        }
+        self.mri_bounds = [[0.;4];3];
         let mut side = div()
             .flex()
             .flex_col()
@@ -469,12 +496,7 @@ impl Render for Chamber {
         if narrow {
             side = side
                 .w_full()
-                .h(px(if reference_visible {
-                    if stacked { 760. } else { 540. }
-                } else {
-                    205.
-                }))
-                .flex_shrink_0()
+                .h_full()
                 .border_t_1();
         } else {
             side = side
@@ -486,36 +508,37 @@ impl Render for Chamber {
                 side = side.min_h(px(550.));
             }
         }
-        let panel = |axis, cx: &mut Context<Self>| {
-            let p = self.dicom_panel(axis, cx);
-            if reference_visible {
-                p.min_h(px(232.))
-            } else {
-                p
-            }
+        let available_width = if self.slice_space[0] > 0. {self.slice_space[0]} else if narrow {f32::from(window.viewport_size().width)-24.} else if reference_visible {416.} else {244.};
+        let (two_columns, split_ct) = slice_layout(available_width,self.slice_space[1],reference_visible);
+        let layout=(two_columns,split_ct);
+        reveal_layout_video(&mut self.last_slice_layout,layout,self.reference.read(cx).slice_video_target(cx),&mut self.shared_axis,&mut self.ct_axis);
+        let visible = if !two_columns {
+            std::array::from_fn(|axis| axis == self.shared_axis)
+        } else if split_ct {[true;3]} else {
+            std::array::from_fn(|axis| axis == 0 || axis == self.ct_axis)
         };
-        if reference_visible && !stacked {
-            side = side
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_h(px(232.))
-                        .gap_1()
-                        .child(panel(1, cx))
-                        .child(panel(0, cx)),
-                )
-                .child(panel(2, cx));
+        self.reference.update(cx, |reference,cx| reference.visible_axes(visible,cx));
+        let weak = cx.entity().downgrade();
+        let mut dicoms = div().relative().flex().flex_1().min_h_0().min_w_0().gap_1()
+            .child(canvas(|_,_,_|(),move |bounds,_,_,cx| {
+                let _=weak.update(cx,|this,cx| {
+                    let size=[f32::from(bounds.size.width),f32::from(bounds.size.height)];
+                    if this.slice_space != size {this.slice_space=size;cx.notify();}
+                });
+            }).absolute().size_full());
+        if two_columns {
+            dicoms = dicoms.child(self.dicom_panel(0,&[0],cx));
+            let mut ct = div().flex().flex_col().flex_1().min_w_0().min_h_0().gap_1();
+            if split_ct {
+                ct=ct.child(self.dicom_panel(2,&[2],cx)).child(self.dicom_panel(1,&[1],cx));
+            } else {
+                ct=ct.child(self.dicom_panel(self.ct_axis,&[2,1],cx));
+            }
+            dicoms=dicoms.child(ct);
         } else {
-            let mut dicoms = div().flex().flex_1().min_h_0().gap_1();
-            if !narrow || reference_visible {
-                dicoms = dicoms.flex_col();
-            }
-            for axis in slicing::DISPLAY_ORDER {
-                dicoms = dicoms.child(panel(axis, cx));
-            }
-            side = side.child(dicoms);
+            dicoms=dicoms.child(self.dicom_panel(self.shared_axis,&[0,2,1],cx));
         }
+        side=side.child(dicoms);
         // Keep reference/video minimum sizes inside their own scroll area so
         // they cannot push the chamber controls below the window.
         let mut references = div()
@@ -722,5 +745,38 @@ impl Render for Chamber {
                     })),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod responsive_slice_tests {
+    #[test]
+    fn collapsing_columns_reveals_existing_s_video_without_reassigning_it() {
+        let mut previous=Some((true,false));
+        let (mut shared,mut ct)=(2,2);
+        super::reveal_layout_video(&mut previous,(false,false),Some(0),&mut shared,&mut ct);
+        assert_eq!((shared,ct),(0,2));
+        shared=1;
+        super::reveal_layout_video(&mut previous,(false,false),Some(0),&mut shared,&mut ct);
+        assert_eq!(shared,1,"manual selection survives ordinary redraws");
+    }
+    #[test]
+    fn selecting_video_target_reveals_its_axis_without_replacing_sagittal_column() {
+        let (mut shared,mut ct)=(0,2);
+        super::select_axis(1,&mut shared,&mut ct);
+        assert_eq!((shared,ct),(1,1));
+        super::select_axis(0,&mut shared,&mut ct);
+        assert_eq!((shared,ct),(0,1));
+        super::select_axis(2,&mut shared,&mut ct);
+        assert_eq!((shared,ct),(2,2));
+        super::select_axis(3,&mut shared,&mut ct);
+        assert_eq!((shared,ct),(2,2));
+    }
+    #[test]
+    fn slice_columns_follow_the_measured_available_space() {
+        assert_eq!(super::slice_layout(360.,700.,true),(false,false));
+        assert_eq!(super::slice_layout(420.,300.,true),(true,false));
+        assert_eq!(super::slice_layout(420.,500.,true),(true,true));
+        assert_eq!(super::slice_layout(420.,260.,false),(true,true));
     }
 }

@@ -35,7 +35,7 @@ impl PreviewMode {
         }
     }
 }
-type PreviewKey = (usize, usize, Option<String>, [u32; 3]);
+type PreviewKey = (usize, usize, Option<String>, [u32; 3], [u32; 2]);
 pub struct Printer {
     bounds_3d: [f32; 4],
     contacts: std::collections::HashMap<u64, [f32; 2]>,
@@ -49,13 +49,14 @@ pub struct Printer {
     plan: Option<Arc<printing::Plan>>,
     busy: bool,
     generation: u64,
+    prepared_generation: u64,
     message: String,
     plate: usize,
     selected: Option<String>,
     preview: [f32; 4],
     scroll: ScrollHandle,
     views: std::collections::HashMap<usize, PreviewMode>,
-    renderer: super::printer_3d::Preview,
+    renderer: Option<super::printer_3d::Preview>,
     image_3d: Option<Arc<RenderImage>>,
     retired: Vec<Arc<RenderImage>>,
     error_3d: Option<String>,
@@ -64,6 +65,12 @@ pub struct Printer {
     last_3d: Option<PreviewKey>,
     request_3d: u64,
     minimum_3d: u64,
+}
+impl Drop for Printer {
+    fn drop(&mut self) {
+        #[cfg(target_family="wasm")]
+        super::print_web::cancelPrint();
+    }
 }
 fn button(id: &'static str, label: impl Into<SharedString>) -> Button {
     Button::new(id).label(label).small()
@@ -134,13 +141,14 @@ impl Printer {
             plan: None,
             busy: false,
             generation: 0,
+            prepared_generation: 0,
             message: String::new(),
             plate: 0,
             selected: None,
             preview: [0.; 4],
             scroll: ScrollHandle::new(),
             views: Default::default(),
-            renderer: super::printer_3d::Preview::new(),
+            renderer: None,
             image_3d: None,
             retired: Vec::new(),
             error_3d: None,
@@ -157,7 +165,7 @@ impl Printer {
                     .await;
                 if this
                     .update(cx, |this, cx| {
-                        if let Some((id, result)) = this.renderer.take() {
+                        if let Some((id, result)) = this.renderer.as_ref().and_then(|renderer| renderer.take()) {
                             if id < this.minimum_3d {
                                 return;
                             }
@@ -190,15 +198,17 @@ impl Printer {
         self.views
             .get(&self.plate)
             .copied()
-            .unwrap_or(PreviewMode::Both)
+            .unwrap_or(if cfg!(any(target_family="wasm", target_os="android")) {PreviewMode::Layout} else {PreviewMode::Both})
     }
     fn preview_3d(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
-        if let Some(plan) = self.plan.clone() {
+        if let Some(plan) = self.plan.clone().filter(|_| self.bounds_3d[2] > 0. && self.bounds_3d[3] > 0.) {
+            let size = super::printer_3d::render_size(self.bounds_3d[2], self.bounds_3d[3]);
             let key = (
                 Arc::as_ptr(&plan) as usize,
                 self.plate,
                 self.selected.clone(),
                 self.camera.map(f32::to_bits),
+                size,
             );
             if self.last_3d.as_ref() != Some(&key) {
                 if self
@@ -214,16 +224,17 @@ impl Printer {
                 if self
                     .last_3d
                     .as_ref()
-                    .is_none_or(|old| old.0 != key.0 || old.1 != key.1 || old.2 != key.2)
+                    .is_none_or(|old| old.0 != key.0 || old.1 != key.1 || old.2 != key.2 || old.4 != key.4)
                 {
                     self.minimum_3d = self.request_3d;
                 }
-                self.renderer.request(super::printer_3d::Request {
+                self.renderer.get_or_insert_with(super::printer_3d::Preview::new).request(super::printer_3d::Request {
                     id: self.request_3d,
                     plan,
                     plate: self.plate,
                     selected: self.selected.clone(),
                     camera: self.camera,
+                    size,
                 });
                 self.last_3d = Some(key);
                 self.error_3d = None;
@@ -235,13 +246,14 @@ impl Printer {
                 canvas(
                     |_, _, _| (),
                     move |b, _, _, cx| {
-                        let _ = weak.update(cx, |this, _| {
-                            this.bounds_3d = [
+                        let _ = weak.update(cx, |this, cx| {
+                            let bounds = [
                                 b.origin.x.into(),
                                 b.origin.y.into(),
                                 b.size.width.into(),
                                 b.size.height.into(),
-                            ]
+                            ];
+                            if this.bounds_3d != bounds { this.bounds_3d = bounds; cx.notify(); }
                         });
                     },
                 )
@@ -345,6 +357,7 @@ impl Printer {
         Ok(s)
     }
     fn apply(&mut self, cx: &mut Context<Self>) {
+        if self.busy { return; }
         match self.read_settings(cx) {
             Ok(settings) => {
                 self.settings = settings;
@@ -357,6 +370,10 @@ impl Printer {
         }
     }
     fn arrange(&mut self, cx: &mut Context<Self>) {
+        if self.busy { return; }
+        self.renderer = None;
+        self.last_3d = None;
+        if let Some(old) = self.image_3d.take() { self.retired.push(old); }
         self.atlas_dirty=false;
         self.busy = true;
         self.generation += 1;
@@ -380,6 +397,7 @@ impl Printer {
                 this.busy = false;
                 match result {
                     Ok(plan) => {
+                        this.prepared_generation = generation;
                         this.plate = this.plate.min(plan.plates.saturating_sub(1));
                         this.message = format!(
                             "{} parts · {} plates · {} warnings{}",
@@ -396,7 +414,7 @@ impl Printer {
                     }
                     Err(error) => {
                         this.message = error;
-                        this.plan = None;
+                        // Keep the last completed plate visible if preparation fails.
                     }
                 }
                 cx.notify();
@@ -487,6 +505,7 @@ impl Printer {
         .detach();
     }
     fn rotate(&mut self, axis: usize, cx: &mut Context<Self>) {
+        if self.busy { return; }
         if let Some(name) = self.selected.clone() {
             let turns = self.settings.rotations.entry(name).or_insert([0; 3]);
             turns[axis] = (turns[axis] + 1) % 4;
@@ -503,6 +522,7 @@ impl Render for Printer {
         if compact && self.show_settings {self.bounds_3d=[0.;4];}
         let dirty = self.atlas_dirty || self.read_settings(cx).map_or(true, |s| s != self.settings);
         let can_export = !self.busy
+            && self.prepared_generation == self.generation
             && !dirty
             && self
                 .plan
@@ -520,20 +540,6 @@ impl Render for Printer {
             .gap_1()
             .p_2()
             .bg(rgb(0x10171b));
-        settings = settings.child(button("preset-h3c", "Bambu Lab H3C · 330 × 320 × 325").disabled(self.busy).on_click(cx.listener(|this,_,window,cx| {
-            this.settings.h3c();
-            for i in 0..3 { this.fields[i].update(cx,|field,cx|field.set_value(this.settings.bed[i].to_string(),window,cx)); }
-            this.apply(cx);
-        })));
-        settings = settings.child(button("preset-h2d", "H2D · dual nozzle · 300 × 320 × 325").disabled(self.busy).on_click(cx.listener(|this,_,window,cx| {
-            this.settings.h2d();
-            for i in 0..3 { this.fields[i].update(cx,|field,cx|field.set_value(this.settings.bed[i].to_string(),window,cx)); }
-            this.apply(cx);
-        }))).child(button("preset-h2d-single", "H2D · single nozzle · 325 × 320 × 325").disabled(self.busy).on_click(cx.listener(|this,_,window,cx| {
-            this.settings.h2d_single_nozzle();
-            for i in 0..3 { this.fields[i].update(cx,|field,cx|field.set_value(this.settings.bed[i].to_string(),window,cx)); }
-            this.apply(cx);
-        })));
         for row in 0..4 {
             settings = settings.child(div().flex().gap_2().children((row * 2..row * 2 + 2).map(
                 |i| {
@@ -729,8 +735,8 @@ impl Render for Printer {
                 .absolute()
                 .size_full(),
             );
-        if let Some(plan) = &self.plan {
-            let b = plan.settings.bed;
+        {
+            let b = self.plan.as_ref().map_or(self.settings.bed, |plan| plan.settings.bed);
             let rect = super::slicing::image_rect(
                 [0., 0., self.preview[2], self.preview[3]],
                 [(b[0] * 10.) as u32, (b[1] * 10.) as u32],
@@ -765,9 +771,7 @@ impl Render for Printer {
                             .bg(rgb(0x233c44)),
                     );
             }
-            for part in plan
-                .parts
-                .iter()
+            for part in self.plan.iter().flat_map(|plan| plan.parts.iter())
                 .filter(|p| p.plate == self.plate && p.fits)
             {
                 let name = part.name.clone();
@@ -804,7 +808,8 @@ impl Render for Printer {
                     )),
             );
         }
-        let mode = self.mode();
+        let mode = if self.busy { PreviewMode::Layout } else { self.mode() };
+        if mode == PreviewMode::Layout { self.renderer = None; self.bounds_3d = [0.;4]; }
         let mut previews = div()
             .flex()
             .when(compact, |v| v.flex_col())
@@ -843,13 +848,37 @@ impl Render for Printer {
             warnings.extend(plan.warnings.iter().filter(|w|!w.contains("exceeds bed dimensions")).take(3).cloned());warnings.join("\n")
         }).unwrap_or_default();
         let plate_count = self.plan.as_ref().map_or(0, |p| p.plates);
+        let current_bed = self.settings.bed;
+        let preset = match current_bed {
+            [330., 320., 325.] => "H3C",
+            [300., 320., 325.] => "H2D dual nozzle",
+            [325., 320., 325.] => "H2D single nozzle",
+            _ => "Custom",
+        };
+        let weak = cx.entity().downgrade();
+        let preset_menu = button("printer-preset", format!("Printer: {preset} ▾"))
+            .disabled(self.busy).dropdown_menu(move |mut menu, _, _| {
+                for (label, bed) in [("H3C · 330 × 320 × 325 mm", [330.,320.,325.]), ("H2D dual nozzle · 300 × 320 × 325 mm", [300.,320.,325.]), ("H2D single nozzle · 325 × 320 × 325 mm", [325.,320.,325.])] {
+                    let weak = weak.clone();
+                    menu = menu.item(PopupMenuItem::new(label).checked(current_bed == bed)
+                        .on_click(move |_, window, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.settings.bed = bed;
+                                for i in 0..3 { this.fields[i].update(cx, |field,cx| field.set_value(bed[i].to_string(),window,cx)); }
+                                this.apply(cx);
+                            });
+                        }));
+                }
+                menu
+            });
         div().flex().flex_col().size_full().w(px(width)).min_w_0().min_h_0().overflow_hidden().gap_1().p_2().font_family("Fira Mono").text_size(px(11.)).text_color(rgb(0xd7e2e5)).bg(rgb(0x080d11))
             .child(div().flex().flex_wrap().gap_1().items_center().justify_between().child(div().text_size(px(16.)).child(if compact {"PRINTER"} else {"PRINTER / 9-HEAD BED PREPARATION"}))
                 .when(compact,|v|v.child(button("printer-settings",if self.show_settings {"Preview"} else {"Settings"}).on_click(cx.listener(|this,_,_,cx|{this.show_settings=!this.show_settings;cx.notify();}))))
                 .child(button("printer-3mf",if compact {"3MF…"} else {"3MF plate…"}).disabled(!can_export).on_click(cx.listener(|this,_,_,cx|this.export_3mf(cx))))
                 .child(button("printer-export",if compact {"ZIP…"} else {"Export set…"}).disabled(!can_export).on_click(cx.listener(|this,_,_,cx|this.export(cx)))))
-            .child(div().flex().flex_1().min_w_0().min_h_0().gap_2().when(!compact || self.show_settings,|v|v.child(settings))
-                .when(!compact || !self.show_settings,|v|v.child(div().flex().flex_col().flex_1().min_w_0().min_h_0().gap_1().child(previews)
+            .child(preset_menu)
+            .child(div().flex().when(compact, |v|v.flex_col()).flex_1().min_w_0().min_h_0().gap_2().when(!compact || self.show_settings,|v|v.child(settings.when(compact, |v|v.h(px(f32::from(window.viewport_size().height)*0.4)).flex_shrink_0())))
+                .child(div().flex().flex_col().flex_1().min_w_0().min_h_0().gap_1().child(previews)
                     .child(div().flex().flex_wrap().gap_2().items_center()
                         .child(button("printer-prev","← Plate").disabled(self.plate==0).on_click(cx.listener(|this,_,_,cx|{this.plate=this.plate.saturating_sub(1);this.selected=None;cx.notify();})))
                         .child(format!("{} / {}",if plate_count==0 {0}else{self.plate+1},plate_count))
@@ -857,7 +886,7 @@ impl Render for Printer {
                         .child(view_menu)
                         .when(mode!=PreviewMode::Layout,|v|v.child(button("printer-reset-3d","Reset 3D").on_click(cx.listener(|this,_,_,cx|{this.camera=[0.6,0.65,1.];cx.notify();})))))
                     .when(!warnings.is_empty(),|view|view.child(div().min_w_0().overflow_hidden().text_color(rgb(0xffad78)).child(warnings)))
-                    .child(div().text_color(rgb(0x81959f)).child("Supports, infill and adhesion are configured in your slicer. STL units: mm.")))))
+                    .child(div().text_color(rgb(0x81959f)).child("Supports, infill and adhesion are configured in your slicer. STL units: mm."))))
             .child(div().text_color(rgb(if dirty {0xffbb88}else{0xaac3cc})).child(if dirty {"Apply settings to update the layout.".to_owned()}else{self.message.clone()}))
     }
 }

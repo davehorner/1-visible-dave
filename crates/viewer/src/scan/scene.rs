@@ -77,6 +77,14 @@ pub struct ChamberScene {
     slice_materials: [u32; 3],
     has_cap: bool,
     sequence: u64,
+    picture_mask: Option<super::picture_mask::PictureMask>,
+}
+
+/// Extend the T support from inside its base to the moving horizontal arm.
+fn transverse_column(height: f32) -> glm::Mat4 {
+    let bottom=0.95;
+    let top=(height+0.12).max(bottom+0.24);
+    matrix([2.65,(bottom+top)*0.5,0.6],[0.24,top-bottom,0.24])
 }
 
 fn matrix(position: [f32; 3], scale: [f32; 3]) -> glm::Mat4 {
@@ -629,6 +637,7 @@ impl ChamberScene {
             slice_materials: [skin, skull, brain],
             has_cap: false,
             sequence: 0,
+            picture_mask: None,
         })
     }
 
@@ -695,6 +704,9 @@ impl ChamberScene {
         let p = super::slicing::world_position(self.registered_bounds, slices);
         [[p[0], 4.35, 0.65], [1.62, p[1], 0.6], [-1.6, 2.6, p[2]]]
     }
+    pub fn take_picture_mask(&mut self, sequence:u64) -> Option<[u64;576]> {
+        self.picture_mask.as_mut()?.take(sequence)
+    }
     pub fn geometry(
         &self,
         slices: super::slicing::Slices,
@@ -705,6 +717,7 @@ impl ChamberScene {
             bounds: self.registered_bounds,
             heads: self.heads(slices),
             visible,
+            occlusion: [0;576],
         }
     }
     /// The cap uses the same registered reslice pixels and physical bounds as the
@@ -929,6 +942,8 @@ impl ChamberScene {
                 transform = Some(matrix([0., p[1], 0.], [3.15, 0.018, 2.8]));
             } else if name == "scan-emitter" {
                 transform = Some(matrix([1.49, p[1], 0.6], [0.025, 0.22, 0.25]));
+            } else if name == "scanner-column" {
+                transform = Some(transverse_column(p[1]));
             } else if name == "scanner-arm" {
                 transform = Some(matrix([2.15, p[1], 0.6], [1.1, 0.18, 0.2]));
             } else if name == "scanner-eye" {
@@ -948,6 +963,9 @@ impl ChamberScene {
             }
         }
         self.host.render()?;
+        if self.picture_mask.is_none(){self.picture_mask=Some(super::picture_mask::PictureMask::new(&self.host.renderer.device));}
+        if let Some(mask)=&mut self.picture_mask {mask.enqueue(&self.host.renderer,self.host.scene.state.view_projection.into(),self.sequence);}
+
         self.host.renderer.device.poll(wgpu::PollType::Poll)?;
         self.ring.enqueue(
             &self.host.renderer.device,
@@ -967,6 +985,17 @@ impl ChamberScene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn transverse_support_stays_connected_to_the_moving_arm() {
+        for height in [1.2,2.5,4.5] {
+            let column=transverse_column(height);
+            let bottom=column*glm::vec4(0.,-0.5,0.,1.);
+            let top=column*glm::vec4(0.,0.5,0.,1.);
+            assert!((bottom.y-0.95).abs()<1e-5);
+            assert!(top.y>=height+0.09, "column must overlap the arm at every slice height");
+            assert!((top.x-2.65).abs()<1e-5);
+        }
+    }
     #[test]
     fn panel_thickness_closes_a_cut_surface() {
         let vertices = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]

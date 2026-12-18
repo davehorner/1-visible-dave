@@ -66,6 +66,7 @@ jobs:
         run: node --test scripts/test-cinema-layout.mjs scripts/test-worker-cancellation.mjs scripts/test-qr-camera.mjs
       - name: Test atlas print worker and 3MF packages
         run: |
+          node --test web/tests/print-transfer.test.mjs
           node scripts/test-print-worker.mjs dist/web
           python scripts/test-print-3mf.py inspection/h3c-worker/together.3mf inspection/h3c-worker/separate.3mf
       - name: Disable Jekyll processing

@@ -52,7 +52,7 @@ impl Default for Settings {
         Self {
             atlas_regions: Vec::new(),
             atlas_together: false,
-            bed: [220., 220., 250.],
+            bed: [330., 320., 325.],
             wall: 1.8,
             scale: 1.,
             gap: 5.,
@@ -698,11 +698,12 @@ fn prepare_scaled(
                 meshes,
                 removed: removed_specks,
             };
-            *snapshot
+            #[cfg(not(any(target_family="wasm", target_os="android")))]
+            { *snapshot
                 .skin_cache
                 .0
                 .lock()
-                .map_err(|_| "Skin cache unavailable")? = Some(result.clone());
+                .map_err(|_| "Skin cache unavailable")? = Some(result.clone()); }
             result
         };
         removed_specks = cached.removed;
@@ -882,6 +883,7 @@ fn prepare_scaled(
         // Rebuild the skin at a smaller anatomical scale; never shrink the requested wall.
         let mut fitted = settings;
         fitted.scale *= skin_fit * 0.995;
+        drop(parts);
         return prepare_scaled(snapshot, fitted, requested_scale, attempt + 1);
     }
     if settings.scale < requested_scale {
@@ -1143,7 +1145,10 @@ mod tests {
             brain: cube,
             clip: None,
         };
-        let restored = snapshot_from_bytes(&snapshot_bytes(&source).unwrap()).unwrap();
+        let bytes = snapshot_bytes(&source).unwrap();
+        assert!(bytes.starts_with(b"VDP1"));
+        assert!(snapshot_from_bytes(&bytes[..bytes.len()-1]).is_err());
+        let restored = snapshot_from_bytes(&bytes).unwrap();
         assert_eq!(restored.seed, source.seed);
         assert_eq!(restored.fracture_count, source.fracture_count);
         assert_eq!(restored.center_mm, source.center_mm);
@@ -1385,25 +1390,58 @@ struct WireSnapshot {
     skull: (Vec<[[f32; 3]; 2]>, Vec<u32>),
     brain: (Vec<[[f32; 3]; 2]>, Vec<u32>),
 }
+// Compact geometry transfer avoids allocating cloned meshes and large JSON arrays.
 pub fn snapshot_bytes(s: &Snapshot) -> Result<Vec<u8>, String> {
-    let mesh = |m: &RenderMesh| {
-        (
-            m.vertices.iter().map(|v| [v.position, v.normal]).collect(),
-            m.indices.clone(),
-        )
+    let metadata = serde_json::to_vec(&(s.fracture_count, s.center_mm, s.seed, s.clip)).map_err(|e|e.to_string())?;
+    let capacity = 8 + metadata.len() + [&s.skin, &s.skull, &s.brain].iter()
+        .map(|mesh| 8 + mesh.vertices.len() * 24 + mesh.indices.len() * 4).sum::<usize>();
+    let mut out = Vec::with_capacity(capacity);
+    out.extend_from_slice(b"VDP1");
+    out.extend_from_slice(&(metadata.len() as u32).to_le_bytes());
+    out.extend_from_slice(&metadata);
+    for mesh in [&s.skin, &s.skull, &s.brain] {
+        out.extend_from_slice(&(mesh.vertices.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(mesh.indices.len() as u32).to_le_bytes());
+        for vertex in &mesh.vertices {
+            for value in vertex.position.into_iter().chain(vertex.normal) { out.extend_from_slice(&value.to_le_bytes()); }
+        }
+        for index in &mesh.indices { out.extend_from_slice(&index.to_le_bytes()); }
+    }
+    Ok(out)
+}
+fn binary_snapshot(mut bytes: &[u8]) -> Result<Snapshot, String> {
+    fn take<'a>(bytes: &mut &'a [u8], len: usize) -> Result<&'a [u8], String> {
+        if len > bytes.len() { return Err("Truncated print geometry".into()); }
+        let (head, tail) = bytes.split_at(len); *bytes = tail; Ok(head)
+    }
+    fn word(bytes: &mut &[u8]) -> Result<u32, String> { Ok(u32::from_le_bytes(take(bytes,4)?.try_into().unwrap())) }
+    let len = word(&mut bytes)? as usize;
+    let (fracture_count, center_mm, seed, clip) = serde_json::from_slice(take(&mut bytes,len)?).map_err(|e|e.to_string())?;
+    let mut mesh = || -> Result<RenderMesh,String> {
+        let vertices = word(&mut bytes)? as usize;
+        let indices = word(&mut bytes)? as usize;
+        let length = vertices.checked_mul(24).and_then(|n| indices.checked_mul(4).and_then(|i|n.checked_add(i))).ok_or("Print geometry size overflow")?;
+        let mut data = take(&mut bytes,length)?;
+        let mut points = Vec::with_capacity(vertices);
+        for _ in 0..vertices {
+            let mut values = [0.;6];
+            for value in &mut values { *value = f32::from_bits(word(&mut data)?); }
+            points.push(nightshade_render::data::geometry::Vertex::new(glm::vec3(values[0],values[1],values[2]),glm::vec3(values[3],values[4],values[5])));
+        }
+        let mut faces = Vec::with_capacity(indices);
+        for _ in 0..indices {
+            let index = word(&mut data)?;
+            if index as usize >= vertices { return Err("Invalid print geometry index".into()); }
+            faces.push(index);
+        }
+        Ok(RenderMesh::new(points,faces))
     };
-    serde_json::to_vec(&WireSnapshot {
-        fracture_count: s.fracture_count,
-        center_mm: s.center_mm,
-        seed: s.seed,
-        clip: s.clip,
-        skin: mesh(&s.skin),
-        skull: mesh(&s.skull),
-        brain: mesh(&s.brain),
-    })
-    .map_err(|e| e.to_string())
+    let (skin,skull,brain) = (mesh()?,mesh()?,mesh()?);
+    if !bytes.is_empty() { return Err("Unexpected trailing print geometry".into()); }
+    Ok(Snapshot { fracture_count, center_mm, seed, clip, skin_cache: Default::default(), skin, skull, brain })
 }
 pub fn snapshot_from_bytes(bytes: &[u8]) -> Result<Snapshot, String> {
+    if let Some(data) = bytes.strip_prefix(b"VDP1") { return binary_snapshot(data); }
     let s: WireSnapshot = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     let mesh = |(vertices, indices): (Vec<[[f32; 3]; 2]>, Vec<u32>)| {
         RenderMesh::new(

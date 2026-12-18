@@ -106,27 +106,27 @@ public final class MainActivity extends android.app.NativeActivity {
         android.net.Uri uri=intent.getData();
         return intent.getBooleanExtra("scan",false) || (uri!=null && uri.getQueryParameterNames().contains("scan"));
     }
-    private final android.webkit.WebView[] referencePlayers=new android.webkit.WebView[2];
-    private final android.widget.PopupWindow[] referenceWindows=new android.widget.PopupWindow[2];
+    private final android.webkit.WebView[] referencePlayers=new android.webkit.WebView[4];
+    private final android.widget.PopupWindow[] referenceWindows=new android.widget.PopupWindow[4];
     private boolean referenceResumed;
-    private final int[][] referenceRects=new int[2][4];
-    private final boolean[] referenceVisible=new boolean[2];
-    private final String[] referenceCommands=new String[2];
+    private final int[][] referenceRects=new int[4][4];
+    private final boolean[] referenceVisible=new boolean[4];
+    private final String[] referenceCommands=new String[4];
     private static final java.util.concurrent.atomic.AtomicInteger referenceScroll=new java.util.concurrent.atomic.AtomicInteger();
     public static float takeReferenceScroll(){return referenceScroll.getAndSet(0)/1024f;}
     private static final java.util.concurrent.atomic.AtomicInteger referenceStart=new java.util.concurrent.atomic.AtomicInteger();
-    private static final java.util.concurrent.atomic.AtomicIntegerArray referenceStatuses=new java.util.concurrent.atomic.AtomicIntegerArray(2);
-    public static int referenceStatus(int index){return index>=0&&index<2?referenceStatuses.get(index):0;}
+    private static final java.util.concurrent.atomic.AtomicIntegerArray referenceStatuses=new java.util.concurrent.atomic.AtomicIntegerArray(4);
+    public static int referenceStatus(int index){return index>=0&&index<4?referenceStatuses.get(index):0;}
     public static int takeReferenceStart(){return referenceStart.getAndSet(0);}
     public final class ReferenceBridge {
         @android.webkit.JavascriptInterface public void started(int index){if(index>=0&&index<2)referenceStart.set(index+1);}
-        @android.webkit.JavascriptInterface public void status(int index,int status){if(index>=0&&index<2)referenceStatuses.set(index,status);}
+        @android.webkit.JavascriptInterface public void status(int index,int status){if(index>=0&&index<4)referenceStatuses.set(index,status);}
     }
     public static void referenceVideo(android.app.Activity activity,int index,int x,int y,int width,int height,boolean visible,String command,String html) {
-        MainActivity main=(MainActivity)activity;if(index<0||index>=2)return;
+        MainActivity main=(MainActivity)activity;if(index<0||index>=4)return;
         main.runOnUiThread(()->{
-            boolean ready=false;try{ready=new org.json.JSONObject(command).optBoolean("ready",false);}catch(org.json.JSONException ignored){}
-            main.referenceVisible[index]=visible&&ready;main.referenceCommands[index]=command;
+            boolean ready=false,audible=false;try{org.json.JSONObject state=new org.json.JSONObject(command);ready=state.optBoolean("ready",false);audible=state.optBoolean("running",false)&&state.optBoolean("audible",false);}catch(org.json.JSONException ignored){}
+            main.referenceVisible[index]=visible&&(ready||audible);main.referenceCommands[index]=command;
             main.referenceRects[index]=new int[]{x,y,width,height};
             if(!main.referenceResumed)return;
             android.webkit.WebView view=main.referencePlayers[index];
@@ -160,13 +160,14 @@ public final class MainActivity extends android.app.NativeActivity {
                 // NativeActivity owns the window surface; ordinary child views cannot draw
                 // above it. Each player needs its own Android window surface.
                 android.widget.PopupWindow popup=new android.widget.PopupWindow(view,width,height,false);
-                popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK));
+                popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
                 popup.setOutsideTouchable(false);popup.setClippingEnabled(true);popup.setTouchable(false);
                 view.setFocusable(false);view.setFocusableInTouchMode(false);view.setAlpha(0.5f);
                 main.referenceWindows[index]=popup;
                 view.loadDataWithBaseURL("https://"+main.getPackageName()+"/reference-player.html?index="+index,html,"text/html","utf-8",null);
             }
-            if(ready)main.showReferenceWindow(index);else {
+            view.setAlpha(ready?0.5f:0f);
+            if(ready||audible)main.showReferenceWindow(index);else {
                 main.referenceWindows[index].dismiss();
                 view.measure(android.view.View.MeasureSpec.makeMeasureSpec(width,android.view.View.MeasureSpec.EXACTLY),android.view.View.MeasureSpec.makeMeasureSpec(height,android.view.View.MeasureSpec.EXACTLY));
                 view.layout(0,0,width,height);
@@ -181,15 +182,15 @@ public final class MainActivity extends android.app.NativeActivity {
     }
     private void pauseReferencePlayers(){
         referenceResumed=false;
-        for(int i=0;i<2;i++){android.webkit.WebView view=referencePlayers[i];if(view!=null){
+        for(int i=0;i<4;i++){android.webkit.WebView view=referencePlayers[i];if(view!=null){
             view.evaluateJavascript("window.referenceCommand&&window.referenceCommand({running:false,audible:false,suspend:true})",null);
             referenceWindows[i].dismiss();
         }}
     }
-    private void removeReferencePlayer(){for(int i=0;i<2;i++){android.webkit.WebView view=referencePlayers[i];if(view!=null){referenceWindows[i].dismiss();view.loadUrl("about:blank");view.destroy();referencePlayers[i]=null;}}}
+    private void removeReferencePlayer(){for(int i=0;i<4;i++){android.webkit.WebView view=referencePlayers[i];if(view!=null){referenceWindows[i].dismiss();view.loadUrl("about:blank");view.destroy();referencePlayers[i]=null;}}}
     @Override protected void onResume(){
         super.onResume();referenceResumed=true;
-        for(int i=0;i<2;i++){android.webkit.WebView view=referencePlayers[i];if(view!=null&&referenceVisible[i]){
+        for(int i=0;i<4;i++){android.webkit.WebView view=referencePlayers[i];if(view!=null&&referenceVisible[i]){
             showReferenceWindow(i);view.evaluateJavascript("window.referenceCommand&&window.referenceCommand("+referenceCommands[i]+")",null);
         }}
     }

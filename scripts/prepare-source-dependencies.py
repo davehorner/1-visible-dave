@@ -53,8 +53,12 @@ def prepare_nightshade(verify_only):
                     target = temporary / relative
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(source, target)
-            run('git', '-c', 'core.longpaths=true', 'apply', '--reverse', str(patch), cwd=temporary)
-            run('git', '-c', 'core.longpaths=true', 'apply', '--reverse', '--check', str(combined), cwd=temporary)
+            depth_patch = ROOT / 'vendor/patches/nightshade-picture-depth.patch'
+            depth_applied = subprocess.run(['git', 'apply', '--reverse', '--check', '--ignore-space-change', str(depth_patch)], cwd=temporary, capture_output=True)
+            if depth_applied.returncode == 0:
+                run('git', 'apply', '--reverse', '--ignore-space-change', str(depth_patch), cwd=temporary)
+            run('git', '-c', 'core.longpaths=true', 'apply', '--reverse', '--ignore-space-change', str(patch), cwd=temporary)
+            run('git', '-c', 'core.longpaths=true', 'apply', '--reverse', '--check', '--ignore-space-change', str(combined), cwd=temporary)
         print('Nightshade integration and full-material Adreno patch verified.', flush=True)
         return
     args = ['--verify-only'] if verify_only else []
@@ -85,6 +89,18 @@ def prepare(verify_only=False):
 
     prepare_pd_audio(verify_only)
     prepare_nightshade(verify_only)
+    # Presentation-only depth access used for wall video occlusion.
+    for checkout, filename in [
+        (ROOT.parent / 'gpui-nightshade', 'gpui-nightshade-picture-depth.patch'),
+        (ROOT.parent / 'gpui-nightshade/upstream/nightshade', 'nightshade-picture-depth.patch'),
+    ]:
+        patch = ROOT / 'vendor/patches' / filename
+        applied = subprocess.run(['git', 'apply', '--reverse', '--check', '--ignore-space-change', str(patch)], cwd=checkout, capture_output=True)
+        if applied.returncode:
+            run('git', 'apply', '--check', '--ignore-space-change', str(patch), cwd=checkout)
+            if verify_only:
+                raise SystemExit(f'{filename} has not been applied')
+            run('git', 'apply', '--ignore-space-change', str(patch), cwd=checkout)
     mobile = ROOT / 'vendor/gpui-mobile'
     patch = ROOT / 'vendor/patches/gpui-mobile-gpui-03.patch'
     applied = subprocess.run(['git', 'apply', '--reverse', '--check', str(patch)], cwd=mobile, capture_output=True)

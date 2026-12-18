@@ -14,13 +14,13 @@ pub fn run_print_job(
 ) -> Result<Vec<u8>, wasm_bindgen::JsValue> {
     let run = || -> Result<Vec<u8>, String> {
         if archive {
-            let plan = serde_json::from_slice(input).map_err(|e| e.to_string())?;
+            let plan = serde_json::from_slice(input).map_err(|e| format!("Could not read the prepared plate: {e}"))?;
             if let Some(plate) = settings.strip_prefix("3mf:") {
                 printing::three_mf(&plan, plate.parse().map_err(|_| "Invalid plate")?)
             } else { printing::archive(&plan) }
         } else {
-            let snapshot = printing::snapshot_from_bytes(input)?;
-            let settings = serde_json::from_str(settings).map_err(|e| e.to_string())?;
+            let snapshot = printing::snapshot_from_bytes(input).map_err(|e| format!("Could not read print geometry: {e}"))?;
+            let settings = serde_json::from_str(settings).map_err(|e| format!("Could not read printer settings: {e}"))?;
             serde_json::to_vec(&printing::prepare(&snapshot, settings)?).map_err(|e| e.to_string())
         }
     };
