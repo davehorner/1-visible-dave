@@ -52,6 +52,10 @@ jobs:
           --public-url "/${{ github.event.repository.name }}/"
       - name: Test GPU readiness retries
         run: node --test web/tests/gpu-readiness.test.mjs
+      - name: Verify bundled UI icons
+        run: python scripts/update-ui-icons.py --check
+      - name: Test reference video loading and overlays
+        run: node --test web/tests/reference-player.test.mjs web/tests/reference-overlay.test.mjs
       - name: Test on-demand help
         run: node scripts/test-pd-help.mjs
       - name: Test embedded Pd audio loading and recovery

@@ -113,6 +113,9 @@ failed player or a loading timeout, and disappear after successful loading/playb
 Unavailable players are hidden so their C/S/T images and slice interactions are
 restored. Other available players can continue; if both fail, the panels return
 to the compact DICOM layout. External YouTube links remain available.
+Loading players initialize invisibly, even when their slot is partly clipped.
+They leave the underlying MRI and its touch controls available; a player overlay
+appears only once ready and fully inside the reference panel's visible area.
 There is no media download, custom stream extraction, or bundled video. Browser
 restrictions may require pressing Play in a YouTube player after an early start request.
 

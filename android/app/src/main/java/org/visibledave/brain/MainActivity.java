@@ -125,7 +125,8 @@ public final class MainActivity extends android.app.NativeActivity {
     public static void referenceVideo(android.app.Activity activity,int index,int x,int y,int width,int height,boolean visible,String command,String html) {
         MainActivity main=(MainActivity)activity;if(index<0||index>=2)return;
         main.runOnUiThread(()->{
-            main.referenceVisible[index]=visible;main.referenceCommands[index]=command;
+            boolean ready=false;try{ready=new org.json.JSONObject(command).optBoolean("ready",false);}catch(org.json.JSONException ignored){}
+            main.referenceVisible[index]=visible&&ready;main.referenceCommands[index]=command;
             main.referenceRects[index]=new int[]{x,y,width,height};
             if(!main.referenceResumed)return;
             android.webkit.WebView view=main.referencePlayers[index];
@@ -164,7 +165,11 @@ public final class MainActivity extends android.app.NativeActivity {
                 main.referenceWindows[index]=popup;
                 view.loadDataWithBaseURL("https://"+main.getPackageName()+"/reference-player.html?index="+index,html,"text/html","utf-8",null);
             }
-            main.showReferenceWindow(index);
+            if(ready)main.showReferenceWindow(index);else {
+                main.referenceWindows[index].dismiss();
+                view.measure(android.view.View.MeasureSpec.makeMeasureSpec(width,android.view.View.MeasureSpec.EXACTLY),android.view.View.MeasureSpec.makeMeasureSpec(height,android.view.View.MeasureSpec.EXACTLY));
+                view.layout(0,0,width,height);
+            }
             view.evaluateJavascript("window.referenceCommand&&window.referenceCommand("+command+")",null);
         });
     }

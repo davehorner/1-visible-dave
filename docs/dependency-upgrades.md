@@ -130,6 +130,15 @@ dependency preparation applies it to the pinned SDK. Run
 `node --test scripts/test-pd-audio.mjs` after staging to check asset resolution,
 download retry and audio-context recovery.
 
+The WASM app uses a synchronous `icon_assets!` bundle containing only icons
+referenced by the viewer, Pd editor and their shared controls. The SDK's default
+browser source downloads `/assets/icons`
+on demand and returns an error while waiting, which caused repeated per-frame
+errors on this project-path deployment. Regenerate `ui_assets.rs` after changing
+the icon SDK with `python scripts/update-ui-icons.py`; CI verifies the catalog
+with `--check`. `cargo test -p brain-viewer --lib ui_assets_tests` checks that
+every selected icon loads immediately as SVG without network requests.
+
 
 The exact sibling SDK revisions are recorded in `scripts/source-dependencies.json`.
 Run `python scripts/prepare-source-dependencies.py` after cloning with submodules.

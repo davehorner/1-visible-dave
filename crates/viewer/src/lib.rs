@@ -12,6 +12,10 @@ mod export;
 mod touch;
 mod drag;
 mod ui;
+#[cfg(any(target_family = "wasm", test))]
+mod ui_assets;
+#[cfg(test)]
+mod ui_assets_tests;
 mod qr_pairing;
 mod qr_ui;
 mod render_mode;
@@ -178,7 +182,7 @@ pub fn start() {
     wasm_bindgen_futures::spawn_local(async {
         if web_recovery::ready().await {
             gpui_platform::web_init();
-            let application=gpui_platform::single_threaded_web().with_assets(gpui_kit::assets::Assets::new(""));
+            let application=gpui_platform::single_threaded_web().with_assets(ui_assets::UiAssets);
             #[cfg(feature="pd-editor")]
             gpui_pd::retain_application(application.run_embedded(open_window));
             #[cfg(not(feature="pd-editor"))]

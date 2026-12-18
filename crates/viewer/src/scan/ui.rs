@@ -34,7 +34,7 @@ impl Chamber {
                 return true;
             }
             for axis in 0..3 {
-                if self.reference.read(cx).at(axis, cx).is_none() && self.pick_mri(axis, position, false, cx) {
+                if !self.reference.read(cx).covers(axis, cx) && self.pick_mri(axis, position, false, cx) {
                     self.touch_id = Some(event.id);
                     self.dragging = Some(Drag::Dicom(axis));
                     return true;

@@ -145,6 +145,9 @@ impl ReferenceVideo {
             .filter(|&i| !self.players[i].read(cx).failed)
             .map(|i| self.players[i].clone())
     }
+    pub fn covers(&self, axis: usize, cx: &App) -> bool {
+        self.at(axis, cx).is_some_and(|p| p.read(cx).host.presented)
+    }
     pub fn hide(&mut self, cx: &mut App) {
         for p in &self.players {
             p.update(cx, |p, _| p.host.hide());
@@ -309,7 +312,8 @@ impl VideoSurface {
 impl Render for VideoSurface {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.entity().downgrade();
-        div().size_full().relative().bg(rgb(0x080d12)).child(div().absolute().inset_0().flex().items_center().justify_center().text_size(px(11.)).child(self.error.clone().unwrap_or_else(||format!("Loading reference video {}…",self.index+1))))
+        // Initialize the player without replacing the underlying MRI while it loads.
+        div().size_full().relative()
             .child(canvas(|_,_,_|(),move |b,_,window,cx|{
                 let _=weak.update(cx,|this,cx|{
                     this.painted=Instant::now();
@@ -317,7 +321,7 @@ impl Render for VideoSurface {
                     let clip=window.content_mask().bounds;
                     let fits=f32::from(b.size.width)>=200.&&f32::from(b.size.height)>=200.&&f32::from(b.origin.y)>=32.&&f32::from(b.origin.y+b.size.height)<=f32::from(window.viewport_size().height)
                         &&clip.contains(&b.origin)&&clip.contains(&b.bottom_right());
-                    if !fits {this.host.hide();return;}
+                    let present=this.status==1&&fits;
                     #[cfg(any(windows,target_os="macos"))]
                     if this.host.view.is_none()&&!this.creating&&this.error.is_none(){
                         use wry::raw_window_handle::HasWindowHandle;
@@ -329,8 +333,8 @@ impl Render for VideoSurface {
                             let _=this.update(cx,|this,cx|{this.creating=false;match result{Ok(view)=>this.host.view=Some(view),Err(e)=>this.error=Some(format!("YouTube unavailable: {e}"))}cx.notify();});
                         }).detach();return;
                     }
-                    if !this.creating&&this.error.is_none(){let command=serde_json::json!({"running":this.running,"audible":this.audible,"suspend":false}).to_string();
-                        match this.host.show(b,window,&command){
+                    if !this.creating&&this.error.is_none(){let command=serde_json::json!({"running":this.running&&present,"audible":this.audible&&present,"suspend":!present,"ready":present}).to_string();
+                        match this.host.show(b,window,&command,present){
                             Ok(())=>{if this.status==0 {this.loading_since.get_or_insert_with(Instant::now);}}
                             Err(e)=>this.error=Some(e),
                         }
@@ -370,6 +374,7 @@ fn player_status(index: usize) -> usize {
 struct Host {
     index: usize,
     visible: bool,
+    presented: bool,
     bounds: Option<[i32; 4]>,
     command: String,
     #[cfg(any(windows, target_os = "macos"))]
@@ -380,6 +385,7 @@ impl Host {
         Self {
             index,
             visible: false,
+            presented: false,
             bounds: None,
             command: String::new(),
             #[cfg(any(windows, target_os = "macos"))]
@@ -391,6 +397,7 @@ impl Host {
         b: Bounds<Pixels>,
         window: &mut Window,
         command: &str,
+        present: bool,
     ) -> Result<(), String> {
         let rect = [
             f32::from(b.origin.x).round() as i32,
@@ -407,8 +414,8 @@ impl Host {
                 view.set_bounds(native_bounds(b))
                     .map_err(|e| e.to_string())?;
             }
-            if !self.visible {
-                view.set_visible(true).map_err(|e| e.to_string())?;
+            if self.presented != present {
+                view.set_visible(present).map_err(|e| e.to_string())?;
             }
             {
                 view.evaluate_script(&format!("window.referenceCommand?.({command})"))
@@ -423,6 +430,7 @@ impl Host {
             rect[2],
             rect[3],
             command,
+            present,
         );
         #[cfg(target_os = "android")]
         android_update(self.index, rect, true, window.scale_factor(), command)?;
@@ -437,6 +445,7 @@ impl Host {
             return Err("Use Open in YouTube on this platform".into());
         }
         self.visible = true;
+        self.presented = present;
         self.bounds = Some(rect);
         self.command = command.into();
         Ok(())
@@ -465,6 +474,7 @@ impl Host {
             );
         }
         self.visible = false;
+        self.presented = false;
         self.command.clear();
         self.bounds = None;
     }
@@ -563,7 +573,7 @@ mod web {
  window.addEventListener('message',e=>{if(e.origin!==location.origin)return;const i=e.data?.index;if((i!==0&&i!==1)||frames.get(i)?.contentWindow!==e.source)return;if(e.data.type==='scan-reference-start')pending=i+1;if(e.data.type==='scan-reference-status')statuses[i]=e.data.status;});
  export function referenceStatus(i){return statuses[i]||0;}
  export function referenceStart(){const i=pending;pending=0;return i;}
- export function showReference(i,x,y,w,h,json){
+ export function showReference(i,x,y,w,h,json,ready){
   let frame=frames.get(i);if(!frame){frame=document.createElement('iframe');frame.title='Reference video '+(i+1);frame.src=new URL('reference-player.html?index='+i,document.baseURI).href;
    frame.allow='autoplay; encrypted-media; picture-in-picture; fullscreen';frame.allowFullscreen=true;frame.referrerPolicy='strict-origin-when-cross-origin';
    const host=document.createElement('div');host.style.cssText='position:fixed;z-index:10000;overflow-y:scroll;overflow-x:hidden;scrollbar-width:none;overscroll-behavior:contain;background:#080d12';
@@ -574,7 +584,7 @@ mod web {
    let last=0,initialized=false;requestAnimationFrame(()=>{host.scrollTop=100000;last=host.scrollTop;initialized=true;});
    host.addEventListener('scroll',()=>{if(!initialized||host.style.display==='none')return;const top=host.scrollTop;scrollDelta+=top-last;last=top;if(top<1000||top>199000){last=100000;host.scrollTop=last;}});
    frame.onload=()=>{frame.contentWindow.postMessage({type:'scan-reference-command',state:JSON.parse(frame.command)},location.origin);};}
-  frame.command=json;Object.assign(frame.scrollHost.style,{display:'block',left:x+'px',top:y+'px',width:w+'px',height:h+'px'});frame.style.height=h+'px';
+  frame.command=json;Object.assign(frame.scrollHost.style,{display:'block',visibility:ready?'visible':'hidden',pointerEvents:ready?'auto':'none',left:x+'px',top:y+'px',width:w+'px',height:h+'px'});frame.style.height=h+'px';
   frame.contentWindow.postMessage({type:'scan-reference-command',state:JSON.parse(json)},location.origin);
  }
  export function hideReference(i,remove){const f=frames.get(i);if(!f)return;f.contentWindow.postMessage({type:'scan-reference-command',state:{running:false,audible:false,suspend:true}},location.origin);f.scrollHost.style.display='none';if(remove){f.scrollHost.remove();frames.delete(i);}}
@@ -583,7 +593,7 @@ mod web {
  "#)]
     extern "C" {
         #[wasm_bindgen(js_name=showReference)]
-        pub fn show(i: u32, x: i32, y: i32, w: i32, h: i32, command: &str);
+        pub fn show(i: u32, x: i32, y: i32, w: i32, h: i32, command: &str, ready: bool);
         #[wasm_bindgen(js_name=hideReference)]
         pub fn hide(i: u32, remove: bool);
         #[wasm_bindgen(js_name=referenceScroll)]
