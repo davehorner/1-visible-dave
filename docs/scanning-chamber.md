@@ -83,10 +83,15 @@ the rendered images, and checks regeneration at the loop boundary:
 ```powershell
 cargo test -p brain-viewer --lib scan
 cargo test -p brain-viewer --lib scan_rerolls -- --ignored --nocapture
+cargo test -p brain-viewer --lib scan_room_surfaces_cull -- --ignored --nocapture
 ```
 
 The GPU check writes `inspection/scan-fracture-a.png` and
 `inspection/scan-fracture-b.png` for visual comparison.
+
+The floor and back wall, including the floor grid and wall ribs, are single-sided
+surfaces facing into the room. Their backs are culled so they do not obscure the
+anatomy when viewed from underneath or behind the room.
 
 ## Reference videos
 
@@ -105,6 +110,9 @@ players pause and mute; there is no background YouTube audio.
 
 YouTube controls, branding and ads remain intact. Fallback links appear only for a
 failed player or a loading timeout, and disappear after successful loading/playback.
+Unavailable players are hidden so their C/S/T images and slice interactions are
+restored. Other available players can continue; if both fail, the panels return
+to the compact DICOM layout. External YouTube links remain available.
 There is no media download, custom stream extraction, or bundled video. Browser
 restrictions may require pressing Play in a YouTube player after an early start request.
 
@@ -127,7 +135,32 @@ player-initiated starts, and error recovery. Rust tests verify randomized unique
 
 Android device verification and the Adreno shader workaround are recorded in [android-scan-test.md](android-scan-test.md).
 
-Scrolling over the reference players scrolls the Scan page. Browser embeds use
+Chrome on the Moto g 5G / Adreno 619 rejected the full PBR mesh
+pipelines with `CreateGraphicsPipelines failed with VK_ERROR_UNKNOWN`, leaving
+black frames beneath the S/T/C overlays. The full shader fix reads material
+fields directly from storage and gives the reveal helpers only their required
+fields, avoiding copies and by-value arguments of the large `Material` record.
+PBR, transparency, skinning, reveal clipping and lighting remain enabled.
+The worker also stops submitting renders while all three readback slots are
+occupied, keeping GPU work bounded and retaining the matching presentation
+metadata until the images arrive on slower devices.
+The portable patch is `vendor/patches/nightshade-adreno-materials.patch`;
+source-dependency preparation applies it after the pinned SDK integration patch.
+Opaque, double-sided, transparent and skinned full pipeline compilation passed
+in isolated ADB/CDP tests. The final production WASM build was then served over
+ADB reverse to Chrome on the phone: `?scan&materials=full` reached LIVE and
+animated beyond startup without injected shaders or mesh pipeline errors.
+The desktop GPU fracture regression, 15 scan unit tests, WASM check and clean
+pinned-source patch preparation checks passed. Evidence is under
+`inspection/phone-scan-full-fixed.png` and `inspection/phone-full-fixed-log.json`.
+The deployed website has not yet been updated; extended phone stability remains
+outside this smoke test. An earlier injected test without render backpressure
+crashed and another stalled on its first frame.
+
+The Scan page fits the available height, keeping the chamber and bottom controls
+visible. Reference panels scroll independently when their contents need more
+space, including the official players' minimum sizes on phones and short windows.
+Scrolling over the reference players scrolls that panel area. Browser embeds use
 native scroll chaining around the official iframe; native desktop forwards wheel
 events and Android forwards vertical swipes while ordinary taps stay with YouTube.
 

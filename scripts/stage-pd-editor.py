@@ -1,6 +1,7 @@
 """Stage browser support from the exact gpui-pd source selected by Cargo.lock."""
 from pathlib import Path
 import json
+import hashlib
 import shutil
 import subprocess
 
@@ -26,7 +27,7 @@ for name, path in files.items():
     target.parent.mkdir(parents=True, exist_ok=True)
     if name == 'help-source.json':
         target.write_text(json.dumps({'enabled': True, 'release': json.loads(path.read_text(encoding='utf-8'))}), encoding='utf-8')
-    elif name in ('web/editor-host.js', 'web/pd-worklet.js'):
+    elif name.startswith('web/'):
         text = path.read_text(encoding='utf-8')
         for old, new in [('./engine/pd-engine.wasm', '../../pd-runtime/engine/pd-engine.wasm'),
                          ('./engine/pd-engine.js', '../../pd-runtime/engine/pd-engine.js'),
@@ -35,4 +36,9 @@ for name, path in files.items():
         target.write_text(text, encoding='utf-8', newline='\n')
     else:
         shutil.copy2(path, target)
+engine = root / 'web/pd-runtime/engine/pd-engine.wasm'
+(output / 'build-info.json').write_text(json.dumps({'assets': [{
+    'file': 'web/engine/pd-engine.wasm',
+    'sha256': hashlib.sha256(engine.read_bytes()).hexdigest(),
+}]}), encoding='utf-8')
 print(f"Staged {len(files)} editor assets from gpui-pd {packages[0]['version']}")

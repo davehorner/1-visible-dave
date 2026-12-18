@@ -1,0 +1,60 @@
+diff --git a/web/editor-host.js b/web/editor-host.js
+index 4680ad2..cc74ffb 100644
+--- a/web/editor-host.js
++++ b/web/editor-host.js
+@@ -88,12 +88,17 @@ let outgoing=[];
+ let initialExample=null;
+ let editorActive=true, dspRequested=false;
+ function resumeAudio(){
+-  if(context&&editorActive&&dspRequested)void context.resume().then(()=>{if(context.state==='running'&&engineLoaded)log('DSP on');}).catch(error=>log(`Audio: ${error.message??error}`));
++  const audio=context;
++  if(audio&&audio.state!=='closed'&&editorActive&&dspRequested)void audio.resume().then(()=>{if(context===audio&&audio.state==='running'&&engineLoaded)log('DSP on');}).catch(error=>{if(context===audio&&audio.state!=='closed')log(`Audio: ${error.message??error}`);});
++}
++function suspendAudio(){
++  const audio=context;
++  if(audio&&audio.state!=='closed')void audio.suspend().then(()=>{if(context===audio){wasm?.editor_command('meters-reset','');log('DSP off');}}).catch(error=>{if(context===audio&&audio.state!=='closed')log(`Audio: ${error.message??error}`);});
+ }
+ export function setEditorActive(active){
+   editorActive=active;
+   if(!active)dspRequested=false;
+-  if(!active&&context)void context.suspend().then(()=>{wasm.editor_command('meters-reset','');log('DSP off');});
++  if(!active)suspendAudio();
+ }
+ function presetKey(file){return `gpui-pd-file-v1:${globalThis.location?.pathname??new URL(globalThis.location?.href??'https://local/').pathname}:${file.sha256}:${file.path}`;}
+ function restorePresets(files){return files.map(file=>{
+@@ -111,6 +116,7 @@ function waitFor(type){
+   });
+ }
+ async function initAudio(){
++  if(context?.state==='closed'){context=null;node=null;engineLoaded=false;libraryMounted=false;}
+   if(context)return;
+   context=new AudioContext();resumeAudio();
+   try {
+@@ -142,7 +148,7 @@ async function initAudio(){
+     };
+     node.onprocessorerror=()=>{log('Pd AudioWorklet stopped unexpectedly. Reload the page to restart.');pending?.reject(new Error('AudioWorklet failed'));};
+     await ready;outputGain=context.createGain();outputGain.gain.value=outputMuted?0:outputVolume;node.connect(outputGain);outputGain.connect(context.destination);
+-  } catch(error){await context.close();context=null;node=null;throw error;}
++  } catch(error){const audio=context;context=null;node=null;engineLoaded=false;libraryMounted=false;await audio?.close().catch(()=>{});throw error;}
+ }
+ async function loadPatch(document){
+   document=takePendingDocument(outgoing,document);
+@@ -344,7 +350,7 @@ export const editorHost={
+     if(command==='sync'){post({type:'sync',document:JSON.parse(argument),revision:++revision});return;}
+     if(command==='stop'){
+       scriptSchedule.cancel();dspRequested=false;
+-      if(context)void context.suspend().then(()=>{wasm?.editor_command('meters-reset','');log('DSP off');});
++      suspendAudio();
+       return;
+     }
+     if(command==='script'){
+diff --git a/web/engine-module-cache.js b/web/engine-module-cache.js
+index ea7171a..c5693a1 100644
+--- a/web/engine-module-cache.js
++++ b/web/engine-module-cache.js
+@@ -8,4 +8,4 @@ export function engineModule(){return compiled??=(async()=>{
+  const wasmModule=response.headers?.get('Content-Type')?.split(';')[0]==='application/wasm'?await WebAssembly.compileStreaming(response):await WebAssembly.compile(await response.arrayBuffer());
+  const workletUrl=new URL('./pd-worklet.js',import.meta.url);if(version)workletUrl.searchParams.set('v',version);
+  return {wasmModule,workletUrl};
+-})();}
++})().catch(error=>{compiled=undefined;throw error;});}

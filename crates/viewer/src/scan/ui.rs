@@ -34,7 +34,7 @@ impl Chamber {
                 return true;
             }
             for axis in 0..3 {
-                if self.reference.read(cx).at(axis).is_none() && self.pick_mri(axis, position, false, cx) {
+                if self.reference.read(cx).at(axis, cx).is_none() && self.pick_mri(axis, position, false, cx) {
                     self.touch_id = Some(event.id);
                     self.dragging = Some(Drag::Dicom(axis));
                     return true;
@@ -148,7 +148,7 @@ impl Chamber {
     fn dicom_panel(&self, axis: usize, cx: &mut Context<Self>) -> Div {
         let weak = cx.entity().downgrade();
         let active = self.controls.lock().unwrap().slices.is_some() && self.slices.active == axis;
-        let video = self.reference.read(cx).at(axis);
+        let video = self.reference.read(cx).at(axis, cx);
         div()
             .flex()
             .flex_col()
@@ -452,7 +452,7 @@ impl Render for Chamber {
                     .text_color(rgb(0x91a4ae))
                     .child("Drag S / T / C heads: slice · Right-drag: orbit · Wheel: zoom"),
             );
-        let reference_visible = self.reference.read(cx).video();
+        let reference_visible = self.reference.read(cx).video(cx);
         let stacked = f32::from(window.viewport_size().width) < 430.;
         let mut side = div()
             .flex()
@@ -479,6 +479,9 @@ impl Render for Chamber {
                 .h_full()
                 .flex_shrink_0()
                 .border_l_1();
+            if reference_visible {
+                side = side.min_h(px(550.));
+            }
         }
         let panel = |axis, cx: &mut Context<Self>| {
             let p = self.dicom_panel(axis, cx);
@@ -510,6 +513,21 @@ impl Render for Chamber {
             }
             side = side.child(dicoms);
         }
+        // Keep reference/video minimum sizes inside their own scroll area so
+        // they cannot push the chamber controls below the window.
+        let mut references = div()
+            .id("scan-reference-panels")
+            .overflow_y_scroll()
+            .track_scroll(&self.page_scroll)
+            .min_h_0();
+        if narrow {
+            references = references.w_full().flex_1();
+        } else {
+            references = references
+                .w(px(if reference_visible { 424. } else { 252. }))
+                .h_full()
+                .flex_shrink_0();
+        }
         let mut body = div()
             .flex()
             .flex_1()
@@ -518,18 +536,11 @@ impl Render for Chamber {
             .border_color(rgb(0x273139));
         if narrow {
             body = body.flex_col();
-            if reference_visible {
-                viewport = viewport.min_h(px(180.)).flex_shrink_0();
-                body = body.min_h(px(if stacked { 950. } else { 730. }));
-            }
-        } else if reference_visible {
-            body = body.min_h(px(550.));
         }
-        body = body.child(viewport).child(side);
+        body = body.child(viewport).child(references.child(side));
         div()
             .id("scan-page")
-            .overflow_y_scroll()
-            .track_scroll(&self.page_scroll)
+            .overflow_hidden()
             .size_full()
             .flex()
             .flex_col()
@@ -547,6 +558,7 @@ impl Render for Chamber {
                     .justify_between()
                     .items_center()
                     .h(px(24.))
+                    .flex_shrink_0()
                     .child(div().text_size(px(14.)).child("DAVE / SCANNING CHAMBER"))
                     .child(div().text_color(accent).child(if self.error.is_some() {
                         "RENDER ERROR"
@@ -568,6 +580,7 @@ impl Render for Chamber {
                     .gap_1()
                     .items_center()
                     .flex_wrap()
+                    .flex_shrink_0()
                     .child(
                         button(
                             "scan-play",
@@ -684,6 +697,7 @@ impl Render for Chamber {
                 div()
                     .flex()
                     .gap_1()
+                    .flex_shrink_0()
                     .children(scene::PHASES.iter().enumerate().map(|(i, name)| {
                         div()
                             .id(ElementId::Name(format!("scan-phase-{i}").into()))

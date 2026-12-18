@@ -8,8 +8,61 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import re
+import shutil
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def prepare_pd_audio(verify_only):
+    checkout = ROOT.parent / 'gpui-pd'
+    patch = ROOT / 'vendor/patches/gpui-pd-audio-retry.patch'
+    applied = subprocess.run(['git', 'apply', '--reverse', '--check', str(patch)], cwd=checkout, capture_output=True)
+    if applied.returncode == 0:
+        return
+    run('git', 'apply', '--check', str(patch), cwd=checkout)
+    if verify_only:
+        raise SystemExit('Pd audio retry patch has not been applied')
+    run('git', 'apply', str(patch), cwd=checkout)
+
+
+def prepare_nightshade(verify_only):
+    sdk = ROOT.parent / 'gpui-nightshade'
+    checkout = sdk / 'upstream/nightshade'
+    patch = ROOT / 'vendor/patches/nightshade-adreno-materials.patch'
+    applied = checkout.is_dir() and subprocess.run(
+        ['git', 'apply', '--reverse', '--check', str(patch)], cwd=checkout, capture_output=True,
+    ).returncode == 0
+    if applied:
+        pinned = subprocess.check_output(
+            ['git', 'ls-tree', 'HEAD', 'upstream/nightshade'], cwd=sdk, text=True,
+        ).split()[2]
+        actual = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=checkout, text=True).strip()
+        if actual != pinned:
+            raise SystemExit(f'Wrong Nightshade revision: expected {pinned}, found {actual}')
+        # Verify the SDK's prerequisite patch against a temporary copy with our
+        # additional patch removed. Never undo changes in the user's checkout.
+        combined = sdk / 'patches/nightshade/combined.patch'
+        with tempfile.TemporaryDirectory(prefix='dave-nightshade-') as directory:
+            temporary = Path(directory)
+            paths = set(re.findall(r'^\+\+\+ b/(.+)$', combined.read_text() + '\n' + patch.read_text(), re.MULTILINE))
+            for relative in paths:
+                source = checkout / relative
+                if source.is_file():
+                    target = temporary / relative
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(source, target)
+            run('git', '-c', 'core.longpaths=true', 'apply', '--reverse', str(patch), cwd=temporary)
+            run('git', '-c', 'core.longpaths=true', 'apply', '--reverse', '--check', str(combined), cwd=temporary)
+        print('Nightshade integration and full-material Adreno patch verified.', flush=True)
+        return
+    args = ['--verify-only'] if verify_only else []
+    run(sys.executable, str(sdk / 'scripts/prepare.py'), *args)
+    run('git', 'apply', '--check', str(patch), cwd=checkout)
+    if verify_only:
+        raise SystemExit('Nightshade full-material Adreno patch has not been applied')
+    run('git', 'apply', str(patch), cwd=checkout)
 
 
 def run(*args, cwd=ROOT, **kwargs):
@@ -30,8 +83,8 @@ def prepare(verify_only=False):
             raise SystemExit(f'{name}: expected {pin["revision"]}, found {revision}; update the checkout or pin explicitly')
         print(f'{name}: {revision}', flush=True)
 
-    args = ['--verify-only'] if verify_only else []
-    run(sys.executable, str(ROOT.parent / 'gpui-nightshade/scripts/prepare.py'), *args)
+    prepare_pd_audio(verify_only)
+    prepare_nightshade(verify_only)
     mobile = ROOT / 'vendor/gpui-mobile'
     patch = ROOT / 'vendor/patches/gpui-mobile-gpui-03.patch'
     applied = subprocess.run(['git', 'apply', '--reverse', '--check', str(patch)], cwd=mobile, capture_output=True)

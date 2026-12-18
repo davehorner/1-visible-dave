@@ -40,6 +40,9 @@ pub fn take_scroll() -> f32 {
     }
 }
 const PLACEMENTS: [[usize; 2]; 6] = [[0, 1], [1, 0], [0, 2], [2, 0], [1, 2], [2, 1]];
+fn player_failed(error: bool, previous: bool, status: usize, timed_out: bool) -> bool {
+    error || status == 2 || status >= 1000 || timed_out || (previous && status == 0)
+}
 fn random(state: &mut u64) -> u64 {
     *state ^= *state << 13;
     *state ^= *state >> 7;
@@ -132,13 +135,14 @@ impl ReferenceVideo {
             });
         }
     }
-    pub fn video(&self) -> bool {
-        self.enabled
+    pub fn video(&self, cx: &App) -> bool {
+        self.enabled && self.players.iter().any(|p| !p.read(cx).failed)
     }
-    pub fn at(&self, axis: usize) -> Option<Entity<VideoSurface>> {
+    pub fn at(&self, axis: usize, cx: &App) -> Option<Entity<VideoSurface>> {
         self.enabled
             .then(|| self.slots.iter().position(|&s| s == axis))
             .flatten()
+            .filter(|&i| !self.players[i].read(cx).failed)
             .map(|i| self.players[i].clone())
     }
     pub fn hide(&mut self, cx: &mut App) {
@@ -270,14 +274,13 @@ impl VideoSurface {
                     .update(cx, |this, cx| {
                         let status = player_status(this.index);
                         this.status=status;
-                        this.failed = this.error.is_some()
-                            || status == 2 || status>=1000
-                            || (status == 0
+                        this.failed = player_failed(this.error.is_some(), this.failed, status,
+                            status == 0
                                 && this.host.visible
                                 && this
                                     .loading_since
                                     .is_some_and(|s| s.elapsed() > Duration::from_secs(20)));
-                        if this.painted.elapsed() > Duration::from_millis(850) {
+                        if this.failed || this.painted.elapsed() > Duration::from_millis(850) {
                             this.host.hide();
                         }
                         cx.notify();
@@ -310,7 +313,10 @@ impl Render for VideoSurface {
             .child(canvas(|_,_,_|(),move |b,_,window,cx|{
                 let _=weak.update(cx,|this,cx|{
                     this.painted=Instant::now();
-                    let fits=f32::from(b.size.width)>=200.&&f32::from(b.size.height)>=200.&&f32::from(b.origin.y)>=32.&&f32::from(b.origin.y+b.size.height)<=f32::from(window.viewport_size().height);
+                    if this.failed {this.host.hide();return;}
+                    let clip=window.content_mask().bounds;
+                    let fits=f32::from(b.size.width)>=200.&&f32::from(b.size.height)>=200.&&f32::from(b.origin.y)>=32.&&f32::from(b.origin.y+b.size.height)<=f32::from(window.viewport_size().height)
+                        &&clip.contains(&b.origin)&&clip.contains(&b.bottom_right());
                     if !fits {this.host.hide();return;}
                     #[cfg(any(windows,target_os="macos"))]
                     if this.host.view.is_none()&&!this.creating&&this.error.is_none(){
@@ -324,7 +330,10 @@ impl Render for VideoSurface {
                         }).detach();return;
                     }
                     if !this.creating&&this.error.is_none(){let command=serde_json::json!({"running":this.running,"audible":this.audible,"suspend":false}).to_string();
-                        if let Err(e)=this.host.show(b,window,&command){this.error=Some(e);}
+                        match this.host.show(b,window,&command){
+                            Ok(())=>{if this.status==0 {this.loading_since.get_or_insert_with(Instant::now);}}
+                            Err(e)=>this.error=Some(e),
+                        }
                     }
                 });
             }).absolute().size_full())
@@ -643,7 +652,18 @@ fn android_take_start() -> Result<i32, String> {
 }
 #[cfg(test)]
 mod tests {
-    use super::{PLACEMENTS, shuffle};
+    use super::{PLACEMENTS, shuffle, player_failed};
+    #[test]
+    fn unavailable_players_stay_hidden_until_ready() {
+        for status in [2, 1100, 1101, 1150, 1153] {
+            assert!(player_failed(false, false, status, false));
+        }
+        assert!(player_failed(true, false, 1, false));
+        assert!(player_failed(false, false, 0, true));
+        assert!(player_failed(false, true, 0, false), "hiding a timed-out host must not restart its overlay");
+        assert!(!player_failed(false, true, 1, false), "a ready player may recover");
+        assert!(!player_failed(false, false, 0, false), "initial loading is not failure");
+    }
     #[test]
     fn random_moves_always_change_and_never_share_a_dicom_view() {
         let mut rng = 17;

@@ -54,6 +54,8 @@ jobs:
         run: node --test web/tests/gpu-readiness.test.mjs
       - name: Test on-demand help
         run: node scripts/test-pd-help.mjs
+      - name: Test embedded Pd audio loading and recovery
+        run: node --test scripts/test-pd-audio.mjs
       - name: Test music scheduling and late-join playback
         run: python scripts/test-midi-browser.py
       - name: Test cinema layout and reconstruction cancellation

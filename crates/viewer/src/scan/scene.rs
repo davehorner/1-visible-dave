@@ -16,6 +16,7 @@ use nightshade_render::{
 use std::f32::consts::{PI, TAU};
 
 pub const DURATION: f32 = 28.;
+pub const READBACK_CAPACITY: usize = 3;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Cue {
@@ -108,15 +109,22 @@ fn box_mesh(scene: &mut SingleViewHost, name: &str, material: u32, p: [f32; 3], 
     );
 }
 fn material(scene: &mut SingleViewHost, color: [f32; 3], metallic: f32, emissive: f32) -> u32 {
+    material_with_sides(scene, color, metallic, emissive, true)
+}
+fn material_with_sides(scene: &mut SingleViewHost, color: [f32; 3], metallic: f32, emissive: f32, double_sided: bool) -> u32 {
     scene.state.render_materials.add(Material {
         base_color: [color[0], color[1], color[2], 1.],
         metallic,
         roughness: if metallic > 0. { 0.3 } else { 0.55 },
         emissive_factor: color.map(|v| v * emissive),
-        double_sided: true,
+        double_sided,
         clearcoat_factor: if metallic > 0. { 0.5 } else { 0. },
         ..Default::default()
     })
+}
+
+fn single_sided_material(scene: &mut SingleViewHost, color: [f32; 3], metallic: f32, emissive: f32) -> u32 {
+    material_with_sides(scene, color, metallic, emissive, false)
 }
 
 /// Give the presentation panels an inner surface and close their cut edges.
@@ -238,7 +246,9 @@ impl ChamberScene {
         }
         let steel = material(&mut scene, [0.16, 0.21, 0.25], 0.75, 0.015);
         let dark = material(&mut scene, [0.025, 0.038, 0.047], 0.5, 0.03);
-        let floor = material(&mut scene, [0.065, 0.082, 0.095], 0.25, 0.02);
+        let floor = single_sided_material(&mut scene, [0.065, 0.082, 0.095], 0.25, 0.02);
+        let wall = single_sided_material(&mut scene, [0.025, 0.038, 0.047], 0.5, 0.03);
+        let surface_steel = single_sided_material(&mut scene, [0.16, 0.21, 0.25], 0.75, 0.015);
         let red = material(&mut scene, [1., 0.055, 0.018], 0.1, 4.);
         let white = material(&mut scene, [0.48, 0.72, 0.85], 0.1, 1.6);
         let skin = material(&mut scene, [0.58, 0.33, 0.21], 0.15, 0.025);
@@ -260,13 +270,15 @@ impl ChamberScene {
             ..Default::default()
         });
         box_mesh(&mut scene, "mri-cap", mri_material, [0.; 3], [0.; 3]);
-        box_mesh(&mut scene, "floor", floor, [0., -0.12, 0.], [16., 0.2, 16.]);
-        box_mesh(
+        // Open room surfaces face into the chamber; there is no solid box
+        // underside or rear face to obscure the anatomy when orbiting outside.
+        insert(&mut scene, "floor", nightshade_render::data::procedural_meshes::create_plane_mesh(1.), floor, matrix([0., -0.02, 0.], [16., 1., 16.]));
+        insert(
             &mut scene,
             "back-wall",
-            dark,
-            [0., 3., -4.],
-            [12., 6., 0.15],
+            nightshade_render::data::procedural_meshes::create_quad_mesh(1.),
+            wall,
+            matrix([0., 3., -3.925], [12., 6., 1.]),
         );
         box_mesh(
             &mut scene,
@@ -313,26 +325,26 @@ impl ChamberScene {
             [3.4, 0.12, 0.15],
         );
         for i in -5..=5 {
-            box_mesh(
+            insert(
                 &mut scene,
                 &format!("grid-x-{i}"),
-                steel,
-                [i as f32, 0.001, 0.],
-                [0.008, 0.006, 12.],
+                nightshade_render::data::procedural_meshes::create_plane_mesh(1.),
+                surface_steel,
+                matrix([i as f32, 0.004, 0.], [0.008, 1., 12.]),
             );
-            box_mesh(
+            insert(
                 &mut scene,
                 &format!("grid-z-{i}"),
-                steel,
-                [0., 0.001, i as f32],
-                [12., 0.006, 0.008],
+                nightshade_render::data::procedural_meshes::create_plane_mesh(1.),
+                surface_steel,
+                matrix([0., 0.004, i as f32], [12., 1., 0.008]),
             );
-            box_mesh(
+            insert(
                 &mut scene,
                 &format!("wall-rib-{i}"),
-                steel,
-                [i as f32, 3., -3.9],
-                [0.045, 6., 0.06],
+                nightshade_render::data::procedural_meshes::create_quad_mesh(1.),
+                surface_steel,
+                matrix([i as f32, 3., -3.87], [0.045, 6., 1.]),
             );
         }
         box_mesh(
@@ -593,7 +605,7 @@ impl ChamberScene {
             0,
             host.renderer.surface_format,
             AlphaMode::Opaque,
-            3,
+            READBACK_CAPACITY,
         )?;
         Ok(Self {
             host,
@@ -796,7 +808,7 @@ impl ChamberScene {
             self.sequence,
             self.host.renderer.surface_format,
             AlphaMode::Opaque,
-            3,
+            READBACK_CAPACITY,
         )?;
         Ok(())
     }

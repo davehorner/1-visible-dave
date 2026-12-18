@@ -815,6 +815,8 @@ impl Viewer {
         #[cfg(feature="scan")]
         tabs.push(Tab::new().label("Scan").on_click(cx.listener(|this,_,_,cx| {
             this.stop_cinema();this.cancel_view_calculation();this.renderer=None;
+            #[cfg(target_family="wasm")]
+            crate::web_recovery::set_view_url("scan");
             this.scan=Some(cx.new(crate::scan::Chamber::new));cx.notify();
         })));
         div().min_w_0().w_full().rounded_lg().bg(rgb(0x101d2e)).border_1().border_color(rgb(0x26364c))

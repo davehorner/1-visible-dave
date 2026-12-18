@@ -198,7 +198,12 @@ async fn worker_async(
             c.cloud,
             key,
         );
-        if last_rendered != Some(state) {
+        // Slow GPUs must finish a readback before accepting more render work.
+        // Otherwise submissions grow without bound, and presentation metadata
+        // expires before its matching frame reaches the UI.
+        if last_rendered != Some(state)
+            && chamber.ring.in_flight() < scene::READBACK_CAPACITY
+        {
             chamber.resize(c.size[0], c.size[1])?;
             chamber.render(time, c.yaw, c.pitch, c.zoom, c.cloud)?;
             let presentation = Presentation {
@@ -447,6 +452,49 @@ mod gpu_tests {
             }
             assert!(Instant::now() < deadline, "scan GPU readback timed out");
             std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    #[test]
+    #[ignore = "requires a GPU adapter; verifies room surfaces disappear from behind"]
+    fn scan_room_surfaces_cull_their_backs() {
+        use nightshade_render::components::render_world::{MeshName, Visible};
+        let mut scene = scene::ChamberScene::new(320, 240).unwrap();
+        scene.host.scene.settings.unlit_mode = true;
+        scene.host.scene.settings.bloom_enabled = false;
+        let entities = scene.host.scene.scene_world.query_ref::<&MeshName>().iter()
+            .map(|(entity, name)| (entity, name.0.clone())).collect::<Vec<_>>();
+        let mut sequence = 0;
+        for floor in [true, false] {
+            scene.host.target = if floor {
+                nalgebra_glm::vec3(0., -0.02, 0.)
+            } else {
+                nalgebra_glm::vec3(0., 3., -3.925)
+            };
+            scene.host.distance = 8.;
+            for front in [true, false] {
+                scene.host.yaw = if floor || front { 0. } else { std::f32::consts::PI };
+                scene.host.pitch = if floor { if front { 0.7 } else { -0.7 } } else { 0. };
+                let mut images = Vec::new();
+                for show in [false, true] {
+                    for (entity, name) in &entities {
+                        let belongs = if floor { name == "floor" || name.starts_with("grid-") }
+                            else { name == "back-wall" || name.starts_with("wall-rib-") };
+                        // Keep another draw installed so the empty-room reference
+                        // still executes the geometry pass and clears its targets.
+                        scene.host.scene.scene_world.set(*entity, Visible(name == "pedestal" || show && belongs));
+                    }
+                    scene.host.render().unwrap();
+                    scene.ring.enqueue(&scene.host.renderer.device, &scene.host.renderer.queue,
+                        scene.host.renderer.external_output.as_ref().unwrap(), sequence).unwrap();
+                    sequence += 1;
+                    images.push(frame(&mut scene).rgba);
+                }
+                if front {
+                    assert!(images[0] != images[1], "room surface must remain visible from the front (floor={floor})");
+                } else {
+                    assert!(images[0] == images[1], "room surface must not obscure the view from behind (floor={floor}); differing bytes={}", images[0].iter().zip(&images[1]).filter(|(a,b)|a!=b).count());
+                }
+            }
         }
     }
     #[test]

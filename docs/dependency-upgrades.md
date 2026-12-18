@@ -121,6 +121,15 @@ Browser assets are staged from Cargo's resolved SDK checkout, including every
 support JavaScript module and the pinned help settings. Android PD open/save and
 printer export use separate activity request codes (6410, 6411 and 6412).
 
+The embedded browser host rewrites engine imports in every staged JavaScript
+module, including `engine-module-cache.js`, to the shared `pd-runtime` assets.
+Staging also writes the engine hash metadata expected by that loader. The
+tracked `gpui-pd-audio-retry.patch` clears failed compilation requests for retry
+and prevents closed or replaced audio contexts from emitting stale errors;
+dependency preparation applies it to the pinned SDK. Run
+`node --test scripts/test-pd-audio.mjs` after staging to check asset resolution,
+download retry and audio-context recovery.
+
 
 The exact sibling SDK revisions are recorded in `scripts/source-dependencies.json`.
 Run `python scripts/prepare-source-dependencies.py` after cloning with submodules.
