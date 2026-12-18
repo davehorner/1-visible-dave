@@ -61,6 +61,7 @@ env_logger = { version = "0.11", default-features = false }
 wry = "0.58.2"
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
 e_midi = { version = "=0.4.0", default-features = false, features = ["audio-ipc", "network"] }
 
 [target.'cfg(not(any(target_os = "windows", target_os = "android", target_family = "wasm")))'.dependencies]

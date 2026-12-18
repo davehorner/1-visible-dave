@@ -34,7 +34,7 @@ impl Chamber {
                 return true;
             }
             for axis in 0..3 {
-                if !self.reference.read(cx).covers(axis, cx) && self.pick_mri(axis, position, false, cx) {
+                if self.pick_mri(axis, position, false, cx) {
                     self.touch_id = Some(event.id);
                     self.dragging = Some(Drag::Dicom(axis));
                     return true;
@@ -452,6 +452,9 @@ impl Render for Chamber {
                     .text_color(rgb(0x91a4ae))
                     .child("Drag S / T / C heads: slice · Right-drag: orbit · Wheel: zoom"),
             );
+        viewport = viewport.when_some(self.reference.read(cx).at(3, cx), |view, video| {
+            view.child(div().absolute().size_full().child(video))
+        });
         let reference_visible = self.reference.read(cx).video(cx);
         let stacked = f32::from(window.viewport_size().width) < 430.;
         let mut side = div()

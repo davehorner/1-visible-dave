@@ -1,6 +1,6 @@
 <!doctype html>
 <html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="strict-origin-when-cross-origin">
-<style>html,body,#player{margin:0;border:0;width:100%;height:100%;overflow:hidden;background:#080d12}#notice{color:#cbd9df;font:12px system-ui;margin:12px}iframe{display:block}</style></head>
+<style>html,body,#player{margin:0;border:0;width:100%;height:100%;overflow:hidden;background:#080d12}#notice{color:#cbd9df;font:12px system-ui;margin:12px}iframe{display:block;pointer-events:none}</style></head>
 <body><div id="notice">Loading YouTube…</div><div id="player"></div>
 <script>
 'use strict';
@@ -55,7 +55,7 @@ window.addEventListener('pagehide',()=>{saveMain();clearTimers();if(ready)player
 document.addEventListener('visibilitychange',()=>{if(document.hidden){saveMain();clearTimers();if(ready){player.pauseVideo();player.mute();}state={...state,suspend:true};}});
 setInterval(()=>{if(ready&&state.running&&state.audible&&!state.suspend&&player.getPlayerState()===1)saveMain();},1000);
 window.onYouTubeIframeAPIReady=()=>{
- player=new YT.Player('player',{width:'100%',height:'100%',videoId,playerVars:{autoplay:0,playsinline:1,controls:1,origin:location.origin},events:{
+ player=new YT.Player('player',{width:'100%',height:'100%',videoId,playerVars:{autoplay:0,playsinline:1,controls:0,disablekb:1,fs:0,origin:location.origin},events:{
  onReady:()=>{ready=true;report(1);document.getElementById('notice').remove();const pending=state;state={running:false,audible:false,suspend:true};window.referenceCommand(pending);},
  onStateChange:event=>{
   if(event.data===1)report(1);

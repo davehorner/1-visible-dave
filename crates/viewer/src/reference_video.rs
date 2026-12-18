@@ -1,6 +1,6 @@
 //! Two official YouTube players mixed and moved only inside Scan.
 use gpui::{prelude::*, *};
-use gpui_kit::component::{Sizable, button::Button};
+use gpui_kit::component::{Sizable, button::Button, menu::{DropdownMenu, PopupMenuItem}};
 use std::{
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
@@ -39,9 +39,16 @@ pub fn take_scroll() -> f32 {
         std::mem::take(&mut *SCROLL.lock().unwrap())
     }
 }
-const PLACEMENTS: [[usize; 2]; 6] = [[0, 1], [1, 0], [0, 2], [2, 0], [1, 2], [2, 1]];
+const PLACEMENTS: [[usize; 2]; 12] = [[0, 1], [1, 0], [0, 2], [2, 0], [1, 2], [2, 1], [3, 0], [0, 3], [3, 1], [1, 3], [3, 2], [2, 3]];
 fn player_failed(error: bool, previous: bool, status: usize, timed_out: bool) -> bool {
     error || status == 2 || status >= 1000 || timed_out || (previous && status == 0)
+}
+fn inside_clip(bounds: Bounds<Pixels>, clip: Bounds<Pixels>) -> bool {
+    // Content masks use exclusive edges; full-size players share those edges.
+    f32::from(bounds.origin.x) >= f32::from(clip.origin.x) - 1.
+        && f32::from(bounds.origin.y) >= f32::from(clip.origin.y) - 1.
+        && f32::from(bounds.right()) <= f32::from(clip.right()) + 1.
+        && f32::from(bounds.bottom()) <= f32::from(clip.bottom()) + 1.
 }
 fn random(state: &mut u64) -> u64 {
     *state ^= *state << 13;
@@ -49,9 +56,10 @@ fn random(state: &mut u64) -> u64 {
     *state ^= *state << 17;
     *state
 }
-fn shuffle(slots: [usize; 2], rng: &mut u64) -> [usize; 2] {
-    let previous = PLACEMENTS.iter().position(|s| *s == slots).unwrap_or(0);
-    PLACEMENTS[(previous + 1 + random(rng) as usize % 5) % 6]
+fn shuffle(slots: [usize; 2], rng: &mut u64, all: bool) -> [usize; 2] {
+    let choices = &PLACEMENTS[..if all { 12 } else { 6 }];
+    let candidates: Vec<_> = choices.iter().copied().filter(|s| *s != slots).collect();
+    candidates[random(rng) as usize % candidates.len()]
 }
 pub struct ReferenceVideo {
     players: [Entity<VideoSurface>; 2],
@@ -59,6 +67,7 @@ pub struct ReferenceVideo {
     running: bool,
     active: usize,
     slots: [usize; 2],
+    all: bool,
     rng: u64,
     clock: Instant,
     next_move: f32,
@@ -88,7 +97,7 @@ impl ReferenceVideo {
                             changed = true;
                         }
                         if this.enabled && now >= this.next_move {
-                            this.slots = shuffle(this.slots, &mut this.rng);
+                            this.slots = shuffle(this.slots, &mut this.rng, this.all);
                             this.next_move = now + 12. + (random(&mut this.rng) % 13) as f32;
                             changed = true;
                         }
@@ -119,7 +128,8 @@ impl ReferenceVideo {
             enabled: true,
             running: false,
             active: 0,
-            slots: [1, 0],
+            slots: [3, 0],
+            all: true,
             rng: seed,
             clock: Instant::now(),
             next_move: 16.,
@@ -145,9 +155,6 @@ impl ReferenceVideo {
             .filter(|&i| !self.players[i].read(cx).failed)
             .map(|i| self.players[i].clone())
     }
-    pub fn covers(&self, axis: usize, cx: &App) -> bool {
-        self.at(axis, cx).is_some_and(|p| p.read(cx).host.presented)
-    }
     pub fn hide(&mut self, cx: &mut App) {
         for p in &self.players {
             p.update(cx, |p, _| p.host.hide());
@@ -156,6 +163,27 @@ impl ReferenceVideo {
 }
 impl Render for ReferenceVideo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let weak = cx.entity().downgrade();
+        let all = self.all;
+        let shuffle_menu = Button::new("reference-shuffle")
+            .label(if all { "Shuffle: All ▾" } else { "Shuffle: DICOM ▾" }).small()
+            .dropdown_menu(move |mut menu, _, _| {
+                for (value, label) in [(true, "All"), (false, "DICOM views")] {
+                    let weak = weak.clone();
+                    menu = menu.item(PopupMenuItem::new(label).checked(all == value)
+                        .on_click(move |_, _, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.all = value;
+                                this.enabled = true;
+                                this.slots = shuffle(this.slots, &mut this.rng, value);
+                                this.next_move = this.clock.elapsed().as_secs_f32() + 16.;
+                                this.configure(cx);
+                                cx.notify();
+                            });
+                        }));
+                }
+                menu
+            });
         div()
             .flex()
             .flex_col()
@@ -197,17 +225,7 @@ impl Render for ReferenceVideo {
                                 cx.notify();
                             })),
                     )
-                    .child(
-                        Button::new("reference-shuffle")
-                            .label("Shuffle")
-                            .small()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.enabled = true;
-                                this.slots = shuffle(this.slots, &mut this.rng);
-                                this.configure(cx);
-                                cx.notify();
-                            })),
-                    )
+                    .child(shuffle_menu)
                     .child(
                         Button::new("reference-next")
                             .label("Next track")
@@ -228,7 +246,7 @@ impl Render for ReferenceVideo {
                     self.active + 1
                 )
             } else {
-                "Reference videos / click Video or a player to start".into()
+                "Reference videos / click Video to start".into()
             }))
             .child(div().text_color(rgb(0xffad78)).children((0..2).filter_map(|i| {
                 let status=self.players[i].read(cx).status;
@@ -320,7 +338,7 @@ impl Render for VideoSurface {
                     if this.failed {this.host.hide();return;}
                     let clip=window.content_mask().bounds;
                     let fits=f32::from(b.size.width)>=200.&&f32::from(b.size.height)>=200.&&f32::from(b.origin.y)>=32.&&f32::from(b.origin.y+b.size.height)<=f32::from(window.viewport_size().height)
-                        &&clip.contains(&b.origin)&&clip.contains(&b.bottom_right());
+                        &&inside_clip(b,clip);
                     let present=this.status==1&&fits;
                     #[cfg(any(windows,target_os="macos"))]
                     if this.host.view.is_none()&&!this.creating&&this.error.is_none(){
@@ -415,6 +433,9 @@ impl Host {
                     .map_err(|e| e.to_string())?;
             }
             if self.presented != present {
+                #[cfg(windows)]
+                native_opacity(view, if present {128} else {0})?;
+                #[cfg(not(windows))]
                 view.set_visible(present).map_err(|e| e.to_string())?;
             }
             {
@@ -459,6 +480,9 @@ impl Host {
             let _ = v.evaluate_script(
                 "window.referenceCommand?.({running:false,audible:false,suspend:true})",
             );
+            #[cfg(windows)]
+            let _ = native_opacity(v,0);
+            #[cfg(not(windows))]
             let _ = v.set_visible(false);
         }
         #[cfg(target_family = "wasm")]
@@ -562,7 +586,27 @@ fn create_native(b: Bounds<Pixels>, parent: &Parent, index: usize) -> Result<wry
         use wry::WebViewBuilderExtWindows;
         builder.with_https_scheme(true)
     };
-    builder.build_as_child(parent).map_err(|e| e.to_string())
+    let view = builder.build_as_child(parent).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        native_opacity(&view, 0)?;
+        // A disabled child cannot take mouse, keyboard, or tab focus from GPUI.
+        use wry::WebViewExtWindows;
+        unsafe { let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(view.hwnd(), false); }
+        view.set_visible(true).map_err(|e| e.to_string())?;
+    }
+    Ok(view)
+}
+#[cfg(windows)]
+fn native_opacity(view: &wry::WebView, alpha: u8) -> Result<(), String> {
+    use wry::WebViewExtWindows;
+    use windows::Win32::{Foundation::COLORREF, UI::WindowsAndMessaging::*};
+    unsafe {
+        let hwnd = view.hwnd();
+        let style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        SetWindowLongW(hwnd, GWL_EXSTYLE, style | (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE).0 as i32);
+        SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA).map_err(|e| e.to_string())
+    }
 }
 #[cfg(target_family = "wasm")]
 mod web {
@@ -574,7 +618,7 @@ mod web {
  export function referenceStatus(i){return statuses[i]||0;}
  export function referenceStart(){const i=pending;pending=0;return i;}
  export function showReference(i,x,y,w,h,json,ready){
-  let frame=frames.get(i);if(!frame){frame=document.createElement('iframe');frame.title='Reference video '+(i+1);frame.src=new URL('reference-player.html?index='+i,document.baseURI).href;
+  let frame=frames.get(i);if(!frame){frame=document.createElement('iframe');frame.title='Reference video '+(i+1);frame.tabIndex=-1;frame.src=new URL('reference-player.html?index='+i,document.baseURI).href;
    frame.allow='autoplay; encrypted-media; picture-in-picture; fullscreen';frame.allowFullscreen=true;frame.referrerPolicy='strict-origin-when-cross-origin';
    const host=document.createElement('div');host.style.cssText='position:fixed;z-index:10000;overflow-y:scroll;overflow-x:hidden;scrollbar-width:none;overscroll-behavior:contain;background:#080d12';
    // A native scroll ancestor receives scroll chaining even from YouTube's cross-origin iframe.
@@ -584,7 +628,7 @@ mod web {
    let last=0,initialized=false;requestAnimationFrame(()=>{host.scrollTop=100000;last=host.scrollTop;initialized=true;});
    host.addEventListener('scroll',()=>{if(!initialized||host.style.display==='none')return;const top=host.scrollTop;scrollDelta+=top-last;last=top;if(top<1000||top>199000){last=100000;host.scrollTop=last;}});
    frame.onload=()=>{frame.contentWindow.postMessage({type:'scan-reference-command',state:JSON.parse(frame.command)},location.origin);};}
-  frame.command=json;Object.assign(frame.scrollHost.style,{display:'block',visibility:ready?'visible':'hidden',pointerEvents:ready?'auto':'none',left:x+'px',top:y+'px',width:w+'px',height:h+'px'});frame.style.height=h+'px';
+  frame.command=json;Object.assign(frame.scrollHost.style,{display:'block',visibility:'visible',opacity:ready?'0.5':'0',pointerEvents:'none',left:x+'px',top:y+'px',width:w+'px',height:h+'px'});frame.style.height=h+'px';
   frame.contentWindow.postMessage({type:'scan-reference-command',state:JSON.parse(json)},location.origin);
  }
  export function hideReference(i,remove){const f=frames.get(i);if(!f)return;f.contentWindow.postMessage({type:'scan-reference-command',state:{running:false,audible:false,suspend:true}},location.origin);f.scrollHost.style.display='none';if(remove){f.scrollHost.remove();frames.delete(i);}}
@@ -662,6 +706,15 @@ fn android_take_start() -> Result<i32, String> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn players_aligned_with_clip_edges_are_visible() {
+        use gpui::{Bounds, point, px, size};
+        let clip = Bounds::new(point(px(694.), px(134.)), size(px(204.), px(267.)));
+        assert!(super::inside_clip(clip, clip));
+        let mut clipped = clip;
+        clipped.origin.y += px(2.);
+        assert!(!super::inside_clip(clipped, clip));
+    }
     use super::{PLACEMENTS, shuffle, player_failed};
     #[test]
     fn unavailable_players_stay_hidden_until_ready() {
@@ -680,14 +733,25 @@ mod tests {
         let mut slots = [0, 1];
         let mut seen = std::collections::HashSet::new();
         for _ in 0..100 {
-            let next = shuffle(slots, &mut rng);
+            let next = shuffle(slots, &mut rng, false);
+            assert_ne!(next, slots);
+            assert_ne!(next[0], next[1]);
+            assert!(PLACEMENTS[..6].contains(&next));
+            seen.insert(next);
+            slots = next;
+        }
+        assert_eq!(seen.len(), 6);
+        seen.clear();
+        for _ in 0..300 {
+            let next = shuffle(slots, &mut rng, true);
             assert_ne!(next, slots);
             assert_ne!(next[0], next[1]);
             assert!(PLACEMENTS.contains(&next));
             seen.insert(next);
             slots = next;
         }
-        assert_eq!(seen.len(), 6);
+        assert_eq!(seen.len(), 12);
+        assert!(shuffle([3, 0], &mut rng, false).iter().all(|s| *s < 3));
     }
 }
 

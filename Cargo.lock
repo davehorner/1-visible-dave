@@ -1301,6 +1301,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+ "windows 0.62.2",
  "wry",
  "zeroconf",
  "zip",

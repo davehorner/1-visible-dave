@@ -161,7 +161,8 @@ public final class MainActivity extends android.app.NativeActivity {
                 // above it. Each player needs its own Android window surface.
                 android.widget.PopupWindow popup=new android.widget.PopupWindow(view,width,height,false);
                 popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK));
-                popup.setOutsideTouchable(false);popup.setClippingEnabled(true);
+                popup.setOutsideTouchable(false);popup.setClippingEnabled(true);popup.setTouchable(false);
+                view.setFocusable(false);view.setFocusableInTouchMode(false);view.setAlpha(0.5f);
                 main.referenceWindows[index]=popup;
                 view.loadDataWithBaseURL("https://"+main.getPackageName()+"/reference-player.html?index="+index,html,"text/html","utf-8",null);
             }

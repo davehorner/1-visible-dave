@@ -22,5 +22,6 @@ fn main() {
             "-Wl,--stack,16777216"
         };
         println!("cargo:rustc-link-arg-bin=visible-dave={flag}");
+        println!("cargo:rustc-link-arg-examples={flag}");
     }
 }
