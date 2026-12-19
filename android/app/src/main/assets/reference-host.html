@@ -1,0 +1,20 @@
+<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}iframe{position:absolute;border:0;pointer-events:none;transform-origin:0 0}</style></head><body><script>
+'use strict';
+const frames=new Map();
+window.referenceUpdate=function(updates){
+ for(const u of updates){
+  let frame=frames.get(u.index);
+  if(!frame){
+   if(!u.visible)continue;
+   frame=document.createElement('iframe');frame.tabIndex=-1;frame.allow='autoplay; encrypted-media';
+   frame.src="https://org.visibledave.brain/reference-player.html?index="+u.index;
+   frame.onload=()=>{if(frame.contentWindow.referenceCommand)frame.contentWindow.referenceCommand(frame.command);};
+   frames.set(u.index,frame);document.body.append(frame);
+  }
+  frame.command=u.visible?u.state:{running:false,audible:false,suspend:true};
+  Object.assign(frame.style,{left:u.x+'px',top:u.y+'px',width:u.width+'px',height:u.height+'px',opacity:u.visible&&u.state.ready?'0.5':'0'});
+  frame.contentWindow.referenceCommand?.(frame.command);
+ }
+};
+window.referencePause=function(){for(const frame of frames.values()){frame.style.opacity='0';frame.contentWindow.referenceCommand?.({running:false,audible:false,suspend:true});}};
+</script></body></html>

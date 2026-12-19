@@ -32,7 +32,7 @@ async function compiledWorkerModule() {
 export function reportViewCacheHit() {
     console.info('Visible Dave reused cached view; no reconstruction worker');
 }
-export async function runReconstruction(model, threshold, stl, cut, filename, slices, preparing, cutaway) {
+export async function runReconstruction(model, threshold, stl, cut, filename, slices, preparing, cutaway, forcePreview=false) {
     const epoch = jobEpoch;
     const module = await compiledWorkerModule();
     if (epoch !== jobEpoch) throw new Error('Calculation cancelled');
@@ -76,10 +76,11 @@ export async function runReconstruction(model, threshold, stl, cut, filename, sl
                 } catch (error) { finish(String(error)); }
             };
             timer = setTimeout(() => finish('Reconstruction timed out; retry the model'), 300000);
-            worker.postMessage({module, model, threshold, stl, cut, slices, cutaway, preview: !stl && phonePreview()});
+            worker.postMessage({module, model, threshold, stl, cut, slices, cutaway, preview: !stl && (forcePreview || phonePreview())});
         } catch (error) { finish(String(error)); }
     });
 }
+export function runScanPreview(model,threshold){return runReconstruction(model,threshold,false,0,"",false,false,"",true);}
 export function reportViewerMemory(bytes) {
     console.info('Visible Dave viewer WASM memory MiB=' + (bytes / 1048576).toFixed(1));
 }
@@ -93,6 +94,8 @@ extern "C" {
     fn run(model: &str, threshold: f32, stl: bool, cut: f32, filename: &str, slices: bool, preparing: bool, cutaway: &str) -> js_sys::Promise;
     #[wasm_bindgen(js_name = finishPreparation)]
     pub fn finish_preparation();
+    #[wasm_bindgen(js_name=runScanPreview)]
+    fn scan_preview(model:&str,threshold:f32)->js_sys::Promise;
     #[wasm_bindgen(js_name=cancelReconstruction)]
     pub fn cancel_reconstruction();
     #[wasm_bindgen(js_name = reportViewCacheHit)]
@@ -162,6 +165,15 @@ pub async fn reconstruct_prepared(model: Model, threshold: f32, slices: bool, pr
         dimensions_mm: geometry[..3].try_into()?,
         center_mm: geometry[3..].try_into()?,
     }, volume))
+}
+
+/// Scan geometry is always a display preview, built away from the UI/DICOM loop.
+pub async fn reconstruct_scan_preview(threshold:f32)->anyhow::Result<Mesh> {
+    let model=serde_json::to_string(&Model::All)?;
+    let result=wasm_bindgen_futures::JsFuture::from(scan_preview(&model,threshold)).await.map_err(|e|anyhow::anyhow!("Scan reconstruction: {e:?}"))?;
+    let geometry=read::<f32>(&result,"geometry")?;
+    anyhow::ensure!(geometry.len()==6,"Invalid scan geometry");
+    Ok(Mesh{vertices:read(&result,"vertices")?,indices:read(&result,"indices")?,dimensions_mm:geometry[..3].try_into()?,center_mm:geometry[3..].try_into()?})
 }
 
 fn read<T: bytemuck::Pod + bytemuck::Zeroable>(

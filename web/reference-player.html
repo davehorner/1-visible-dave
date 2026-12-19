@@ -1,7 +1,7 @@
 <!doctype html>
 <html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="strict-origin-when-cross-origin">
-<style>html,body,#picture,#player{margin:0;border:0;width:100%;height:100%;overflow:hidden;background:transparent}#notice{color:#cbd9df;font:12px system-ui;margin:12px}iframe{display:block;pointer-events:none}</style></head>
-<body><div id="picture"><div id="notice">Loading YouTube…</div><div id="player"></div></div>
+<style>html,body,#composition,#picture,#player{margin:0;border:0;width:100%;height:100%;overflow:hidden;background:transparent}#notice{color:#cbd9df;font:12px system-ui;margin:12px}iframe{display:block;pointer-events:none}</style></head>
+<body><svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><clipPath id="wall-occlusion" clipPathUnits="userSpaceOnUse"><path id="wall-visible" clip-rule="evenodd"/></clipPath></defs></svg><div id="composition"><div id="picture"><div id="notice">Loading YouTube…</div><div id="player"></div></div></div>
 <script>
 'use strict';
 const params=new URL(document.baseURI).searchParams;
@@ -9,63 +9,86 @@ const index=Number(params.get('index')||0);
 const allowed=['IXRrc9gljB0','RFglU47Mxyg'];
 const videoId=allowed[index%2];
 const progressKey='visible-dave-reference-position-'+videoId;
-let player,ready=false,state={running:false,audible:false,suspend:true},fade,preview,nextClip=0;
+let player,ready=false,state={running:false,audible:false,suspend:true},fade,preview,prepareTimer,preparing=false,prepared=false,nextClip=0;
 let mainPosition=0;
 try{mainPosition=Math.max(0,Number(localStorage.getItem(progressKey))||0);}catch(_){}
 function persist(){try{localStorage.setItem(progressKey,String(mainPosition));}catch(_){}}
 function saveMain(){if(ready&&state.audible){const p=player.getCurrentTime();if(Number.isFinite(p)){mainPosition=p;persist();}}}
 function emit(message){
  if(window.ipc)window.ipc.postMessage(JSON.stringify(message));
- else if(window.ReferenceBridge){if(message.type==='scan-reference-start')window.ReferenceBridge.started(index);else window.ReferenceBridge.status(index,message.status);}
+ else if(window.ReferenceBridge){if(message.type==='scan-reference-start')window.ReferenceBridge.started(index);else if(message.type==='scan-reference-audio-ready')window.ReferenceBridge.prepared(index);else if(message.type==='scan-reference-status')window.ReferenceBridge.status(index,message.status);}
  else parent.postMessage(message,location.origin);
 }
 function userStarted(){emit({type:'scan-reference-start',index});}
 function report(status){emit({type:'scan-reference-status',index,status});}
-function clearTimers(){clearInterval(fade);clearInterval(preview);fade=preview=undefined;}
-function randomClip(){if(!ready||!state.running||state.audible||state.suspend)return;
- player.mute();const d=player.getDuration();
- if(d>10)player.seekTo(Math.random()*Math.max(0,d-10),true);
- player.playVideo();nextClip=performance.now()+6000+Math.random()*5000;
-}
+function clearTimers(){clearInterval(fade);clearInterval(preview);clearInterval(prepareTimer);fade=preview=prepareTimer=undefined;}
 function ramp(target,done){clearInterval(fade);const from=player.getVolume(),began=performance.now();
  fade=setInterval(()=>{if(!ready)return;const t=Math.min(1,(performance.now()-began)/850);player.setVolume(from+(target-from)*t);
  if(t===1){clearInterval(fade);fade=undefined;done?.();}},40);
 }
+function prepareMain(){
+ clearTimers();preparing=true;prepared=false;player.mute();player.setVolume(0);
+ const d=player.getDuration();if(d>0&&mainPosition>=d-1)mainPosition=0;
+ player.seekTo(mainPosition,true);player.playVideo();
+ prepareTimer=setInterval(()=>{
+  if(!state.prepare||!state.running||state.suspend){clearInterval(prepareTimer);preparing=false;return;}
+  if(player.getPlayerState()===1&&Math.abs(player.getCurrentTime()-mainPosition)<3){
+   clearInterval(prepareTimer);preparing=false;prepared=true;emit({type:'scan-reference-audio-ready',index});
+  }
+ },40);
+}
+let lastMask="";
 window.referenceCommand=function(next){
- const body=document.body;
- if(body?.style){
-  if(next.occlusion?.svg){const r=next.occlusion.rect;body.style.maskImage=`url("data:image/svg+xml,${encodeURIComponent(next.occlusion.svg)}")`;body.style.maskMode='luminance';body.style.maskSize=`${r[2]}px ${r[3]}px`;body.style.maskPosition=`${r[0]}px ${r[1]}px`;body.style.maskRepeat='no-repeat';}
-  else body.style.maskImage='none';
+ const composition=document.getElementById('composition');
+ if(composition?.style){
+  if(next.occlusion?.svg){
+   const r=next.occlusion.rect, key=next.occlusion.svg+JSON.stringify(r);
+   if(key!==lastMask){
+    const clip=document.getElementById('wall-occlusion'), path=document.getElementById('wall-visible');
+    const holes=next.occlusion.svg.match(/<path d='([^']*)'/)?.[1]||'';
+    clip?.setAttribute('transform',`translate(${r[0]} ${r[1]}) scale(${r[2]/256} ${r[3]/144})`);
+    path?.setAttribute('d','M0 0H256V144H0Z'+holes);
+    lastMask=key;
+   }
+   composition.style.clipPath='url(#wall-occlusion)';
+  }else composition.style.clipPath='none';
  }
  const picture=document.getElementById("picture");
- if(picture?.style){picture.style.cssText=next.picture?`position:absolute;width:640px;height:360px;transform-origin:0 0;transform:matrix3d(${next.picture.join(",")});outline:8px solid ${next.active?"#ff3030":"#88939b"};background:#080d12;pointer-events:none`:"";}
- if(index>=2){state={...next};if(ready){player.mute();player.setVolume(0);if(next.running&&!next.suspend)syncMirror();else player.pauseVideo();}return;}
+ if(picture?.style){picture.style.cssText=next.picture?`position:absolute;width:320px;height:180px;transform-origin:0 0;transform:matrix3d(${next.picture.join(",")});outline:8px solid ${next.active?"#ff3030":"#88939b"};background:#080d12;pointer-events:none`:"";}
+ if(index>=2){const old=state;state={...next};if(ready){
+  if(next.running&&!next.suspend){if(!old.running||old.suspend){player.mute();player.setVolume(0);syncMirror();}}
+  else if(old.running&&!old.suspend)player.pauseVideo();
+ }return;}
  const old=state;
  if(ready&&old.audible&&(!next.audible||!next.running||next.suspend))saveMain();
  state={...next};if(!ready)return;
- if(state.suspend||!state.running){clearTimers();player.pauseVideo();player.mute();player.setVolume(0);return;}
- if(old.running&&!old.suspend&&old.audible===state.audible)return;
+ if(state.suspend||!state.running){preparing=prepared=false;clearTimers();player.pauseVideo();player.mute();player.setVolume(0);return;}
+ if(state.prepare&&!state.audible){if(!preparing&&!prepared)prepareMain();return;}
+ if(old.prepare&&!state.prepare&&!state.audible){clearTimers();preparing=prepared=false;}
+ else if(old.running&&!old.suspend&&old.audible===state.audible)return;
  clearTimers();
  if(state.audible){
-  player.pauseVideo();player.mute();const d=player.getDuration();if(d>0&&mainPosition>=d-1)mainPosition=0;
-  player.seekTo(mainPosition,true);player.setVolume(0);player.unMute();player.playVideo();ramp(100);
+  const alreadyPlaying=prepared&&player.getPlayerState()===1;preparing=prepared=false;
+  if(!alreadyPlaying){player.mute();const d=player.getDuration();if(d>0&&mainPosition>=d-1)mainPosition=0;player.seekTo(mainPosition,true);player.setVolume(0);player.playVideo();}
+  player.unMute();ramp(100);
  } else {
   const beginPreview=()=>{if(!state.running||state.audible||state.suspend)return;
-   player.pauseVideo();player.mute();randomClip();preview=setInterval(()=>{if(performance.now()>=nextClip)randomClip();},250);
+   player.mute();player.setVolume(0);if(player.getPlayerState()!==1)player.playVideo();
   };
   if(old.audible)ramp(0,beginPreview);else{player.mute();player.setVolume(0);beginPreview();}
  }
 };
 const syncKey='visible-dave-reference-sync-'+videoId;
+let mirrorSeekAt=-Infinity;
 function syncMirror(){
  if(!ready||index<2||!state.running||state.suspend)return;
  try{const source=state.source||JSON.parse(localStorage.getItem(syncKey)||'null');if(!source)return;
  const age=(Date.now()-source.stamp)/1000;
  if(age>2||!source.running){player.pauseVideo();return;}
  const target=source.time+Math.max(0,age);
- player.mute();player.setVolume(0);
- if(Math.abs(player.getCurrentTime()-target)>0.4)player.seekTo(target,true);
- if(player.getPlayerState()!==1)player.playVideo();
+ const playback=player.getPlayerState();
+ if(Math.abs(player.getCurrentTime()-target)>0.75&&playback!==3&&performance.now()-mirrorSeekAt>=2000){player.seekTo(target,true);mirrorSeekAt=performance.now();}
+ if(playback!==1&&playback!==3)player.playVideo();
  }catch(_){}
 }
 setInterval(()=>{
@@ -79,7 +102,7 @@ window.addEventListener('message',event=>{
  if(event.source===parent&&event.origin===location.origin&&event.data?.type==='scan-reference-command')window.referenceCommand(event.data.state);
 });
 window.addEventListener('pagehide',()=>{saveMain();clearTimers();if(ready)player.pauseVideo();});
-document.addEventListener('visibilitychange',()=>{if(index<2&&document.hidden&&!state.audible){saveMain();clearTimers();if(ready){player.pauseVideo();player.mute();}state={...state,suspend:true};}});
+document.addEventListener('visibilitychange',()=>{if(index<2&&document.hidden&&!state.running){saveMain();clearTimers();if(ready){player.pauseVideo();player.mute();}state={...state,suspend:true};}});
 setInterval(()=>{if(ready&&state.running&&state.audible&&!state.suspend&&player.getPlayerState()===1)saveMain();},1000);
 window.onYouTubeIframeAPIReady=()=>{
  player=new YT.Player('player',{width:'100%',height:'100%',videoId,playerVars:{autoplay:0,playsinline:1,controls:0,disablekb:1,fs:0,origin:location.origin},events:{
@@ -87,7 +110,7 @@ window.onYouTubeIframeAPIReady=()=>{
  onStateChange:event=>{
   if(event.data===1)report(1);
   if(index<2&&event.data===1&&!state.running){window.referenceCommand({running:true,audible:true,suspend:false});userStarted();}
-  if(event.data===0&&state.audible){mainPosition=0;persist();}
+  if(event.data===0&&state.audible){mainPosition=0;persist();if(state.running&&!state.suspend){player.seekTo(0,true);player.playVideo();}}
  },
  onAutoplayBlocked:()=>{document.title='Press Play in the YouTube player';},
  onError:event=>{report(1000+event.data);document.title='YouTube unavailable ('+event.data+') — use Open in YouTube';}

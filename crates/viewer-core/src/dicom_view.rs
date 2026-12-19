@@ -16,11 +16,19 @@ pub fn reslice(
 ) -> SliceImage {
     reslice_with_atlas(volume,bounds,axis,cut,None,0)
 }
+/// Registered grayscale MRI with optional crosshair guides.
+pub fn reslice_with_lines(volume:&SliceVolume,bounds:[[f32;3];2],axis:usize,cut:Cutaway,show_lines:bool)->SliceImage {
+    reslice_impl(volume,bounds,axis,cut,None,0,false,show_lines)
+}
 pub fn reslice_with_atlas(
     volume: &SliceVolume, bounds: [[f32;3];2], axis: usize, cut: Cutaway,
     atlas: Option<&crate::atlas::Atlas>, selected: u8,
 ) -> SliceImage {
     reslice_impl(volume,bounds,axis,cut,atlas,selected,false,true)
+}
+/// Color every registered region and highlight the current shared point.
+pub fn reslice_atlas_with_lines(volume:&SliceVolume,bounds:[[f32;3];2],axis:usize,cut:Cutaway,atlas:&crate::atlas::Atlas,selected:u8,show_lines:bool)->SliceImage {
+    reslice_impl(volume,bounds,axis,cut,Some(atlas),selected,false,show_lines)
 }
 /// MRI with only the selected atlas structure colored; other tissue stays grayscale.
 pub fn reslice_selected(volume:&SliceVolume,bounds:[[f32;3];2],axis:usize,cut:Cutaway,atlas:&crate::atlas::Atlas,selected:u8)->SliceImage {

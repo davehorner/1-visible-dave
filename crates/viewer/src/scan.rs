@@ -3,6 +3,11 @@ mod print_web;
 // Desktop scanning chamber. Nightshade stays on one dedicated worker; GPUI
 // receives only completed images through a single coalesced mailbox.
 mod fracture;
+mod classic;
+mod physics;
+mod hand;
+mod tour;
+mod name_picture;
 pub(crate) mod printer;
 mod printer_3d;
 mod printing;
@@ -23,6 +28,13 @@ use web_time::Instant;
 
 #[derive(Clone)]
 struct Controls {
+    chamber:usize,
+    censored:bool,
+    resume_at: Option<Instant>,
+    play_action_at: Option<Instant>,
+    chamber_action_at:Option<Instant>,
+    dicom_time: f32,
+    dicom_frame_driven: bool,
     print_requested: bool,
     slices: Option<slicing::Slices>,
     fracture_revision: u64,
@@ -38,6 +50,12 @@ struct Controls {
 impl Default for Controls {
     fn default() -> Self {
         Self {
+            chamber:classic::ORIGINAL,censored:false,
+            resume_at: None,
+            play_action_at: None,
+            chamber_action_at:None,
+            dicom_time: 0.,
+            dicom_frame_driven: false,
             print_requested: false,
             slices: None,
             fracture_revision: 0,
@@ -52,26 +70,70 @@ impl Default for Controls {
         }
     }
 }
+impl Controls {
+    fn switch_chamber(&mut self) {
+        let now=Instant::now();
+        if self.chamber_action_at.is_some_and(|last|now.saturating_duration_since(last)<Duration::from_millis(350)) {return;}
+        self.chamber_action_at=Some(now);self.chamber=classic::next(self.chamber);self.resume();self.seek=Some(0.);
+    }
+    fn pinch_zoom(&mut self,ratio:f32,now:Instant) {
+        self.interaction(now);self.zoom=(self.zoom*ratio).clamp(0.6,1.6);
+    }
+    fn interaction(&mut self,now:Instant) {
+        self.resume_at=Some(now+Duration::from_secs(3));
+    }
+    fn resume(&mut self) {
+        self.resume_at=None;
+        self.slices=None;
+        self.cloud=false;
+        self.paused=false;
+    }
+    fn toggle_playback(&mut self,now:Instant)->Option<bool> {
+        // Android can deliver a native touch click and a synthesized mouse
+        // click for the same tap. Apply only one playback action per tap.
+        if self.play_action_at.is_some_and(|last|now.saturating_duration_since(last)<Duration::from_millis(350)) {return None;}
+        self.play_action_at=Some(now);
+        let resuming=self.paused || self.slices.is_some();
+        if resuming {self.resume();}else{self.resume_at=None;self.paused=true;}
+        Some(resuming)
+    }
+    fn resume_idle(&mut self,now:Instant,holding:bool)->bool {
+        if holding {if self.resume_at.is_some(){self.interaction(now);}return false;}
+        if self.resume_at.is_some_and(|deadline|now>=deadline){
+            self.resume();return true;
+        }
+        false
+    }
+}
+#[cfg(test)]
 fn advance_chamber(time: f32, delta: f32, paused: bool, seek: Option<f32>, full_cycle: &mut bool, completed: &mut bool) -> f32 {
+    advance_timeline(time,delta,paused,seek,full_cycle,completed,scene::DURATION)
+}
+fn advance_timeline(time:f32,delta:f32,paused:bool,seek:Option<f32>,full_cycle:&mut bool,completed:&mut bool,duration:f32)->f32 {
     if let Some(seek)=seek {
         *full_cycle=seek==0.;
         return seek;
     }
     if paused {return time;}
     let next=time+delta;
-    if next>=scene::DURATION {
+    if next>=duration {
         *completed |= *full_cycle;
         *full_cycle=true;
     }
-    next%scene::DURATION
+    next%duration
+}
+fn natural_loop_finished(previous:f32,next:f32,paused:bool,seek:Option<f32>)->bool {
+    !paused && seek.is_none() && next<previous
 }
 struct MriUpdate {
+    atlas_region:Option<u8>,
     images: [brain_viewer_core::dicom_view::SliceImage; 3],
     slices: slicing::Slices,
 }
 #[derive(Clone, Copy)]
 struct Presentation {
-    chamber_loop_complete: bool,
+    chamber:usize,
+    physical_pieces:usize,
     geometry: slicing::Geometry,
     slices: slicing::Slices,
     time: f32,
@@ -96,10 +158,11 @@ enum Drag {
         start: [f32; 2],
         slices: slicing::Slices,
     },
-    Dicom(usize),
+    Dicom { view:usize, gesture:slicing::SliceGesture, rect:[f32;4], start:[f32;2], slices:slicing::Slices },
 }
 pub struct Chamber {
     fracture_count_input: Option<Entity<gpui_kit::component::combobox::ComboboxState<gpui_kit::component::searchable_list::SearchableVec<String>>>>,
+    fracture_input_count:usize,
     page_scroll: ScrollHandle,
     shared_axis: usize,
     ct_axis: usize,
@@ -119,7 +182,9 @@ pub struct Chamber {
     image: Option<Arc<RenderImage>>,
     mri: [Option<Arc<RenderImage>>; 3],
     mri_sizes: [[u32; 2]; 3],
+    mri_region:Option<u8>,
     viewport_bounds: [f32; 4],
+    chamber_label_bounds:[f32;4],
     mri_bounds: [[f32; 4]; 3],
     image_size: [u32; 2],
     presentation: Option<Presentation>,
@@ -131,6 +196,8 @@ pub struct Chamber {
     ready: bool,
     dragging: Option<Drag>,
     touch_id: Option<u64>,
+    viewport_touches:crate::touch::Tracker,
+    pinching:bool,
 }
 impl Drop for Chamber {
     fn drop(&mut self) {
@@ -155,14 +222,87 @@ fn worker(
 ) -> Result<(), Box<dyn std::error::Error>> {
     pollster::block_on(worker_async(controls, mailbox, stop))
 }
+fn requested_slices(c: &Controls) -> slicing::Slices {
+    let mut slices=c.slices.unwrap_or_else(||if c.chamber==classic::ORIGINAL {classic::slices(c.dicom_time)}else{slicing::animated_slices(c.dicom_time)});
+    slices.positions=slices.positions.map(|p|(p*256.).round()/256.);
+    slices
+}
+#[cfg(test)]
+fn dicom_update(volume:&brain_viewer_core::cutaway::SliceVolume,bounds:[[f32;3];2],slices:slicing::Slices)->MriUpdate {
+    dicom_update_for(classic::DAVE,volume,bounds,slices)
+}
+fn dicom_update_for(chamber:usize,volume:&brain_viewer_core::cutaway::SliceVolume,bounds:[[f32;3];2],slices:slicing::Slices)->MriUpdate {
+    let images=std::array::from_fn(|axis| {
+        let mut image=brain_viewer_core::dicom_view::reslice_with_lines(volume,bounds,axis,slices.cut(),false);
+        if chamber==classic::ORIGINAL {slicing::mark_crosshair(&mut image,axis,slices);}else{slicing::mark_plane_intersections(&mut image,axis,slices);}
+        image
+    });
+    MriUpdate{images,slices,atlas_region:None}
+}
+fn atlas_dicom_update(volume:&brain_viewer_core::cutaway::SliceVolume,bounds:[[f32;3];2],slices:slicing::Slices,atlas:&brain_viewer_core::atlas::Atlas)->MriUpdate {
+    let region=atlas.label_at_cut_intersection(volume,bounds,slices.cut());
+    let images=std::array::from_fn(|axis| {
+        let mut image=brain_viewer_core::dicom_view::reslice_atlas_with_lines(volume,bounds,axis,slices.cut(),atlas,region,false);
+        slicing::mark_plane_intersections(&mut image,axis,slices);image
+    });
+    MriUpdate{images,slices,atlas_region:Some(region)}
+}
+fn publish_dicom(chamber:usize,volume:&brain_viewer_core::cutaway::SliceVolume,bounds:[[f32;3];2],slices:slicing::Slices,mailbox:&Arc<Mutex<Mailbox>>) {
+    let update=dicom_update_for(chamber,volume,bounds,slices);
+    mailbox.lock().unwrap().mri=Some(update);
+}
+type DicomData=(Arc<brain_viewer_core::cutaway::SliceVolume>,[[f32;3];2]);
+#[cfg(not(target_family="wasm"))]
+fn start_dicom(controls:Arc<Mutex<Controls>>,mailbox:Arc<Mutex<Mailbox>>,stop:Arc<AtomicBool>) -> Result<DicomData,Box<dyn std::error::Error>> {
+    let (ready,loaded)=std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new().name("dave-dicom-slices".into()).spawn(move||{
+        let (volume,bounds)=match brain_viewer_core::reconstruction::dicom_preview(){
+            Ok((volume,bounds))=>(Arc::new(volume),bounds),Err(error)=>{let _=ready.send(Err(error.to_string()));return;}
+        };
+        let (mut slices,mut preview_chamber)={let state=controls.lock().unwrap();(requested_slices(&state),state.chamber)};
+        publish_dicom(preview_chamber,&volume,bounds,slices,&mailbox);
+        let _=ready.send(Ok((volume.clone(),bounds)));
+        while !stop.load(Ordering::Acquire) {
+            let state=controls.lock().unwrap();
+            if state.dicom_frame_driven {break;}
+            let next=requested_slices(&state);
+            if slices.key()!=next.key() || preview_chamber!=state.chamber {publish_dicom(state.chamber,&volume,bounds,next,&mailbox);slices=next;preview_chamber=state.chamber;}
+            drop(state);
+            std::thread::sleep(Duration::from_millis(33));
+        }
+    })?;
+    loaded.recv()?.map_err(|error|std::io::Error::other(error).into())
+}
+#[cfg(target_family="wasm")]
+async fn start_dicom(controls:Arc<Mutex<Controls>>,mailbox:Arc<Mutex<Mailbox>>,stop:Arc<AtomicBool>) -> Result<DicomData,Box<dyn std::error::Error>> {
+    let (volume,bounds)=brain_viewer_core::reconstruction::dicom_preview()?;
+    let volume=Arc::new(volume);let data=(volume.clone(),bounds);
+    let (mut slices,mut preview_chamber)={let state=controls.lock().unwrap();(requested_slices(&state),state.chamber)};
+    publish_dicom(preview_chamber,&volume,bounds,slices,&mailbox);
+    wasm_bindgen_futures::spawn_local(async move{
+        while !stop.load(Ordering::Acquire){
+            browser_tick().await;
+            let state=controls.lock().unwrap();
+            if state.dicom_frame_driven {break;}
+            let next=requested_slices(&state);
+            if slices.key()!=next.key() || preview_chamber!=state.chamber {publish_dicom(state.chamber,&volume,bounds,next,&mailbox);slices=next;preview_chamber=state.chamber;}
+        }
+    });
+    browser_tick().await;
+    Ok(data)
+}
 async fn worker_async(
     controls: Arc<Mutex<Controls>>,
     mailbox: Arc<Mutex<Mailbox>>,
     stop: Arc<AtomicBool>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(not(target_family="wasm"))]
+    let (volume,bounds)=start_dicom(controls.clone(),mailbox.clone(),stop.clone())?;
+    #[cfg(target_family="wasm")]
+    let (volume,bounds)=start_dicom(controls.clone(),mailbox.clone(),stop.clone()).await?;
     let size = controls.lock().unwrap().size;
     let mut chamber = scene::ChamberScene::new_async(size[0], size[1]).await?;
-    let (volume, bounds) = brain_viewer_core::reconstruction::dicom_preview()?;
+    controls.lock().unwrap().dicom_frame_driven=true;
     chamber.set_slice_bounds(bounds);
     mailbox.lock().unwrap().points = chamber.points;
     let mut time = 0f32;
@@ -173,9 +313,12 @@ async fn worker_async(
     let mut last_rendered = None;
     let mut fracture_revision = 0;
     let mut presentations = std::collections::VecDeque::new();
+    let mut presented_mri_key=None;
+    #[cfg(target_os="android")]
+    let mut sync_log_bucket=None;
     while !stop.load(Ordering::Acquire) {
         let tick = Instant::now();
-        let c = {
+        let mut c = {
             let mut c = controls.lock().unwrap();
             let result = c.clone();
             c.seek = None;
@@ -184,28 +327,42 @@ async fn worker_async(
         };
         let delta = tick.duration_since(previous).as_secs_f32().min(0.1);
         previous = tick;
-        time=advance_chamber(time,delta,c.paused,c.seek,&mut full_cycle,&mut chamber_loop_complete);
+        if c.chamber!=chamber.chamber {
+            chamber.select_chamber(c.chamber)?;time=0.;full_cycle=true;last_rendered=None;mri_key=None;
+            c.fracture_count=chamber.fracture_count;
+            controls.lock().unwrap().fracture_count=chamber.fracture_count;
+        }
+        let previous_time=time;
+        time=advance_timeline(time,delta,c.paused,c.seek,&mut full_cycle,&mut chamber_loop_complete,tour::duration(chamber.chamber));
+        controls.lock().unwrap().dicom_time=time;
         if c.fracture_revision != fracture_revision {
             chamber.fracture_count = c.fracture_count;
             chamber.reroll();
             fracture_revision = c.fracture_revision;
         }
-        let mut slices = c.slices.unwrap_or(slicing::Slices {
-            positions: [0., 0.8 - 1.6 * scene::cue(time).scan, 0.],
-            active: 1,
-        });
-        slices.positions = slices.positions.map(|p| (p * 256.).round() / 256.);
+        if natural_loop_finished(previous_time,time,c.paused,c.seek) {
+            chamber.next_loop();chamber.switch_chamber()?;
+            c.chamber=chamber.chamber;last_rendered=None;mri_key=None;
+            let mut shared=controls.lock().unwrap();
+            shared.chamber=chamber.chamber;
+            if shared.fracture_revision==c.fracture_revision {shared.fracture_count=chamber.fracture_count;}
+        }
+        let atlas_tour=if chamber.chamber==1 {tour::Tour::load(&volume,bounds)?.slices(time)}else{None};
+        let mut slices=c.slices.unwrap_or_else(||atlas_tour.map_or_else(||if chamber.chamber==classic::ORIGINAL {classic::slices(time)}else{slicing::animated_slices(tour::scene_time(chamber.chamber,time))},|(_,s)|s));
+        let precision=if chamber.chamber==1 {4096.}else{256.};
+        slices.positions=slices.positions.map(|p|(p*precision).round()/precision);
+        chamber.censored=c.censored;
+        chamber.frame_slices=Some(slices);
+        chamber.tour_region=if c.slices.is_none() {atlas_tour.map(|(id,_)|id)}else{None};
+        chamber.label_region=if chamber.chamber==1 {Some(brain_viewer_core::atlas::Atlas::embedded()?.label_at_cut_intersection(&volume,bounds,slices.cut()))}else{None};
         chamber.inspection = c.slices.map(|_| slices);
         let key = (slices.key(), c.slices.is_some());
-        if mri_key != Some(key) {
-            let images = std::array::from_fn(|axis| {
-                brain_viewer_core::dicom_view::reslice(&volume, bounds, axis, slices.cut())
-            });
-            if c.slices.is_some() {
-                chamber.update_cap(&images[slices.active], slices);
-            }
-            mailbox.lock().unwrap().mri = Some(MriUpdate { images, slices });
-            mri_key = Some(key);
+        if c.slices.is_some() && mri_key != Some(key) {
+            let image=if chamber.chamber==1 {
+                brain_viewer_core::dicom_view::reslice_atlas_with_lines(&volume,bounds,slices.active,slices.cut(),brain_viewer_core::atlas::Atlas::embedded()?,0,false)
+            }else{brain_viewer_core::dicom_view::reslice_with_lines(&volume,bounds,slices.active,slices.cut(),false)};
+            chamber.update_cap(&image,slices);
+            mri_key=Some(key);
         }
         let state = (
             fracture_revision,
@@ -215,6 +372,7 @@ async fn worker_async(
             c.pitch.to_bits(),
             c.zoom.to_bits(),
             c.cloud,
+            c.censored,
             key,
         );
         // Slow GPUs must finish a readback before accepting more render work.
@@ -226,10 +384,10 @@ async fn worker_async(
             chamber.resize(c.size[0], c.size[1])?;
             chamber.render(time, c.yaw, c.pitch, c.zoom, c.cloud)?;
             let presentation = Presentation {
-                chamber_loop_complete,
+                chamber:chamber.chamber,physical_pieces:chamber.physical_piece_count(),
                 geometry: chamber.geometry(
                     slices,
-                    c.slices.is_some() || !(scene::cue(time).cloud || c.cloud),
+                    !c.cloud || c.slices.is_some(),
                 ),
                 slices,
                 time,
@@ -255,12 +413,26 @@ async fn worker_async(
                 .iter()
                 .find(|(sequence, _)| *sequence == frame.id.sequence)
             {
+                // Publish the reslices with their completed GPU frame, rather
+                // than allowing the MRI clock to run ahead of slow readbacks.
+                let update_key=(presentation.chamber,presentation.slices.key());
+                let update=if presented_mri_key!=Some(update_key) {
+                    let slices=presentation.slices;
+                    presented_mri_key=Some(update_key);
+                    Some(if presentation.chamber==1 {atlas_dicom_update(&volume,bounds,slices,brain_viewer_core::atlas::Atlas::embedded()?)}else{dicom_update_for(presentation.chamber,&volume,bounds,slices)})
+                } else {None};
                 let mut out = mailbox.lock().unwrap();
                 let sequence=frame.id.sequence;
                 out.frame = Some(frame);
                 let mut presentation=*presentation;
                 presentation.geometry.occlusion=chamber.take_picture_mask(sequence).unwrap_or([u64::MAX;576]);
                 out.presentation = Some(presentation);
+                if let Some(update)=update {out.mri=Some(update);}
+                #[cfg(target_os="android")]
+                if sync_log_bucket!=Some((presentation.time/2.) as u32) {
+                    sync_log_bucket=Some((presentation.time/2.) as u32);
+                    log::info!("Scan sync: frame={} time={:.3} slices={:?} heads={:?}",sequence,presentation.time,presentation.slices.positions,presentation.geometry.heads);
+                }
             }
         }
         let elapsed = tick.elapsed();
@@ -322,8 +494,9 @@ impl Chamber {
                             let y=(f32::from(this.page_scroll.offset().y)-scroll).clamp(-f32::from(this.page_scroll.max_offset().y),0.);
                             this.page_scroll.set_offset(point(px(0.),px(y)));cx.notify();
                         }
+                        let resumed=this.printer.is_none() && this.controls.lock().unwrap().resume_idle(Instant::now(),this.dragging.is_some()||this.touch_id.is_some()||this.viewport_touches.is_active());
                         let mut out = this.mailbox.lock().unwrap();
-                        let mut changed = false;
+                        let mut changed = resumed;
                                             if let Some(result) = out.print_result.take() {
                             this.print_loading = false;
                             changed = true;
@@ -346,7 +519,6 @@ impl Chamber {
                             this.points = out.points;
                             if let Some(presentation) = out.presentation {
                                 this.time = presentation.time;
-                                this.reference.update(cx,|reference,_|reference.allow_chamber(presentation.chamber_loop_complete));
                                 this.seed = presentation.seed;
                                 this.fragments = presentation.fragments;
                                 this.presentation = Some(presentation);
@@ -355,6 +527,7 @@ impl Chamber {
                         if let Some(update) = out.mri.take() {
                             changed = true;
                             this.slices = update.slices;
+                            this.mri_region=update.atlas_region;
                             for (axis, image) in update.images.into_iter().enumerate() {
                                 this.mri_sizes[axis] = [image.width, image.height];
                                 if let Some(old) = this.mri[axis].replace(render_image(
@@ -385,6 +558,7 @@ impl Chamber {
         cx.observe(&reference, |_, _, cx| cx.notify()).detach();
         Self {
             fracture_count_input: None,
+            fracture_input_count:0,
             reference,
                     page_scroll: ScrollHandle::new(),
                     printer: None,
@@ -398,7 +572,9 @@ impl Chamber {
             image: None,
             mri: std::array::from_fn(|_| None),
             mri_sizes: [[0; 2]; 3],
+            mri_region:None,
             viewport_bounds: [0.; 4],
+            chamber_label_bounds:[0.;4],
             mri_bounds: [[0.; 4]; 3],
             image_size: [0; 2],
             presentation: None,
@@ -409,7 +585,7 @@ impl Chamber {
             error: None,
             ready: false,
             dragging: None,
-            touch_id: None,
+            touch_id: None,viewport_touches:Default::default(),pinching:false,
             shared_axis: 1,
             ct_axis: 2,
             slice_space: [0.;2],
@@ -420,6 +596,7 @@ impl Chamber {
     }
     fn seek(&mut self, time: f32, cx: &mut Context<Self>) {
         let mut controls = self.controls.lock().unwrap();
+        controls.interaction(Instant::now());
         controls.seek = Some(time);
         controls.slices = None;
         controls.cloud = false;
@@ -469,19 +646,47 @@ pub fn render_preview(path: &str, time: f32) -> anyhow::Result<()> {
 mod gpu_tests {
     use super::{CpuFrame, Duration, Instant, scene};
     #[test]
+    fn atlas_dicom_color_and_label_follow_the_shared_point_and_clear_on_dave() {
+        let (volume,bounds)=brain_viewer_core::reconstruction::dicom_preview().unwrap();
+        let tour=super::tour::Tour::load(&volume,bounds).unwrap();let atlas=brain_viewer_core::atlas::Atlas::embedded().unwrap();
+        for i in [0,1,21,70,140] {
+            let (id,slices)=tour.slices(super::tour::START+i as f32*4.+2.).unwrap();
+            let update=super::atlas_dicom_update(&volume,bounds,slices,atlas);assert_eq!(update.atlas_region,Some(id));
+            let gray=super::dicom_update(&volume,bounds,slices);assert_eq!(gray.atlas_region,None);
+            for (image,plain) in update.images.iter().zip(gray.images.iter()) {
+                assert!(image.rgba.chunks_exact(4).zip(plain.rgba.chunks_exact(4)).any(|(a,b)|a!=b),"every plane through the selected point must be colored");
+            }
+        }
+    }
+    #[test]
+    fn pinch_scales_camera_distance_without_changing_slice_selection() {
+        let mut c=super::Controls::default();c.slices=Some(super::slicing::Slices::default());let slices=c.slices;
+        c.pinch_zoom(0.75,Instant::now());assert_eq!(c.zoom,0.75);assert_eq!(c.slices,slices);
+        c.pinch_zoom(2.,Instant::now());assert_eq!(c.zoom,1.5);
+        c.pinch_zoom(10.,Instant::now());assert_eq!(c.zoom,1.6);
+        c.pinch_zoom(0.01,Instant::now());assert_eq!(c.zoom,0.6);assert!(c.resume_at.is_some());
+    }
+    #[test]
+    fn chamber_label_switch_resumes_from_empty_and_ignores_duplicate_taps() {
+        let mut controls=super::Controls::default();controls.paused=true;controls.cloud=true;
+        controls.slices=Some(super::slicing::Slices::default());controls.switch_chamber();
+        assert_eq!(controls.chamber,super::classic::DAVE);assert_eq!(controls.seek,Some(0.));assert!(!controls.paused);assert!(!controls.cloud);assert!(controls.slices.is_none());
+        controls.switch_chamber();assert_eq!(controls.chamber,super::classic::DAVE,"native and synthesized clicks must switch only once");
+    }
+    #[test]
     fn chamber_first_loop_excludes_pauses_and_partial_seeked_cycles() {
         let (mut full,mut completed)=(true,false);
-        let t=super::advance_chamber(0.,27.,false,None,&mut full,&mut completed);
+        let t=super::advance_chamber(0.,scene::DURATION-1.,false,None,&mut full,&mut completed);
         assert!(!completed);
         assert_eq!(super::advance_chamber(t,60.,true,None,&mut full,&mut completed),t);
         assert!(!completed);
         assert_eq!(super::advance_chamber(t,1.,false,None,&mut full,&mut completed),0.);
         assert!(completed);
         completed=false;
-        let t=super::advance_chamber(0.,0.,false,Some(20.),&mut full,&mut completed);
+        let t=super::advance_chamber(0.,0.,false,Some(scene::DURATION-8.),&mut full,&mut completed);
         let t=super::advance_chamber(t,8.,false,None,&mut full,&mut completed);
         assert!(!completed,"seeking near the end does not count as viewing the full chamber");
-        super::advance_chamber(t,28.,false,None,&mut full,&mut completed);
+        super::advance_chamber(t,scene::DURATION,false,None,&mut full,&mut completed);
         assert!(completed);
     }
     fn frame(scene: &mut scene::ChamberScene) -> CpuFrame {
@@ -544,15 +749,222 @@ mod gpu_tests {
         }
     }
     #[test]
+    #[ignore = "requires a GPU adapter; captures the complete anatomy reveal and floor cutaway"]
+    fn scan_long_reveal_and_floor_cutaway() {
+        let mut chamber=scene::ChamberScene::new(640,480).unwrap();
+        let (volume,bounds)=brain_viewer_core::reconstruction::dicom_preview().unwrap();
+        chamber.set_slice_bounds(bounds);
+        let mut previous=None;
+        let skull_count=chamber.host.scene.scene_world.query_ref::<&nightshade_render::components::render_world::MeshName>().iter().filter(|(_,name)|name.0.starts_with("skull-piece-")).count();
+        assert!((2..=4).contains(&skull_count));
+        for (name,time) in [("empty",0.),("cloud",20.),("brain",34.),("skull-assembling",44.),("skull",51.),("skin",68.),("falling",80.),("floor",91.99),("cut-t",97.),("cut-c",107.),("cut-s",116.)] {
+            let slices=super::slicing::animated_slices(time);
+            if scene::cue(time).cutaway {
+                let image=brain_viewer_core::dicom_view::reslice_with_lines(&volume,bounds,slices.active,slices.cut(),false);
+                chamber.update_cap(&image,slices);
+            }
+            chamber.render(time,0.,0.,1.,false).unwrap();
+            let image=frame(&mut chamber);
+            if name=="floor" {
+                use nightshade_render::components::render_world::{MeshName,Transform,Visible};
+                let registry=&chamber.host.scene.mesh_cache.registry;
+                for (_, (mesh,transform,visible)) in chamber.host.scene.scene_world.query_ref::<(&MeshName,&Transform,&Visible)>().iter() {
+                    if !visible.0 || !mesh.0.starts_with("shell-") {continue;}
+                    let geometry=registry.entries[*registry.name_to_index.get(&mesh.0).unwrap() as usize].as_ref().unwrap();
+                    let minimum=geometry.vertices.iter().map(|vertex| {
+                        let p=vertex.position;(transform.0*nalgebra_glm::vec4(p[0],p[1],p[2],1.)).y
+                    }).fold(f32::INFINITY,f32::min);
+                    assert!((-0.08..0.25).contains(&minimum),"{} must reach the floor before cutaway, minimum={minimum}",mesh.0);
+                }
+            }
+            if let Some(previous)=previous {assert_ne!(previous,image.rgba,"each anatomy stage must visibly change");}
+            image::save_buffer(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../inspection/long-scan-{name}.png")),&image.rgba,image.width,image.height,image::ColorType::Rgba8).unwrap();
+            previous=Some(image.rgba);
+        }
+    }
+    #[test]
+    fn only_natural_playback_wraps_start_a_new_debris_generation() {
+        assert!(super::natural_loop_finished(119.99,0.01,false,None));
+        assert!(!super::natural_loop_finished(119.99,0.,false,Some(0.)));
+        assert!(!super::natural_loop_finished(119.99,0.01,true,None));
+        assert!(!super::natural_loop_finished(12.,13.,false,None));
+    }
+    #[test]
+    #[ignore = "requires a GPU adapter; verifies the skull and brain fly off and persist on the floor"]
+    fn original_hard_hand_persists_skin_skull_and_brain() {
+        use nightshade_render::components::render_world::{MeshName,Transform,Visible};
+        let mut chamber=scene::ChamberScene::new(960,640).unwrap();chamber.select_chamber(super::classic::ORIGINAL).unwrap();
+        let mut floor=std::collections::HashMap::new();
+        for (name,time) in [("launch",22.1),("impact",23.2),("flying",24.),("floor",39.9)] {
+            for _ in 0..2 {chamber.render(time,0.,0.,1.,false).unwrap();let _=frame(&mut chamber);}
+            chamber.render(time,0.,0.,1.,false).unwrap();let image=frame(&mut chamber);
+            image::save_buffer(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../inspection/chamber-01-hand-{name}.png")),&image.rgba,image.width,image.height,image::ColorType::Rgba8).unwrap();
+            if name=="floor" {
+                let registry=&chamber.host.scene.mesh_cache.registry;
+                for (_, (n,t,v)) in chamber.host.scene.scene_world.query_ref::<(&MeshName,&Transform,&Visible)>().iter() {
+                    if !v.0 || !n.0.starts_with("original-body-0-") {continue;}
+                    let mesh=registry.entries[*registry.name_to_index.get(&n.0).unwrap() as usize].as_ref().unwrap();
+                    let min=mesh.vertices.iter().map(|v|(t.0*nalgebra_glm::vec4(v.position[0],v.position[1],v.position[2],1.)).y).fold(f32::INFINITY,f32::min);
+                    let center=mesh.vertices.iter().map(|v|(t.0*nalgebra_glm::vec4(v.position[0],v.position[1],v.position[2],1.)).xyz()).sum::<nalgebra_glm::Vec3>()/mesh.vertices.len() as f32;
+                    assert!(min>=-0.08 && min<1.5 && center.x.hypot(center.z)>1.4,"{} must settle in the floor pile clear of the head/plinth: minimum={min}, center={center:?}",n.0);
+                    floor.insert(n.0.clone(),t.0);
+                }
+                assert_eq!(floor.len(),7,"four skin pieces, two skull halves and the brain must fall");
+            }
+        }
+        chamber.render(0.,0.,0.,1.,false).unwrap();let _=frame(&mut chamber);
+        assert_eq!(chamber.host.scene.scene_world.query_ref::<(&MeshName,&Visible)>().iter().filter(|(_, (n,v))|n.0.starts_with("original-body-0-") && v.0).count(),7,"restarting must keep the settled floor pile");
+        chamber.select_chamber(super::classic::DAVE).unwrap();chamber.next_loop();chamber.render(0.,0.,0.,1.,false).unwrap();let _=frame(&mut chamber);
+        assert!(!chamber.host.scene.scene_world.query_ref::<(&MeshName,&Visible)>().iter().any(|(_, (n,v))|n.0.starts_with("original-body-") && v.0));
+        chamber.select_chamber(super::classic::ORIGINAL).unwrap();chamber.render(0.,0.,0.,1.,false).unwrap();let image=frame(&mut chamber);
+        let restored=chamber.host.scene.scene_world.query_ref::<(&MeshName,&Transform,&Visible)>().iter().filter(|(_, (n,_,v))|n.0.starts_with("original-body-0-") && v.0).map(|(_, (n,t,_))|(n.0.clone(),t.0)).collect::<std::collections::HashMap<_,_>>();
+        assert_eq!(floor,restored,"all anatomy debris must stay at exactly the same poses after switching chambers");
+        image::save_buffer(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../inspection/chamber-01-persistent-floor.png"),&image.rgba,image.width,image.height,image::ColorType::Rgba8).unwrap();
+    }
+    #[test]
+    #[ignore = "requires a GPU adapter; restores the published original and switches all three chambers"]
+    fn scan_three_chambers_include_the_published_original() {
+        use nightshade_render::components::render_world::{MeshName,Transform,Visible};
+        use super::classic;
+        let mut chamber=scene::ChamberScene::new(800,600).unwrap();let count=chamber.fracture_count;
+        chamber.select_chamber(classic::ORIGINAL).unwrap();assert_eq!(super::tour::duration(chamber.chamber),40.);
+        for (name,time) in [("establish",0.),("surface",7.),("separated",14.),("point-cloud",18.),("impact",23.2),("floor",39.9)] {
+            for _ in 0..2 {chamber.render(time,0.,0.,1.,false).unwrap();let _=frame(&mut chamber);}
+            chamber.render(time,0.,0.,1.,false).unwrap();let image=frame(&mut chamber);
+            let halves=chamber.host.scene.scene_world.query_ref::<(&MeshName,&Transform,&Visible)>().iter()
+                .filter(|(_, (n,_,v))|n.0.starts_with("classic-skull-") && v.0).map(|(_,(_,t,_))|t.0).collect::<Vec<_>>();
+            assert_eq!(halves.len(),if time==18. || time>=22. {0}else{2});
+            if time==14. {assert!(halves.iter().all(|m|m[(0,3)].abs()>0.64));}
+            if time==0. {assert!(halves.iter().all(|m|m[(0,3)].abs()<0.001));}
+            image::save_buffer(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../inspection/chamber-01-{name}.png")),&image.rgba,image.width,image.height,image::ColorType::Rgba8).unwrap();
+        }
+        chamber.next_loop();assert_eq!(chamber.fracture_count,count,"Chamber 01 keeps the requested fracture count across visits");
+        chamber.switch_chamber().unwrap();assert_eq!(chamber.chamber,classic::DAVE);assert_eq!(super::tour::duration(chamber.chamber),120.);
+        chamber.switch_chamber().unwrap();assert_eq!(chamber.chamber,classic::ATLAS);assert!(super::tour::duration(chamber.chamber)>600.);
+        chamber.switch_chamber().unwrap();assert_eq!(chamber.chamber,classic::ORIGINAL);
+    }
+    #[test]
+    #[ignore = "requires a GPU adapter; captures isolated atlas tour regions and their colored slices"]
+    fn scan_atlas_tour_frames() {
+        use nightshade_render::components::render_world::{MeshName,Transform,Visible};
+        let (volume,bounds)=brain_viewer_core::reconstruction::dicom_preview().unwrap();
+        let tour=super::tour::Tour::load(&volume,bounds).unwrap();let atlas=brain_viewer_core::atlas::Atlas::embedded().unwrap();
+        let mut chamber=scene::ChamberScene::new(960,640).unwrap();chamber.set_slice_bounds(bounds);chamber.switch_chamber().unwrap();
+        chamber.censored=true;
+        for _ in 0..2 {chamber.render(0.,0.,0.,1.,false).unwrap();let _=frame(&mut chamber);}
+        chamber.render(0.,0.,0.,1.,false).unwrap();let censored=frame(&mut chamber);
+        assert_eq!(chamber.host.scene.scene_world.query_ref::<(&MeshName,&Visible)>().iter().filter(|(_, (n,v))|n.0.starts_with("censored-picture-") && v.0).count(),4);
+        image::save_buffer(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../inspection/censored-wall.png"),&censored.rgba,censored.width,censored.height,image::ColorType::Rgba8).unwrap();
+        chamber.censored=false;
+        for i in [0,1,70] {
+            let time=super::tour::START+i as f32*4.+2.;let (id,slices)=tour.slices(time).unwrap();
+            chamber.frame_slices=Some(slices);chamber.tour_region=Some(id);
+            for _ in 0..2 {chamber.render(time,0.,0.,1.,false).unwrap();let _=frame(&mut chamber);}
+            chamber.render(time,0.,0.,1.,false).unwrap();let image=frame(&mut chamber);
+            let visible=chamber.host.scene.scene_world.query_ref::<(&MeshName,&Visible)>().iter().filter(|(_, (n,v))|v.0 && n.0.starts_with("atlas-")).count();
+            assert_eq!(visible,1,"tour must isolate the named region so deep structures can be seen");
+            let path=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../inspection");
+            image::save_buffer(path.join(format!("atlas-tour-{id}.png")),&image.rgba,image.width,image.height,image::ColorType::Rgba8).unwrap();
+            let sign=chamber.host.scene.scene_world.query_ref::<(&MeshName,&Transform,&Visible)>().iter().find(|(_, (n,_,_))|n.0=="name-picture-text").map(|(_, (_,t,v))|(t.0,v.0)).unwrap();
+            assert!(sign.1,"the floating name picture must be visible in the atlas chamber");
+            let before=chamber.host.scene.scene_world.query_ref::<(&MeshName,&Transform,&Visible)>().iter().find(|(_, (n,_,v))|v.0 && n.0.starts_with("atlas-")).map(|(_, (_,t,_))|t.0).unwrap();
+            chamber.render(time+0.5,0.,0.,1.,false).unwrap();let rotated=frame(&mut chamber);
+            let after=chamber.host.scene.scene_world.query_ref::<(&MeshName,&Transform,&Visible)>().iter().find(|(_, (n,_,v))|v.0 && n.0.starts_with("atlas-")).map(|(_, (_,t,_))|t.0).unwrap();
+            assert!((before-after).norm()>0.1,"the actual model must turn");
+            let fixed=chamber.host.scene.scene_world.query_ref::<(&MeshName,&Transform)>().iter().find(|(_, (n,_))|n.0=="name-picture-text").map(|(_, (_,t))|t.0).unwrap();
+            assert_eq!(sign.0,fixed,"the floating picture must not turn with the part");
+            image::save_buffer(path.join(format!("atlas-tour-{id}-rotated.png")),&rotated.rgba,rotated.width,rotated.height,image::ColorType::Rgba8).unwrap();
+            if i==0 {
+                for _ in 0..2 {chamber.render(time+0.5,std::f32::consts::PI,0.,1.8,true).unwrap();let _=frame(&mut chamber);}
+                chamber.render(time+0.5,std::f32::consts::PI,0.,1.8,true).unwrap();let back=frame(&mut chamber);
+                image::save_buffer(path.join("atlas-name-picture-back-cloud.png"),&back.rgba,back.width,back.height,image::ColorType::Rgba8).unwrap();
+                assert!(chamber.host.scene.scene_world.query_ref::<(&MeshName,&Visible)>().iter().any(|(_, (n,v))|n.0=="name-picture-text" && v.0));
+            }
+            let update=super::atlas_dicom_update(&volume,bounds,slices,atlas);assert_eq!(update.atlas_region,Some(id));
+            for (axis,image) in update.images.iter().enumerate() {image::save_buffer(path.join(format!("atlas-tour-{id}-{axis}.png")),&image.rgba,image.width,image.height,image::ColorType::Rgba8).unwrap();}
+        }
+    }
+    #[test]
+    #[ignore = "requires a GPU adapter; renders atlas pieces and the hand impact"]
+    fn scan_atlas_chamber_and_hand_impact() {
+        use nightshade_render::components::render_world::{MeshName,Transform,Visible};
+        let mut chamber=scene::ChamberScene::new(960,640).unwrap();
+        chamber.next_loop();let dave_seed=chamber.seed;
+        chamber.switch_chamber().unwrap();assert_eq!(chamber.chamber,1);
+        assert!(chamber.physical_piece_count()>100,"atlas anatomy must consist of separate named regions");
+        for (name,canonical) in [("atlas-brain",30.),("atlas-hand-impact",78.8),("atlas-hand-fall",81.),("atlas-floor",91.99),("atlas-cutaway",107.)] {
+            let time=canonical+if canonical>=42. {super::tour::phase_start(1,3)-42.}else{0.};
+            chamber.render(time,0.,0.,1.,false).unwrap();let _=frame(&mut chamber);
+            chamber.render(time,0.,0.,1.,false).unwrap();let image=frame(&mut chamber);
+            image::save_buffer(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../inspection/{name}.png")),&image.rgba,image.width,image.height,image::ColorType::Rgba8).unwrap();
+        }
+        let atlas_floor=chamber.host.scene.scene_world.query_ref::<(&MeshName,&Transform,&Visible)>().iter()
+            .filter(|(_, (n,_,v))|v.0 && n.0.starts_with("atlas-1-0-")).count();
+        assert!(atlas_floor>100);
+        let atlas_assets=chamber.host.scene.mesh_cache.registry.entries.iter().filter(|m|m.is_some()).count();
+        let region_index=chamber.host.scene.mesh_cache.registry.name_to_index["atlas-1-0-0"];
+        chamber.next_loop();assert_eq!(chamber.fracture_count,6);
+        assert_eq!(chamber.host.scene.mesh_cache.registry.name_to_index["atlas-1-1-0"],region_index,"fallen and newly displayed atlas pieces must share their immutable geometry");
+        let after=chamber.host.scene.mesh_cache.registry.entries.iter().filter(|m|m.is_some()).count();
+        assert!(after-atlas_assets<20,"a later loop must not duplicate all 141 atlas meshes");
+        chamber.render(0.,0.,0.,1.,false).unwrap();let _=frame(&mut chamber);
+        let visible_names=|chamber:&scene::ChamberScene|chamber.host.scene.scene_world.query_ref::<(&MeshName,&Visible)>().iter()
+            .filter(|(_, (_,v))|v.0).map(|(_, (n,_))|n.0.clone()).collect::<Vec<_>>();
+        assert!(visible_names(&chamber).iter().any(|n|n.starts_with("atlas-1-0-")));
+        assert!(!visible_names(&chamber).iter().any(|n|n.starts_with("shell-0-")));
+        chamber.select_chamber(0).unwrap();assert_eq!(chamber.chamber,0);assert_eq!(chamber.seed,dave_seed);assert_eq!(chamber.fracture_count,6);
+        chamber.render(0.,0.,0.,1.,false).unwrap();let _=frame(&mut chamber);
+        assert!(!visible_names(&chamber).iter().any(|n|n.starts_with("atlas-")));
+        assert_eq!(visible_names(&chamber).iter().filter(|n|n.starts_with("shell-0-0-")).count(),4);
+        chamber.switch_chamber().unwrap();assert_eq!(chamber.chamber,1);assert_eq!(chamber.fracture_count,6);
+    }
+    #[test]
+    #[ignore = "requires a GPU adapter; verifies accumulated floor geometry across complete loops"]
+    fn scan_completed_loops_keep_debris_and_add_two_pieces() {
+        use nightshade_render::components::render_world::{MeshName,Transform,Visible};
+        let mut chamber=scene::ChamberScene::new(640,480).unwrap();
+        chamber.render(119.9,0.,0.,1.,false).unwrap();let _=frame(&mut chamber);
+        chamber.next_loop();assert_eq!(chamber.fracture_count,6);assert_eq!(chamber.fragments.len(),6);
+        chamber.render(0.,0.,0.,1.,false).unwrap();let first=frame(&mut chamber);
+        let original=chamber.host.scene.scene_world.query_ref::<(&MeshName,&Transform,&Visible)>().iter()
+            .filter(|(_, (name,_,visible))|name.0.starts_with("shell-0-0-") && visible.0)
+            .map(|(_, (name,transform,_))|(name.0.clone(),transform.0)).collect::<std::collections::HashMap<_,_>>();
+        assert_eq!(original.len(),4,"the first four fallen pieces must remain visible in the empty stage");
+        chamber.render(119.9,0.,0.,1.,false).unwrap();let _=frame(&mut chamber);
+        chamber.next_loop();assert_eq!(chamber.fracture_count,8);assert_eq!(chamber.fragments.len(),8);
+        chamber.render(0.,0.,0.,1.,false).unwrap();let second=frame(&mut chamber);
+        let debris=chamber.host.scene.scene_world.query_ref::<(&MeshName,&Transform,&Visible)>().iter()
+            .filter(|(_, (name,_,visible))|name.0.starts_with("shell-") && visible.0)
+            .map(|(_, (name,transform,_))|(name.0.clone(),transform.0)).collect::<std::collections::HashMap<_,_>>();
+        assert_eq!(debris.len(),10,"four old plus six new fallen pieces must survive the second wrap");
+        for (name,pose) in original {assert_eq!(debris[&name],pose,"older floor pieces must not move or change mesh");}
+        for (name,image) in [("first-loop-debris",first),("second-loop-debris",second)] {
+            image::save_buffer(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../inspection/{name}.png")),&image.rgba,image.width,image.height,image::ColorType::Rgba8).unwrap();
+        }
+    }
+    #[test]
+    #[ignore = "requires a GPU adapter; verifies phase navigation reuses fracture geometry"]
+    fn scan_establish_and_loop_restart_reuse_fractures() {
+        let mut scene=scene::ChamberScene::new(320,240).unwrap();
+        let seed=scene.seed;
+        let mut cloud_frame=None;
+        for (time,cloud) in [(16.,true),(0.,false),(119.9,false),(0.,false)] {
+            scene.render(time,0.,0.,1.,cloud).unwrap();
+            let image=frame(&mut scene);
+            assert_eq!(scene.seed,seed,"timeline changes must not reconstruct fracture meshes");
+            if cloud {cloud_frame=Some(image.rgba);} else if time==0. {assert_ne!(cloud_frame.as_ref().unwrap(),&image.rgba,"Establish must leave point cloud and render the solid chamber");}
+        }
+    }
+    #[test]
     #[ignore = "requires a GPU adapter; verifies live Nightshade mesh replacement"]
     fn scan_rerolls_fracture_meshes_in_the_same_scene() {
         let mut scene = scene::ChamberScene::new(960, 640).unwrap();
-        scene.render(14., 0., 0., 1., false).unwrap();
+        scene.render(70., 0., 0., 1., false).unwrap();
         let a = frame(&mut scene);
         let seed = scene.seed;
         scene.reroll();
         assert_ne!(seed, scene.seed);
-        scene.render(14., 0., 0., 1., false).unwrap();
+        scene.render(70., 0., 0., 1., false).unwrap();
         let b = frame(&mut scene);
         assert_ne!(
             a.rgba, b.rgba,
@@ -569,10 +981,10 @@ mod gpu_tests {
             )
             .unwrap();
         }
-        // Crossing the loop boundary must create another pattern automatically.
+        // Loop boundaries reuse the installed meshes.
         let seed = scene.seed;
         scene.render(0., 0., 0., 1., false).unwrap();
-        assert_ne!(seed, scene.seed);
+        assert_eq!(seed, scene.seed);
     }
     #[test]
     #[ignore = "requires a GPU adapter; exercises linked caps and print export from actual MRI"]
@@ -643,3 +1055,68 @@ async fn browser_tick() {
 }
 
 pub(crate) use slicing::image_rect as picture_image_rect;
+
+#[cfg(all(test,not(target_family="wasm")))]
+mod dicom_startup_tests {
+    use super::{start_dicom,Controls,Mailbox,slicing};
+    use std::sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}};
+    use std::time::{Instant,Duration};
+    #[test]
+    fn inspection_resumes_after_three_idle_seconds_and_explicit_pause_stays_paused() {
+        let now=super::Instant::now();let mut controls=Controls::default();
+        controls.interaction(now);controls.paused=true;controls.slices=Some(Default::default());controls.cloud=true;
+        assert!(!controls.resume_idle(now+Duration::from_millis(2999),false));
+        assert!(controls.resume_idle(now+Duration::from_secs(3),false));
+        assert!(!controls.paused);assert!(!controls.cloud);assert!(controls.slices.is_none());
+        controls.paused=true;
+        assert!(!controls.resume_idle(now+Duration::from_secs(10),false));assert!(controls.paused);
+        controls.interaction(now+Duration::from_secs(10));controls.slices=Some(Default::default());
+        assert!(controls.resume_idle(now+Duration::from_secs(13),false),"manual slicing must rearm automatic resume even after an explicit pause");
+    }
+    #[test]
+    fn resume_clears_inspection_and_cloud_override_and_advances_the_timeline() {
+        let mut controls=Controls::default();controls.paused=true;controls.cloud=true;
+        controls.slices=Some(Default::default());controls.interaction(super::Instant::now());
+        controls.resume();
+        assert!(!controls.paused);assert!(!controls.cloud);assert!(controls.slices.is_none());assert!(controls.resume_at.is_none());
+        let mut full_cycle=true;let mut completed=false;
+        assert!(super::advance_chamber(12.,0.1,controls.paused,None,&mut full_cycle,&mut completed)>12.);
+    }
+    #[test]
+    fn duplicate_android_click_does_not_pause_immediately_after_resume() {
+        let now=super::Instant::now();let mut controls=Controls::default();
+        controls.paused=true;controls.slices=Some(Default::default());controls.cloud=true;
+        assert_eq!(controls.toggle_playback(now),Some(true));
+        assert_eq!(controls.toggle_playback(now+Duration::from_millis(100)),None);
+        assert!(!controls.paused);assert!(controls.slices.is_none());assert!(!controls.cloud);
+        assert_eq!(controls.toggle_playback(now+Duration::from_millis(400)),Some(false));
+        assert!(controls.paused);
+    }
+    #[test]
+    fn holding_and_continued_input_extend_the_idle_deadline() {
+        let now=super::Instant::now();let mut controls=Controls::default();controls.interaction(now);controls.paused=true;
+        assert!(!controls.resume_idle(now+Duration::from_secs(4),true));
+        assert!(!controls.resume_idle(now+Duration::from_secs(6),false));
+        assert!(controls.resume_idle(now+Duration::from_secs(7),false));
+    }
+    #[test]
+    fn dicom_is_interactive_before_a_nightshade_scene_exists() {
+        let controls=Arc::new(Mutex::new(Controls::default()));
+        let mailbox=Arc::new(Mutex::new(Mailbox::default()));
+        let stop=Arc::new(AtomicBool::new(false));
+        let (_volume,_bounds)=start_dicom(controls.clone(),mailbox.clone(),stop.clone()).unwrap();
+        let first=mailbox.lock().unwrap().mri.take().expect("initial slices must be published before starting Nightshade");
+        assert!(first.images.iter().all(|image|image.width>0&&image.height>0));
+        let requested=slicing::Slices{positions:[0.25,-0.5,0.75],active:2};
+        controls.lock().unwrap().slices=Some(requested);
+        let deadline=Instant::now()+Duration::from_secs(5);
+        let update=loop {
+            if let Some(update)=mailbox.lock().unwrap().mri.take(){break update;}
+            assert!(Instant::now()<deadline,"slice controls must respond while Nightshade is still loading");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        stop.store(true,Ordering::Release);
+        assert_eq!(update.slices,requested);
+        assert!(mailbox.lock().unwrap().frame.is_none());
+    }
+}

@@ -8,7 +8,7 @@ default = ["scan", "scripting", "ble", "pd-editor"]
 ble = ["dep:bluest", "dep:ble-peripheral-rust", "dep:tokio", "dep:futures-util", "dep:uuid"]
 pd = ["e_midi/pd", "dep:e_midi"]
 pd-editor = ["pd", "dep:gpui-pd"]
-scan = ["dep:gpui-nightshade", "dep:nightshade-render", "dep:nalgebra-glm", "dep:earcutr"]
+scan = ["dep:gpui-nightshade", "dep:nightshade-render", "dep:nalgebra-glm", "dep:earcutr", "dep:rapier3d", "dep:ab_glyph"]
 # Windows builds are portable by default; opt in to Bonjour discovery.
 bonjour = ["e_midi/zeroconf-discovery"]
 scripting = ["dep:gpui-shell"]
@@ -41,6 +41,8 @@ smallvec = "1"
 anyhow = "1"
 log = "0.4"
 web-time = "1"
+ab_glyph = { version = "0.2.33", optional = true }
+rapier3d = { version = "0.30", features = ["enhanced-determinism"], optional = true }
 
 [build-dependencies]
 e_midi = { version = "=0.4.0", default-features = false, features = ["pd-web-assets"], optional = true }

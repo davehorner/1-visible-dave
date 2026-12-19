@@ -51,11 +51,15 @@ pub fn partition(source: &Mesh, seed: u64) -> Vec<Piece> {
     partition_with_count(source, seed, DEFAULT_PIECES)
 }
 pub fn partition_with_count(source: &Mesh, seed: u64, count: usize) -> Vec<Piece> {
+    partition_for_animation(source,seed,count.clamp(1,MAX_PIECES))
+}
+/// Animation loops can grow beyond the print preset's piece-count range.
+pub fn partition_for_animation(source:&Mesh,seed:u64,count:usize)->Vec<Piece> {
     if source.indices.is_empty() {
         return Vec::new();
     }
     let mut random = Random(seed);
-    let count = count.clamp(1, MAX_PIECES).min(source.indices.len() / 3);
+    let count = count.max(1).min(source.indices.len() / 3);
     // Unevenly spaced, weighted sites produce a mixture of large shards and chips.
     let mut sites: Vec<(glm::Vec3, f32)> = Vec::new();
     for _ in 0..count {
@@ -130,13 +134,14 @@ pub fn partition_with_count(source: &Mesh, seed: u64, count: usize) -> Vec<Piece
             let direction =
                 glm::normalize(&(pivot + random.vector() * 0.35 + glm::vec3(0., 0.15, 0.)));
             let axis = glm::normalize(&(random.vector() + glm::vec3(0.01, 0.02, 0.03)));
+            let angle=random.signed()*0.65;
             Piece {
                 mesh,
                 motion: Motion {
                     pivot,
                     direction,
                     axis,
-                    angle: random.signed() * 0.65,
+                    angle,
                     distance: 0.55 + random.unit() * 0.65,
                     delay: random.unit() * 0.3,
                 },
@@ -160,6 +165,13 @@ impl Motion {
 mod tests {
     use super::*;
     use nightshade_render::data::geometry::Vertex;
+    #[test]
+    fn animation_growth_can_continue_past_the_print_presets_maximum() {
+        let source=sample();let requested=MAX_PIECES+2;
+        let pieces=partition_for_animation(&source,17,requested);
+        assert_eq!(pieces.len(),requested);
+        assert_eq!(pieces.iter().map(|p|p.mesh.indices.len()).sum::<usize>(),source.indices.len());
+    }
     fn sample() -> Mesh {
         let mut vertices = Vec::new();
         let mut indices = Vec::new();

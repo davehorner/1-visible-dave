@@ -130,6 +130,31 @@ impl Atlas {
         let uv=volume.world_to_texture.map(|r|r[0]*point[0]+r[1]*point[1]+r[2]*point[2]+r[3]);
         self.label_at_slice_uv(volume,uv)
     }
+    /// Interior anchor for each region, registered to the reslice sampler.
+    /// Nearest labeled voxel to the centroid also supports concave/tiny labels.
+    pub fn region_slice_points(&self,volume:&SliceVolume,ids:&[u8])->Result<Vec<[f32;3]>> {
+        let mut selected=[false;256];for &id in ids {ensure!(id>0 && self.region(id).is_some(),"Unknown atlas region {id}");selected[id as usize]=true;}
+        let mut sums=[[0f64;3];256];let mut counts=[0usize;256];
+        let [nx,ny,_]=self.meta.dims;
+        let voxel=|i:usize|[(i%nx) as f32,((i/nx)%ny) as f32,(i/(nx*ny)) as f32];
+        for (i,&id) in self.labels.iter().enumerate() {if selected[id as usize] {
+            let p=voxel(i);counts[id as usize]+=1;for axis in 0..3 {sums[id as usize][axis]+=p[axis] as f64;}
+        }}
+        let mut nearest=[[0.;3];256];let mut distances=[f32::INFINITY;256];
+        for (i,&id) in self.labels.iter().enumerate() {if selected[id as usize] {
+            let id=id as usize;let p=voxel(i);
+            let distance=(0..3).map(|axis|(p[axis]- (sums[id][axis]/counts[id] as f64) as f32).powi(2)).sum::<f32>();
+            if distance<distances[id] {distances[id]=distance;nearest[id]=p;}
+        }}
+        let r=volume.world_to_texture;
+        let inverse=glam::Mat4::from_cols_array_2d(&[r[0],r[1],r[2],[0.,0.,0.,1.]]).transpose().inverse();
+        ensure!(inverse.is_finite(),"Invalid registered MRI transform");
+        ids.iter().map(|&id| {
+            ensure!(counts[id as usize]>0,"Atlas region {id} is empty");
+            let uv=std::array::from_fn::<_,3,_>(|axis|nearest[id as usize][axis]/self.meta.dims[axis] as f32+0.5/volume.dims[axis] as f32);
+            Ok(inverse.transform_point3(Vec3::from_array(uv)).to_array())
+        }).collect()
+    }
     pub fn slice_labels(&self, dims: [u32;3]) -> Vec<u8> {
         let mut labels = Vec::with_capacity(dims.iter().map(|&v|v as usize).product());
         for z in 0..dims[2] {for y in 0..dims[1] {for x in 0..dims[0] {

@@ -88,6 +88,7 @@ pub enum Motion {
     Transform { ratio: f32, pan: [f32; 2] },
 }
 impl Tracker {
+    pub fn contains(&self,id:u64)->bool {self.points.contains_key(&id)}
     pub fn is_active(&self) -> bool {
         !self.points.is_empty()
     }

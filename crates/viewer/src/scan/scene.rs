@@ -13,52 +13,79 @@ use nightshade_render::{
         material::Material,
     },
 };
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 
-pub const DURATION: f32 = 28.;
+pub const DURATION: f32 = 120.;
+pub const PHASE_STARTS:[f32;7]=[0.,8.,26.,42.,58.,78.,92.];
 pub const READBACK_CAPACITY: usize = 3;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Cue {
-    pub time: f32,
-    pub phase: usize,
-    pub scan: f32,
-    pub open: f32,
-    pub cloud: bool,
+    pub time:f32,
+    pub phase:usize,
+    pub scan:f32,
+    pub cloud:bool,
+    pub brain:bool,
+    pub skull:bool,
+    pub skin:bool,
+    pub fall:f32,
+    pub cutaway:bool,
 }
-pub const PHASES: [&str; 5] = [
-    "Establish",
-    "Surface scan",
-    "Layer separation",
-    "Point-cloud inspection",
-    "Reassemble",
-];
-pub fn cue(time: f32) -> Cue {
-    let time = time.rem_euclid(DURATION);
-    let phase = if time < 4. {
-        0
-    } else if time < 10. {
-        1
-    } else if time < 16. {
-        2
-    } else if time < 22. {
-        3
-    } else {
-        4
-    };
-    let smooth = |v: f32| {
-        let v = v.clamp(0., 1.);
-        v * v * (3. - 2. * v)
-    };
-    Cue {
-        time,
-        phase,
-        scan: ((time - 4.) / 6.).clamp(0., 1.),
-        open: smooth((time - 10.) / 4.) * (1. - smooth((time - 22.) / 5.)),
-        cloud: phase == 3,
-    }
+pub const PHASES:[&str;7]=["Empty","Point cloud","Brain","Skull","Skin","Fall","Cutaway"];
+pub fn cue(time:f32)->Cue {
+    let time=time.rem_euclid(DURATION);
+    let phase=PHASE_STARTS.iter().rposition(|start|time>=*start).unwrap_or(0);
+    Cue{time,phase,scan:((time-8.)/18.).clamp(0.,1.),cloud:phase==1,
+        brain:phase>=2,skull:phase>=3,skin:phase>=4,
+        fall:((time-78.)/14.).clamp(0.,1.),cutaway:phase==6}
+}
+pub fn chamber_cue(chamber:usize,time:f32)->Cue {
+    if chamber!=super::classic::ORIGINAL {return cue(super::tour::scene_time(chamber,time));}
+    let c=super::classic::cue(time);
+    Cue{time:c.time,phase:c.phase,scan:c.scan,cloud:c.cloud,brain:true,skull:true,skin:true,fall:0.,cutaway:false}
+}
+pub fn skull_piece_count(seed:u64)->usize {2+(seed%3) as usize}
+#[derive(Clone,Copy,Default)]
+struct CutawayCopy;
+#[derive(Clone,Copy,Default)]
+struct FloorDebris {pose:glm::Mat4,chamber:usize}
+#[derive(Clone,Copy,Default)]
+struct HandProjectile {chamber:usize,generation:usize}
+
+fn cutaway_instance(scene:&mut SingleViewHost,name:String,material:u32) {
+    let entity=scene.scene_world.spawn((
+        MeshName(name.clone()),MeshKey(nightshade_render::data::generational_registry::registry_name_hash(&name)),
+        MorphWeights::default(),CullingMask::default(),MaterialId(material),
+        Transform(matrix([0.,2.5,0.],[1.;3])),Visible(false),
+        Layer(nightshade_render::data::render_layer::RenderLayer::WORLD),
+    ));
+    scene.scene_world.set(entity,CutawayCopy);
+}
+fn shared_instance(scene:&mut SingleViewHost,name:&str,source:&str,material:u32,transform:glm::Mat4,cutaway:bool) {
+    let index=*scene.mesh_cache.registry.name_to_index.get(source).expect("registered source mesh");
+    scene.mesh_cache.registry.name_to_index.insert(name.to_owned(),index);
+    let entity=scene.scene_world.spawn((MeshName(name.into()),
+        MeshKey(nightshade_render::data::generational_registry::registry_name_hash(source)),
+        MorphWeights::default(),CullingMask::default(),MaterialId(material),Transform(transform),Visible(false),
+        Layer(nightshade_render::data::render_layer::RenderLayer::WORLD)));
+    if cutaway {scene.scene_world.set(entity,CutawayCopy);}
+}
+fn cutaway_shell(scene:&mut SingleViewHost,chamber:usize,generation:usize,index:usize,material:u32) {
+    cutaway_instance(scene,format!("shell-{chamber}-{generation}-{index}"),material);
+}
+#[derive(Default)]
+struct ChamberVariant {
+    seed:u64,fracture_count:usize,fragments:Vec<super::fracture::Motion>,
+    skull_fragments:Vec<super::fracture::Motion>,skull_capacity:usize,
+    atlas_fragments:Vec<super::fracture::Motion>,atlas_capacity:usize,
+    fall_physics:super::physics::SkinFall,shell_capacity:usize,skin_generation:usize,
+    floor_colliders:Vec<super::physics::SettledPiece>,
 }
 
+struct OriginalFall {
+    generation:usize,body_count:usize,seed:u64,skin_count:usize,settled_shown:bool,physics:super::physics::SkinFall,
+    debris:Vec<super::physics::SettledPiece>,
+}
 pub struct ChamberScene {
     pub host: SceneHost,
     pub ring: ReadbackRing,
@@ -66,15 +93,36 @@ pub struct ChamberScene {
     pub triangles: usize,
     pub seed: u64,
     pub fracture_count: usize,
+    pub chamber:usize,
+    pub censored:bool,
+    other_variant:Option<Box<ChamberVariant>>,
+    atlas_sources:Option<Vec<String>>,
+    atlas_fragments:Vec<super::fracture::Motion>,
+    atlas_capacity:usize,
+    skull_debris_material:u32,
+    atlas_debris_material:u32,
     pub fragments: Vec<super::fracture::Motion>,
     skin_source: Mesh,
+    skull_source:Mesh,
+    skull_fragments:Vec<super::fracture::Motion>,
+    skull_capacity:usize,
+    fall_physics:super::physics::SkinFall,
     skin_material: u32,
     shell_capacity: usize,
-    previous_time: f32,
+    skin_generation:usize,
+    floor_colliders:Vec<super::physics::SettledPiece>,
+    debris_material:u32,
+    hand_material:u32,
     pub inspection: Option<super::slicing::Slices>,
+    pub frame_slices:Option<super::slicing::Slices>,
+    pub tour_region:Option<u8>,
+    pub label_region:Option<u8>,
+    wall_name:Option<u8>,
+    original_fall:Option<OriginalFall>,
+    original_brain_material:u32,
     registered_bounds: [[f32; 3]; 2],
     origin: [f32; 3],
-    slice_materials: [u32; 3],
+    slice_materials: [u32; 5],
     has_cap: bool,
     sequence: u64,
     picture_mask: Option<super::picture_mask::PictureMask>,
@@ -137,8 +185,23 @@ fn single_sided_material(scene: &mut SingleViewHost, color: [f32; 3], metallic: 
 
 /// Give the presentation panels an inner surface and close their cut edges.
 /// The original anatomical meshes and exported physical surfaces are untouched.
+/// Reuse byte-identical vertices without changing any triangle or shading attribute.
+fn compact_mesh(mesh: Mesh) -> Mesh {
+    let mut vertices=Vec::new();
+    let mut indices=Vec::with_capacity(mesh.indices.len());
+    let mut remap=std::collections::HashMap::<[u32;18],u32>::new();
+    for source in mesh.indices {
+        let vertex=mesh.vertices[source as usize];
+        let mut key=[0u32;18];
+        for (slot,value) in key.iter_mut().zip(vertex.position.into_iter().chain(vertex.normal).chain(vertex.tex_coords)
+            .chain(vertex.tex_coords_1).chain(vertex.tangent).chain(vertex.color)){*slot=value.to_bits();}
+        let index=*remap.entry(key).or_insert_with(||{let index=vertices.len() as u32;vertices.push(vertex);index});
+        indices.push(index);
+    }
+    Mesh::new(vertices,indices)
+}
 fn thicken(mesh: Mesh) -> Mesh {
-    thicken_with(mesh, 0.018)
+    thicken_with(compact_mesh(mesh), 0.018)
 }
 pub(super) fn thicken_with(mut mesh: Mesh, thickness: f32) -> Mesh {
     use std::collections::HashMap;
@@ -206,7 +269,10 @@ impl ChamberScene {
     }
     pub async fn new_async(width: u32, height: u32) -> Result<Self, Box<dyn std::error::Error>> {
         // One integrated reconstruction supplies a common origin for all three layers.
+        #[cfg(not(target_family="wasm"))]
         let anatomy = brain_viewer_core::reconstruction::reconstruct_preview(Model::All, 28.)?;
+        #[cfg(target_family="wasm")]
+        let anatomy = crate::web_worker::reconstruct_scan_preview(28.).await.map_err(|error|error.to_string())?;
         let low = anatomy
             .vertices
             .iter()
@@ -260,7 +326,13 @@ impl ChamberScene {
         let red = material(&mut scene, [1., 0.055, 0.018], 0.1, 4.);
         let white = material(&mut scene, [0.48, 0.72, 0.85], 0.1, 1.6);
         let skin = material(&mut scene, [0.58, 0.33, 0.21], 0.15, 0.025);
+        let cutaway_skin=material(&mut scene,[0.58,0.33,0.21],0.15,0.025);
+        let hand_material=material(&mut scene,[0.78,0.51,0.35],0.,0.015);
+        let debris_material=material(&mut scene,[0.58,0.33,0.21],0.15,0.025);
         let skull = material(&mut scene, [0.72, 0.63, 0.41], 0.1, 0.02);
+        let skull_debris_material=material(&mut scene,[0.72,0.63,0.41],0.1,0.02);
+        let atlas_material=material(&mut scene,[1.;3],0.,0.025);
+        let atlas_debris_material=material(&mut scene,[1.;3],0.,0.025);
         let brain = material(&mut scene, [0.65, 0.29, 0.24], 0., 0.05);
         let cloud_material = material(&mut scene, [0.55, 0.83, 0.95], 0., 1.8);
         let plane = scene.state.render_materials.add(Material {
@@ -288,6 +360,23 @@ impl ChamberScene {
             wall,
             matrix([0., 3., -3.925], [12., 6., 1.]),
         );
+        let censored_black=single_sided_material(&mut scene,[0.;3],0.,0.);
+        let censored_white=single_sided_material(&mut scene,[1.;3],0.,1.);
+        for id in [censored_black,censored_white] {scene.state.render_materials.entries[(id-1) as usize].material.unlit=true;}
+        for i in 0..2 {
+            insert(&mut scene,&format!("censored-picture-{i}-black"),nightshade_render::data::procedural_meshes::create_quad_mesh(1.),censored_black,matrix([if i==0 {-2.}else{2.},3.,-3.85],[3.6,2.025,1.]));
+            insert(&mut scene,&format!("censored-picture-{i}-text"),super::name_picture::censored_mesh(i),censored_white,glm::Mat4::identity());
+        }
+        let original_brain_material=material(&mut scene,[1.;3],0.,0.025);
+        let name_back=single_sided_material(&mut scene,[0.018,0.03,0.04],0.15,0.15);
+        let name_ink=single_sided_material(&mut scene,[1.;3],0.,0.9);
+        box_mesh(&mut scene,"name-picture-back",name_back,super::name_picture::CENTER,super::name_picture::SIZE);
+        insert(&mut scene,"name-picture-text",super::name_picture::mesh("Atlas tour"),name_ink,glm::Mat4::identity());
+        let [x,y,z]=super::name_picture::CENTER;
+        for (name,position,scale) in [
+            ("top",[x,y+0.4,z],[3.94,0.06,0.09]),("bottom",[x,y-0.4,z],[3.94,0.06,0.09]),
+            ("left",[x-1.94,y,z],[0.06,0.86,0.09]),("right",[x+1.94,y,z],[0.06,0.86,0.09])
+        ] {box_mesh(&mut scene,&format!("name-picture-{name}"),steel,position,scale);}
         box_mesh(
             &mut scene,
             "pedestal",
@@ -442,14 +531,11 @@ impl ChamberScene {
             [0.025, 0.25, 0.2],
         );
 
-        // Keep the unmodified skin for a fresh irregular partition each loop.
+        // Keep the unmodified surface for explicitly requested fracture changes.
         let mut skin_source = Mesh::new(Vec::new(), Vec::new());
         let mut inner: [(Vec<Vertex>, Vec<u32>); 3] = Default::default();
         for face in anatomy.indices.chunks_exact(3) {
-            let vertices = face
-                .iter()
-                .map(|&i| anatomy.vertices[i as usize])
-                .collect::<Vec<_>>();
+            let vertices = [anatomy.vertices[face[0] as usize],anatomy.vertices[face[1] as usize],anatomy.vertices[face[2] as usize]];
             let layer = vertices[0].layer as usize;
             let group = if layer == 1 {
                 None
@@ -485,34 +571,44 @@ impl ChamberScene {
             }
             group.1.extend([offset, offset + 1, offset + 2]);
         }
+        let skin_source=compact_mesh(skin_source);
         let seed = super::fracture::fresh_seed();
         let mut fragments = Vec::new();
+        let mut fall_pieces=Vec::new();
         for (i, piece) in super::fracture::partition(&skin_source, seed)
             .into_iter()
             .enumerate()
         {
+            fall_pieces.push(super::physics::FallPiece::new(&piece.mesh,&piece.motion));
             insert(
                 &mut scene,
-                &format!("shell-{i}"),
+                &format!("shell-0-0-{i}"),
                 thicken(piece.mesh),
                 skin,
                 piece.motion.transform(0.),
             );
+            cutaway_shell(&mut scene,0,0,i,cutaway_skin);
             fragments.push(piece.motion);
         }
         let shell_capacity = fragments.len();
-        for ((vertices, indices), name, mat) in [
-            (inner[0].clone(), "brain", brain),
-            (inner[1].clone(), "skull-left", skull),
-            (inner[2].clone(), "skull-right", skull),
-        ] {
-            insert(
-                &mut scene,
-                name,
-                Mesh::new(vertices, indices),
-                mat,
-                matrix([0., 2.5, 0.], [1.; 3]),
-            );
+        let fall_physics=super::physics::SkinFall::with_hand(fall_pieces,&[]);
+        insert(&mut scene,"hand-model",super::hand::mesh(),hand_material,glm::Mat4::identity());
+        let hand_entity=scene.scene_world.query_ref::<&MeshName>().iter().find(|(_,n)|n.0=="hand-model").map(|(e,_)|e).unwrap();
+        scene.scene_world.set(hand_entity,HandProjectile{chamber:0,generation:0});
+        let (vertices,indices)=std::mem::take(&mut inner[0]);
+        insert(&mut scene,"brain",compact_mesh(Mesh::new(vertices,indices)),brain,matrix([0.,2.5,0.],[1.;3]));
+        for (group,name) in [(1,"classic-skull-left"),(2,"classic-skull-right")] {
+            insert(&mut scene,name,compact_mesh(Mesh::new(inner[group].0.clone(),inner[group].1.clone())),skull,matrix([0.,2.5,0.],[1.;3]));
+        }
+        let (mut vertices,mut indices)=std::mem::take(&mut inner[1]);
+        let (right,right_indices)=std::mem::take(&mut inner[2]);
+        let offset=vertices.len() as u32;vertices.extend(right);indices.extend(right_indices.into_iter().map(|i|i+offset));
+        let skull_source=compact_mesh(Mesh::new(vertices,indices));
+        let mut skull_fragments=Vec::new();
+        for (i,mut piece) in super::fracture::partition_with_count(&skull_source,seed^0x736b756c6c,skull_piece_count(seed)).into_iter().enumerate() {
+            piece.motion.distance*=3.;piece.motion.angle*=2.;
+            insert(&mut scene,&format!("skull-piece-0-{i}"),compact_mesh(piece.mesh),skull,piece.motion.transform(1.));
+            skull_fragments.push(piece.motion);
         }
         // Fixed, deterministic surface samples, rendered as tiny octahedra in one draw.
         let mut points = 0;
@@ -622,19 +718,19 @@ impl ChamberScene {
             triangles: anatomy.indices.len() / 3,
             seed,
             fracture_count: super::fracture::DEFAULT_PIECES,
+            chamber:0,censored:false,other_variant:None,atlas_sources:None,atlas_fragments:Vec::new(),atlas_capacity:0,skull_debris_material,atlas_debris_material,
             fragments,
-            skin_source,
+            skin_source,skull_source,skull_capacity:skull_fragments.len(),skull_fragments,fall_physics,
             skin_material: skin,
-            shell_capacity,
-            previous_time: 0.,
-            inspection: None,
+            shell_capacity,skin_generation:0,floor_colliders:Vec::new(),debris_material,hand_material,
+            inspection: None,frame_slices:None,tour_region:None,label_region:None,wall_name:None,original_fall:None,original_brain_material,
             registered_bounds: [[-1.25, low + 2.5, -1.25], [1.25, high + 2.5, 1.25]],
             origin: [
                 anatomy.center_mm[0] / 100.,
                 anatomy.center_mm[2] / 100.,
                 -anatomy.center_mm[1] / 100.,
             ],
-            slice_materials: [skin, skull, brain],
+            slice_materials: [skin, skull, brain, cutaway_skin,atlas_material],
             has_cap: false,
             sequence: 0,
             picture_mask: None,
@@ -661,13 +757,7 @@ impl ChamberScene {
                 .cloned()
                 .ok_or_else(|| format!("Missing {name} geometry"))
         };
-        let mut skull = get("skull-left")?;
-        let right = get("skull-right")?;
-        let offset = skull.vertices.len() as u32;
-        skull.vertices.extend(right.vertices);
-        skull
-            .indices
-            .extend(right.indices.iter().map(|i| i + offset));
+        let skull=self.skull_source.clone();
         let clip = self.inspection.map(|slices| {
             let p = super::slicing::world_position(self.registered_bounds, slices);
             let eye = glm::vec3(
@@ -780,30 +870,191 @@ impl ChamberScene {
         }
     }
 
+    fn skull_prefix(&self)->String {
+        if self.chamber!=1 {"skull-piece-0-".into()}else{format!("skull-piece-1-{}-",self.skin_generation)}
+    }
+    fn swap_variant(&mut self,other:&mut ChamberVariant) {
+        macro_rules! swap {($($field:ident),*)=>{$(std::mem::swap(&mut self.$field,&mut other.$field);)*};}
+        swap!(seed,fracture_count,fragments,skull_fragments,skull_capacity,atlas_fragments,atlas_capacity,fall_physics,shell_capacity,skin_generation,floor_colliders);
+    }
+    pub fn switch_chamber(&mut self)->Result<(),Box<dyn std::error::Error>> {
+        self.select_chamber(super::classic::next(self.chamber))
+    }
+    pub fn select_chamber(&mut self,target:usize)->Result<(),Box<dyn std::error::Error>> {
+        if target==self.chamber {return Ok(());}
+        if self.chamber==super::classic::ORIGINAL && self.original_fall.as_ref().is_some_and(|f|f.settled_shown) {self.next_loop();}
+        if target!=super::classic::ATLAS && self.chamber!=super::classic::ATLAS {
+            self.chamber=target;if target==super::classic::ORIGINAL {self.ensure_original_fall();}return Ok(());
+        }
+        if target==super::classic::ATLAS && self.atlas_sources.is_none() {
+            use brain_viewer_core::atlas::{Atlas,TOUR_REGIONS,ALL_NO_BROAD_TISSUE,tour_selection_contains};
+            let atlas=Atlas::embedded()?;
+            let ids=TOUR_REGIONS.into_iter().filter(|id|tour_selection_contains(ALL_NO_BROAD_TISSUE,*id)).collect::<Vec<_>>();
+            let sources=atlas.region_meshes(&ids)?.into_iter().map(|(_,source)| {
+                let center=[source.center_mm[0]/100.,source.center_mm[2]/100.,-source.center_mm[1]/100.];
+                let vertices=source.vertices.into_iter().map(|v| {
+                    let position=std::array::from_fn::<_,3,_>(|axis|v.position[axis]+center[axis]-self.origin[axis]);
+                    let mut vertex=Vertex::new(glm::Vec3::from(position),glm::Vec3::from(v.normal));
+                    vertex.color=[v.color[0],v.color[1],v.color[2],1.];vertex
+                }).collect();
+                compact_mesh(Mesh::new(vertices,source.indices))
+            }).collect::<Vec<_>>();
+            let mut names=Vec::with_capacity(sources.len());
+            for (i,mesh) in sources.into_iter().enumerate() {
+                let name=format!("atlas-shared-{i}");
+                nightshade_render::commands::mesh_cache::mesh_cache_insert(&mut self.host.scene.mesh_cache,name.clone(),mesh);
+                names.push(name);
+            }
+            self.atlas_sources=Some(names);
+        }
+        let first=self.other_variant.is_none();
+        let mut other=self.other_variant.take().unwrap_or_else(||Box::new(ChamberVariant{fracture_count:super::fracture::DEFAULT_PIECES,..Default::default()}));
+        self.swap_variant(&mut other);self.chamber=target;
+        self.other_variant=Some(other);
+        if first {self.reroll();}
+        if target==super::classic::ORIGINAL {self.ensure_original_fall();}
+        Ok(())
+    }
+    pub fn physical_piece_count(&self)->usize {
+        if self.chamber==super::classic::ORIGINAL {return self.original_fall.as_ref().map_or(self.fragments.len()+3,|fall|fall.body_count);}
+        self.fragments.len()+if self.chamber==1 {self.skull_fragments.len()+self.atlas_fragments.len()}else{0}
+    }
+    pub fn next_loop(&mut self) {
+        if self.chamber==super::classic::ORIGINAL {
+            let Some(fall)=self.original_fall.take() else{return;};
+            let prefix=format!("original-body-{}-",fall.generation);
+            let entities=self.host.scene.scene_world.query_ref::<&MeshName>().iter()
+                .filter_map(|(e,n)|n.0.strip_prefix(&prefix).and_then(|i|i.parse::<usize>().ok()).filter(|i|*i<fall.body_count).map(|i|(e,i))).collect::<Vec<_>>();
+            for (entity,index) in entities {self.host.scene.scene_world.set(entity,FloorDebris{pose:fall.physics.transform(index,1.),chamber:super::classic::ORIGINAL});}
+            let hands=self.host.scene.scene_world.query_ref::<(&HandProjectile,Option<&FloorDebris>)>().iter()
+                .filter(|(_, (h,d))|h.chamber==super::classic::ORIGINAL && h.generation==fall.generation && d.is_none()).map(|(e,_)|e).collect::<Vec<_>>();
+            for entity in hands {self.host.scene.scene_world.set(entity,FloorDebris{pose:fall.physics.hand_transform(1.).unwrap(),chamber:super::classic::ORIGINAL});}
+            let mut debris=fall.debris;debris.extend_from_slice(fall.physics.settled());
+            self.prepare_original_fall(fall.generation+1,debris);return;
+        }
+        let skin_prefix=format!("shell-{}-{}-",self.chamber,self.skin_generation);
+        let skull_prefix=self.skull_prefix();let atlas_prefix=format!("atlas-{}-{}-",self.chamber,self.skin_generation);
+        let skin_count=self.fragments.len();let skull_count=self.skull_fragments.len();
+        let entities=self.host.scene.scene_world.query_ref::<(&MeshName,Option<&CutawayCopy>)>().iter()
+            .filter_map(|(entity,(name,cutaway))| {
+                if cutaway.is_some() {return None;}
+                if let Some(i)=name.0.strip_prefix(&skin_prefix).and_then(|i|i.parse::<usize>().ok()) {return Some((entity,i,self.debris_material));}
+                if self.chamber==1 {
+                    if let Some(i)=name.0.strip_prefix(&skull_prefix).and_then(|i|i.parse::<usize>().ok()) {return Some((entity,skin_count+i,self.skull_debris_material));}
+                    if let Some(i)=name.0.strip_prefix(&atlas_prefix).and_then(|i|i.parse::<usize>().ok()) {return Some((entity,skin_count+skull_count+i,self.atlas_debris_material));}
+                }
+                None
+            }).collect::<Vec<_>>();
+        for (entity,index,material) in entities {
+            self.host.scene.scene_world.set(entity,FloorDebris{pose:self.fall_physics.transform(index,1.),chamber:self.chamber});
+            self.host.scene.scene_world.set(entity,MaterialId(material));
+        }
+        let hands=self.host.scene.scene_world.query_ref::<(&HandProjectile,Option<&FloorDebris>)>().iter()
+            .filter(|(_, (h,d))|d.is_none() && h.chamber==self.chamber && h.generation==self.skin_generation).map(|(e,_)|e).collect::<Vec<_>>();
+        for entity in hands {self.host.scene.scene_world.set(entity,FloorDebris{pose:self.fall_physics.hand_transform(1.).unwrap(),chamber:self.chamber});}
+        self.floor_colliders.extend_from_slice(self.fall_physics.settled());
+        self.skin_generation+=1;self.shell_capacity=0;
+        if self.chamber==1 {self.skull_capacity=0;self.atlas_capacity=0;}
+        self.fracture_count=(self.fracture_count+2).min(self.skin_source.indices.len()/3);
+        self.reroll();
+    }
     pub fn reroll(&mut self) {
-        self.seed = super::fracture::fresh_seed();
-        let pieces = super::fracture::partition_with_count(&self.skin_source, self.seed, self.fracture_count);
-        self.fragments.clear();
-        for (i, piece) in pieces.into_iter().enumerate() {
-            let name = format!("shell-{i}");
-            let mesh = thicken(piece.mesh);
-            if i < self.shell_capacity {
-                nightshade_render::commands::mesh_cache::mesh_cache_insert(
-                    &mut self.host.scene.mesh_cache,
-                    name,
-                    mesh,
-                );
-            } else {
-                insert(
-                    &mut self.host.scene,
-                    &name,
-                    mesh,
-                    self.skin_material,
-                    piece.motion.transform(0.),
-                );
-                self.shell_capacity = i + 1;
+        if self.chamber==super::classic::ORIGINAL && self.original_fall.as_ref().is_some_and(|f|f.settled_shown) {self.next_loop();}
+        let chamber=self.chamber;
+        if chamber==super::classic::ORIGINAL {self.chamber=super::classic::DAVE;}
+        self.reroll_variant();self.chamber=chamber;
+        if chamber==super::classic::ORIGINAL {
+            let (generation,debris)=self.original_fall.as_ref().map_or((0,Vec::new()),|f|(f.generation,f.debris.clone()));
+            self.prepare_original_fall(generation,debris);
+        }
+    }
+    fn ensure_original_fall(&mut self) {
+        if self.original_fall.as_ref().is_some_and(|f|f.seed==self.seed && f.skin_count==self.fracture_count) {return;}
+        let (generation,debris)=self.original_fall.as_ref().map_or((0,Vec::new()),|f|(f.generation,f.debris.clone()));
+        self.prepare_original_fall(generation,debris);
+    }
+    fn prepare_original_fall(&mut self,generation:usize,debris:Vec<super::physics::SettledPiece>) {
+        let mut pieces=super::fracture::partition_for_animation(&self.skin_source,self.seed,self.fracture_count)
+            .into_iter().map(|p|(p,self.debris_material,true)).collect::<Vec<_>>();
+        for (index,name) in ["classic-skull-left","classic-skull-right","brain"].into_iter().enumerate() {
+            let registry=&self.host.scene.mesh_cache.registry;
+            let source=registry.entries[*registry.name_to_index.get(name).unwrap() as usize].as_ref().unwrap();
+            let piece=super::fracture::partition_for_animation(source,self.seed^(index as u64+919),1).pop().unwrap();
+            pieces.push((piece,if index<2 {self.skull_debris_material}else{self.original_brain_material},false));
+        }
+        let count=pieces.len();let mut inputs=Vec::new();
+        for (i,(piece,material,skin)) in pieces.into_iter().enumerate() {
+            inputs.push(super::physics::FallPiece::new(&piece.mesh,&piece.motion));
+            let name=format!("original-body-{generation}-{i}");let mesh=if skin {thicken(piece.mesh)}else{compact_mesh(piece.mesh)};
+            if self.host.scene.mesh_cache.registry.name_to_index.contains_key(&name) {
+                nightshade_render::commands::mesh_cache::mesh_cache_insert(&mut self.host.scene.mesh_cache,name.clone(),mesh);
+                let entities=self.host.scene.scene_world.query_ref::<&MeshName>().iter().filter(|(_,n)|n.0==name).map(|(e,_)|e).collect::<Vec<_>>();
+                for entity in entities {self.host.scene.scene_world.set(entity,MaterialId(material));}
+            }else{insert(&mut self.host.scene,&name,mesh,material,piece.motion.transform(0.));}
+        }
+        let physics=super::physics::SkinFall::with_hard_hand(inputs,&debris);
+        let exists=self.host.scene.scene_world.query_ref::<(&HandProjectile,Option<&FloorDebris>)>().iter()
+            .any(|(_, (h,d))|h.chamber==super::classic::ORIGINAL && h.generation==generation && d.is_none());
+        if !exists {
+            let entity=self.host.scene.scene_world.spawn((MeshName("hand-model".into()),
+                MeshKey(nightshade_render::data::generational_registry::registry_name_hash("hand-model")),MorphWeights::default(),CullingMask::default(),
+                MaterialId(self.hand_material),Transform::default(),Visible(false),Layer(nightshade_render::data::render_layer::RenderLayer::WORLD)));
+            self.host.scene.scene_world.set(entity,HandProjectile{chamber:super::classic::ORIGINAL,generation});
+        }
+        self.original_fall=Some(OriginalFall{generation,body_count:count,seed:self.seed,skin_count:self.fracture_count,settled_shown:false,physics,debris});
+    }
+    fn reroll_variant(&mut self) {
+        self.seed=super::fracture::fresh_seed();
+        let pieces=super::fracture::partition_for_animation(&self.skin_source,self.seed,self.fracture_count);
+        self.fragments.clear();let mut fall_pieces=Vec::new();
+        for (i,piece) in pieces.into_iter().enumerate() {
+            let name=format!("shell-{}-{}-{i}",self.chamber,self.skin_generation);
+            fall_pieces.push(super::physics::FallPiece::new(&piece.mesh,&piece.motion));let mesh=thicken(piece.mesh);
+            if i<self.shell_capacity {nightshade_render::commands::mesh_cache::mesh_cache_insert(&mut self.host.scene.mesh_cache,name,mesh);}
+            else {
+                insert(&mut self.host.scene,&name,mesh,self.skin_material,piece.motion.transform(0.));
+                cutaway_shell(&mut self.host.scene,self.chamber,self.skin_generation,i,self.slice_materials[3]);self.shell_capacity=i+1;
             }
             self.fragments.push(piece.motion);
+        }
+        self.skull_fragments.clear();let prefix=self.skull_prefix();
+        for (i,mut piece) in super::fracture::partition_with_count(&self.skull_source,self.seed^0x736b756c6c,skull_piece_count(self.seed)).into_iter().enumerate() {
+            if self.chamber==1 {fall_pieces.push(super::physics::FallPiece::new(&piece.mesh,&piece.motion));}
+            piece.motion.distance*=3.;piece.motion.angle*=2.;let name=format!("{prefix}{i}");let mesh=compact_mesh(piece.mesh);
+            if i<self.skull_capacity {nightshade_render::commands::mesh_cache::mesh_cache_insert(&mut self.host.scene.mesh_cache,name,mesh);}
+            else {
+                insert(&mut self.host.scene,&name,mesh,self.slice_materials[1],piece.motion.transform(1.));
+                if self.chamber==1 {cutaway_instance(&mut self.host.scene,name,self.slice_materials[1]);}
+                self.skull_capacity=i+1;
+            }
+            self.skull_fragments.push(piece.motion);
+        }
+        self.atlas_fragments.clear();
+        if self.chamber==1 {
+            let sources=self.atlas_sources.as_ref().unwrap().clone();
+            for (i,source) in sources.iter().enumerate() {
+                let registry=&self.host.scene.mesh_cache.registry;
+                let mesh=registry.entries[*registry.name_to_index.get(source).unwrap() as usize].as_ref().unwrap();
+                let piece=super::fracture::partition_for_animation(mesh,self.seed^(i as u64+1),1).pop().unwrap();
+                fall_pieces.push(super::physics::FallPiece::new(&piece.mesh,&piece.motion));
+                let name=format!("atlas-1-{}-{i}",self.skin_generation);
+                if i>=self.atlas_capacity {
+                    shared_instance(&mut self.host.scene,&name,source,self.slice_materials[4],piece.motion.transform(0.),false);
+                    shared_instance(&mut self.host.scene,&name,source,self.slice_materials[4],piece.motion.transform(0.),true);
+                    self.atlas_capacity=i+1;
+                }
+                self.atlas_fragments.push(piece.motion);
+            }
+        }
+        self.fall_physics=super::physics::SkinFall::with_hand(fall_pieces,&self.floor_colliders);
+        let exists=self.host.scene.scene_world.query_ref::<(&HandProjectile,Option<&FloorDebris>)>().iter()
+            .any(|(_, (h,d))|d.is_none() && h.chamber==self.chamber && h.generation==self.skin_generation);
+        if !exists {
+            let entity=self.host.scene.scene_world.spawn((MeshName("hand-model".into()),
+                MeshKey(nightshade_render::data::generational_registry::registry_name_hash("hand-model")),
+                MorphWeights::default(),CullingMask::default(),MaterialId(self.hand_material),Transform::default(),Visible(false),
+                Layer(nightshade_render::data::render_layer::RenderLayer::WORLD)));
+            self.host.scene.scene_world.set(entity,HandProjectile{chamber:self.chamber,generation:self.skin_generation});
         }
     }
 
@@ -833,56 +1084,82 @@ impl ChamberScene {
         zoom: f32,
         cloud_override: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let camera_cue = cue(time);
-        let mut c = camera_cue;
+        if self.chamber==super::classic::ORIGINAL && time.rem_euclid(super::classic::DURATION)<22.
+            && self.original_fall.as_ref().is_some_and(|f|f.settled_shown) {self.next_loop();}
+        let legacy=if self.chamber==super::classic::ORIGINAL {Some(super::classic::cue(time))}else{None};
+        let original_hit=legacy.is_some() && time.rem_euclid(super::classic::DURATION)>=22. && self.inspection.is_none();
+        if original_hit && super::classic::fall_progress(time)>=1. {
+            if let Some(fall)=&mut self.original_fall {fall.settled_shown=true;}
+        }
+        let open=legacy.map_or(0.,|c|if self.inspection.is_some(){0.}else{c.open});
+        let mut c = chamber_cue(self.chamber,time);
+        if self.chamber==1 {
+            let id=self.tour_region.or(self.label_region).unwrap_or(0);
+            if self.wall_name!=Some(id) {
+                let atlas=brain_viewer_core::atlas::Atlas::embedded()?;
+                let name=if id==0 {"Atlas tour"}else{atlas.region(id).map_or("Atlas tour",|r|r.name.as_str())};
+                nightshade_render::commands::mesh_cache::mesh_cache_insert(&mut self.host.scene.mesh_cache,"name-picture-text".into(),super::name_picture::mesh(name));
+                self.wall_name=Some(id);
+            }
+        }
         if self.inspection.is_some() {
-            c.open = 0.;
-            c.cloud = false;
+            c.cloud=false;c.brain=true;c.skull=true;c.skin=true;c.fall=0.;c.cutaway=false;
         }
-        if self.inspection.is_none() && c.time + 0.5 < self.previous_time {
-            self.reroll();
+        // Timeline navigation and loop restarts reuse the installed mesh buffers.
+        // Only the explicit fracture revision rebuilds geometry.
+        let monitor=self.inspection.is_none() && cloud_override;
+        let cloud=self.inspection.is_none() && (c.cloud || monitor);
+        self.host.yaw=0.3+0.18*(c.time/DURATION*TAU).sin()+yaw;
+        self.host.pitch=0.12+pitch;
+        self.host.distance=if c.phase>=5 {10.*zoom}else{7.5*zoom};
+        self.host.target=glm::vec3(0.,if c.phase>=5 {1.7}else{2.35},0.);
+        if let Some(original)=legacy {
+            self.host.yaw=0.3+0.22*(original.time/super::classic::DURATION*TAU).sin()+yaw+if original.cloud {0.65*((original.time-16.)/6.*std::f32::consts::PI).sin()}else{0.};
+            let push_in=(original.time/4.).min(1.)*(1.-((original.time-24.)/4.).clamp(0.,1.));
+            self.host.distance=(7.5-0.7*push_in+original.open*0.5)*zoom;self.host.target=glm::vec3(0.,2.35,0.);
+            if original_hit {self.host.distance=11.*zoom;self.host.target=glm::vec3(0.,1.7,0.);}
+
         }
-        self.previous_time = c.time;
-        let cloud = self.inspection.is_none() && (c.cloud || cloud_override);
-        self.host.yaw = 0.3
-            + 0.22 * (c.time / DURATION * TAU).sin()
-            + yaw
-            + if camera_cue.cloud {
-                0.65 * ((c.time - 16.) / 6. * PI).sin()
-            } else {
-                0.
-            };
-        self.host.pitch = 0.12 + pitch;
-        let push_in = (c.time / 4.).min(1.) * (1. - ((c.time - 24.) / 4.).clamp(0., 1.));
-        self.host.distance = (7.5 - 0.7 * push_in + camera_cue.open * 0.5) * zoom;
-        self.host.target = glm::vec3(0., 2.35, 0.);
-        let slices = self.inspection.unwrap_or(super::slicing::Slices {
-            positions: [0., 0.8 - 1.6 * c.scan, 0.],
-            active: 1,
-        });
+        let slices = self.inspection.or(self.frame_slices).unwrap_or_else(||if legacy.is_some() {super::classic::slices(time)}else{super::slicing::animated_slices(super::tour::scene_time(self.chamber,time))});
         let p = super::slicing::world_position(self.registered_bounds, slices);
         let heads = self.heads(slices);
+        if self.tour_region.is_some() && self.inspection.is_none() && c.phase==2 {
+            self.host.target=glm::Vec3::from(p)+glm::vec3(0.,0.45,0.);self.host.distance=4.2*zoom;
+        }
         let eye = glm::vec3(
             self.host.yaw.sin() * self.host.pitch.cos(),
             self.host.pitch.sin(),
             self.host.yaw.cos() * self.host.pitch.cos(),
         ) * self.host.distance
             + self.host.target;
-        for id in self.slice_materials {
+        let section=self.inspection.is_some();
+        for (layer,id) in self.slice_materials.into_iter().enumerate() {
             let material =
                 &mut self.host.scene.state.render_materials.entries[(id - 1) as usize].material;
-            if self.inspection.is_some() {
-                let sign = if eye[slices.active] > p[slices.active] {
+            if self.inspection.is_some() || (c.cutaway && layer!=0) {
+                let sign = if c.cutaway || eye[slices.active] > p[slices.active] {
                     1.
                 } else {
                     -1.
                 };
                 material.reveal_normal = [0.; 3];
                 material.reveal_normal[slices.active] = sign;
-                material.reveal_front = p[slices.active] * sign;
+                let layer_offset=if c.cutaway {
+                    let extent=self.registered_bounds[1][slices.active]-self.registered_bounds[0][slices.active];
+                    extent*match layer {3=>-0.12,2|4=>0.12,_=>0.}
+                }else{0.};
+                material.reveal_front = p[slices.active] * sign+layer_offset;
                 material.reveal_seam_width = 0.008;
                 material.reveal_seam_color = [0.06, 0.25, 0.2];
                 material.reveal_seam_strength = 0.4;
+            } else if legacy.is_none() && matches!((layer,c.phase),(2,2)|(4,2)|(0,4)) {
+                let reveal=((c.time-PHASE_STARTS[c.phase])/6.).clamp(0.,1.);
+                let reveal=reveal*reveal*(3.-2.*reveal);
+                material.reveal_normal=[0.,1.,0.];
+                material.reveal_front=self.registered_bounds[0][1]+(self.registered_bounds[1][1]-self.registered_bounds[0][1])*reveal;
+                material.reveal_seam_width=0.008;
+                material.reveal_seam_color=[0.06,0.25,0.2];
+                material.reveal_seam_strength=0.4;
             } else {
                 material.reveal_front = nightshade_render::data::material::REVEAL_FRONT_DISABLED;
             }
@@ -892,44 +1169,79 @@ impl ChamberScene {
             .host
             .scene
             .scene_world
-            .query_ref::<&MeshName>()
+            .query_ref::<(&MeshName,Option<&CutawayCopy>,Option<&FloorDebris>,Option<&HandProjectile>)>()
             .iter()
-            .map(|(e, n)| (e, n.0.clone()))
+            .map(|(e, (n,skin,debris,hand))| (e, n.0.clone(),skin.is_some(),debris.copied(),hand.copied()))
             .collect::<Vec<_>>();
-        for (entity, name) in entities {
-            let mut visible = !cloud;
+        for (entity, name,cutaway_skin,debris,hand) in entities {
+            let mut visible = if legacy.is_some() {!cloud}else{!monitor};
             let mut transform = None;
-            if let Some(i) = name
-                .strip_prefix("shell-")
-                .and_then(|s| s.parse::<usize>().ok())
-            {
-                if let Some(fragment) = self.fragments.get(i) {
-                    visible = !cloud;
-                    transform = Some(fragment.transform(c.open));
-                } else {
-                    visible = false;
+            if let Some(debris)=debris {
+                visible=!monitor && debris.chamber==self.chamber;transform=Some(debris.pose);
+            } else if name.starts_with("original-body-") {
+                visible=false;
+                if let Some(fall)=&self.original_fall {
+                    let prefix=format!("original-body-{}-",fall.generation);
+                    if let Some(index)=name.strip_prefix(&prefix).and_then(|i|i.parse::<usize>().ok()).filter(|i|*i<fall.body_count) {
+                        visible=original_hit && !monitor;
+                        if visible {transform=Some(fall.physics.transform(index,super::classic::fall_progress(time)));}
+                    }
                 }
-            } else if name.starts_with("skull-") {
-                visible = !cloud;
-                let side = if name == "skull-left" { -1. } else { 1. };
-                transform = Some(matrix(
-                    [side * c.open * 0.65, 2.5 + c.open * 0.35, -c.open * 0.25],
-                    [1.; 3],
-                ));
-            } else if name == "brain" {
-                visible = !cloud;
+            } else if name.starts_with("censored-picture-") {
+                visible=self.censored;
+            } else if name.starts_with("name-picture-") {
+                visible=self.chamber==1;
+            } else if let Some(hand)=hand {
+                visible=!monitor && self.inspection.is_none() && c.phase>=5 && hand.chamber==self.chamber && hand.generation==self.skin_generation;
+                if hand.chamber==super::classic::ORIGINAL {
+                    visible=original_hit && !monitor && self.original_fall.as_ref().is_some_and(|f|f.generation==hand.generation);
+                    if visible {transform=self.original_fall.as_ref().unwrap().physics.hand_transform(super::classic::fall_progress(time));}
+                }else if visible {transform=self.fall_physics.hand_transform(c.fall);}
+            } else if name.starts_with("classic-skull-") {
+                visible=legacy.is_some() && !cloud && !original_hit;
+                let side=if name.ends_with("left") {-1.}else{1.};
+                transform=Some(matrix([side*open*0.65,2.5+open*0.35,-open*0.25],[1.;3]));
+            } else if name.starts_with("shell-") {
+                let bank=if legacy.is_some() {super::classic::DAVE}else{self.chamber};
+                let prefix=format!("shell-{}-{}-",bank,self.skin_generation);
+                if let Some(fragment)=name.strip_prefix(&prefix).and_then(|i|i.parse::<usize>().ok()).and_then(|i|self.fragments.get(i).map(|fragment|(i,fragment))) {
+                    let (i,fragment)=fragment;
+                    visible=!monitor && if cutaway_skin {c.cutaway}else{c.skin};
+                    transform=Some(if legacy.is_some() {fragment.transform(open)}else if cutaway_skin || self.inspection.is_some() {fragment.transform(0.)}else{self.fall_physics.transform(i,c.fall)});
+                    if legacy.is_some() {visible=!cloud && !cutaway_skin && !original_hit;}
+                } else {visible=false;}
+            } else if name.starts_with("skull-piece-") {
+                if let Some((i,fragment))=name.strip_prefix(&self.skull_prefix()).and_then(|i|i.parse::<usize>().ok()).and_then(|i|self.skull_fragments.get(i).map(|f|(i,f))) {
+                    visible=legacy.is_none() && !monitor && if cutaway_skin {self.chamber==1 && c.cutaway}else{c.skull};
+                    let falling=self.chamber==1 && c.phase>=5 && self.inspection.is_none();
+                    if cutaway_skin {transform=Some(fragment.transform(0.));}
+                    else if falling {transform=Some(self.fall_physics.transform(self.fragments.len()+i,c.fall));}
+                    else {let open=if self.inspection.is_some(){0.}else{1.-((c.time-42.)/8.).clamp(0.,1.)};transform=Some(fragment.transform(open));}
+                    self.host.scene.scene_world.set(entity,MaterialId(if falling && !cutaway_skin {self.skull_debris_material}else{self.slice_materials[1]}));
+                }else{visible=false;}
+            } else if name.starts_with("atlas-") {
+                let prefix=format!("atlas-{}-{}-",self.chamber,self.skin_generation);
+                if let Some((i,fragment))=name.strip_prefix(&prefix).and_then(|i|i.parse::<usize>().ok()).and_then(|i|self.atlas_fragments.get(i).map(|f|(i,f))) {
+                    visible=!monitor && self.chamber==1 && if cutaway_skin {c.cutaway}else{c.brain};
+                    if let Some(id)=self.tour_region {
+                        if self.inspection.is_none() && c.phase==2 {visible &= super::tour::ids().nth(i)==Some(id);}
+                    }
+                    let falling=c.phase>=5 && self.inspection.is_none();
+                    transform=Some(if falling && !cutaway_skin {self.fall_physics.transform(self.fragments.len()+self.skull_fragments.len()+i,c.fall)}else if self.tour_region.is_some() && self.inspection.is_none() && c.phase==2 {super::tour::turntable(fragment.pivot,time)}else{fragment.transform(0.)});
+                    self.host.scene.scene_world.set(entity,MaterialId(if falling && !cutaway_skin {self.atlas_debris_material}else{self.slice_materials[4]}));
+                }else{visible=false;}
+            } else if name=="brain" {
+                visible=!monitor && c.brain && self.chamber!=1;
+                if legacy.is_some() {visible=!cloud && !original_hit;}
             } else if let Some(band) = name
                 .strip_prefix("cloud-")
                 .and_then(|s| s.parse::<usize>().ok())
             {
-                visible = cloud
-                    || (self.inspection.is_none()
-                        && c.phase == 1
-                        && (11 - band) as f32 / 12. <= c.scan);
+                visible=if legacy.is_some() {cloud || (self.inspection.is_none() && c.phase==1 && (11-band) as f32/12.<=c.scan)}else{cloud && (monitor || (11-band) as f32/12.<=c.scan)};
             } else if name.starts_with("bounds-") {
                 visible = cloud;
             } else if name == "mri-cap" {
-                visible = self.inspection.is_some() && self.has_cap;
+                visible = section && self.has_cap;
                 let mut shift = [0.; 3];
                 shift[slices.active] = if eye[slices.active] > p[slices.active] {
                     0.002
@@ -938,10 +1250,20 @@ impl ChamberScene {
                 };
                 transform = Some(matrix(shift, [1.; 3]));
             } else if name == "scan-bar" {
-                visible = c.phase == 1 && !cloud && self.inspection.is_none();
-                transform = Some(matrix([0., p[1], 0.], [3.15, 0.018, 2.8]));
+                visible = c.phase == 1 && !monitor && self.inspection.is_none();
+                let mut center=[0.,2.5,0.];
+                let mut size=[3.15,3.2,2.8];
+                center[slices.active]=p[slices.active];
+                size[slices.active]=0.018;
+                transform = Some(matrix(center,size));
             } else if name == "scan-emitter" {
-                transform = Some(matrix([1.49, p[1], 0.6], [0.025, 0.22, 0.25]));
+                visible = c.phase == 1 && !monitor && self.inspection.is_none();
+                let (position,size)=match slices.active {
+                    0 => ([p[0],4.18,0.65],[0.2,0.025,0.25]),
+                    2 => ([-1.4,2.6,p[2]],[0.025,0.25,0.2]),
+                    _ => ([1.49,p[1],0.6],[0.025,0.22,0.25]),
+                };
+                transform = Some(matrix(position,size));
             } else if name == "scanner-column" {
                 transform = Some(transverse_column(p[1]));
             } else if name == "scanner-arm" {
@@ -986,6 +1308,35 @@ impl ChamberScene {
 mod tests {
     use super::*;
     #[test]
+    fn skull_patterns_choose_two_to_four_pieces_and_assemble_to_the_original_pose() {
+        let counts=(0..12).map(skull_piece_count).collect::<Vec<_>>();
+        assert!(counts.iter().all(|count|(2..=4).contains(count)));
+        for count in 2..=4 {assert!(counts.contains(&count));}
+        let mesh=nightshade_render::data::procedural_meshes::create_cube_mesh();
+        for piece in super::super::fracture::partition_with_count(&mesh,42,3) {
+            for vertex in &piece.mesh.vertices {
+                let p=vertex.position;
+                let rest=piece.motion.transform(0.)*glm::vec4(p[0],p[1],p[2],1.);
+                assert!((rest.xyz()-glm::vec3(p[0],p[1]+2.5,p[2])).norm()<1e-5);
+            }
+        }
+    }
+    #[test]
+    fn compaction_preserves_triangle_attributes_and_hard_edges() {
+        let a=Vertex::new(glm::vec3(0.,0.,0.),glm::vec3(0.,0.,1.));
+        let b=Vertex::new(glm::vec3(1.,0.,0.),glm::vec3(0.,0.,1.));
+        let c=Vertex::new(glm::vec3(0.,1.,0.),glm::vec3(0.,0.,1.));
+        let mut edge=a;edge.normal=[0.,1.,0.];
+        let input=Mesh::new(vec![a,b,c,a,b,c,edge,b,c],(0..9).collect());
+        let output=compact_mesh(input.clone());
+        assert_eq!(output.vertices.len(),4);
+        assert_eq!(output.indices.len(),input.indices.len());
+        for (before,after) in input.indices.iter().zip(&output.indices) {
+            let a=&input.vertices[*before as usize];let b=&output.vertices[*after as usize];
+            assert_eq!(a.position,b.position);assert_eq!(a.normal,b.normal);assert_eq!(a.color,b.color);
+        }
+    }
+    #[test]
     fn transverse_support_stays_connected_to_the_moving_arm() {
         for height in [1.2,2.5,4.5] {
             let column=transverse_column(height);
@@ -1025,13 +1376,13 @@ mod tests {
     }
     #[test]
     fn loop_closes_and_each_phase_is_reachable() {
-        for (t, phase) in [(0., 0), (5., 1), (12., 2), (18., 3), (24., 4)] {
-            assert_eq!(cue(t).phase, phase);
-        }
-        assert_eq!(cue(0.).open, 0.);
-        assert_eq!(cue(27.999).open, 0.);
-        assert_eq!(cue(28.).phase, 0);
-        assert!(cue(18.).cloud);
-        assert_eq!(cue(10.).scan, 1.);
+        for (phase,time) in PHASE_STARTS.into_iter().enumerate() {assert_eq!(cue(time).phase,phase);}
+        let empty=cue(0.);assert!(!empty.cloud && !empty.brain && !empty.skull && !empty.skin);
+        assert!(cue(20.).cloud);assert!(!cue(20.).brain);
+        let brain=cue(34.);assert!(brain.brain && !brain.skull && !brain.skin);
+        let skull=cue(50.);assert!(skull.brain && skull.skull && !skull.skin);
+        assert!(cue(68.).skin);assert_eq!(cue(68.).fall,0.);
+        assert!(!cue(91.9).cutaway);assert!(cue(92.).cutaway);assert_eq!(cue(92.).fall,1.);
+        assert_eq!(cue(DURATION).phase,0);assert_eq!(cue(26.).scan,1.);
     }
 }

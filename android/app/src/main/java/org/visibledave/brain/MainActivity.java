@@ -93,6 +93,14 @@ public final class MainActivity extends android.app.NativeActivity {
     }
     private void testAction(android.content.Intent intent) {
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+            && intent != null && intent.getBooleanExtra("video-renderer-crash-test",false)) {
+            intent.removeExtra("video-renderer-crash-test");
+            if(referenceHost!=null){
+                android.util.Log.i("VisibleDaveVideo","Testing renderer-loss recovery");
+                referenceHost.loadUrl("chrome://crash");
+            }
+        }
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
             && intent != null && intent.hasExtra("emidi-test")) {
             int action=intent.getIntExtra("emidi-test",0);
             intent.removeExtra("emidi-test");
@@ -106,94 +114,128 @@ public final class MainActivity extends android.app.NativeActivity {
         android.net.Uri uri=intent.getData();
         return intent.getBooleanExtra("scan",false) || (uri!=null && uri.getQueryParameterNames().contains("scan"));
     }
-    private final android.webkit.WebView[] referencePlayers=new android.webkit.WebView[4];
-    private final android.widget.PopupWindow[] referenceWindows=new android.widget.PopupWindow[4];
-    private boolean referenceResumed;
+    // One WebContents owns audio focus for every source and wall mirror.
+    private android.webkit.WebView referenceHost;
+    private android.widget.PopupWindow referenceWindow;
+    private boolean referenceResumed, referenceHostReady, referenceEvaluating;
+    private volatile String referenceTemplate;
+    private String referenceEvaluated;
     private final int[][] referenceRects=new int[4][4];
     private final boolean[] referenceVisible=new boolean[4];
     private final String[] referenceCommands=new String[4];
+    private final Runnable[] referencePending=new Runnable[4];
+    private final boolean[] referenceQueued=new boolean[4];
     private static final java.util.concurrent.atomic.AtomicInteger referenceScroll=new java.util.concurrent.atomic.AtomicInteger();
     public static float takeReferenceScroll(){return referenceScroll.getAndSet(0)/1024f;}
     private static final java.util.concurrent.atomic.AtomicInteger referenceStart=new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic.AtomicInteger referencePrepared=new java.util.concurrent.atomic.AtomicInteger();
     private static final java.util.concurrent.atomic.AtomicIntegerArray referenceStatuses=new java.util.concurrent.atomic.AtomicIntegerArray(4);
     public static int referenceStatus(int index){return index>=0&&index<4?referenceStatuses.get(index):0;}
+    public static int takeReferencePrepared(){return referencePrepared.getAndSet(0);}
     public static int takeReferenceStart(){return referenceStart.getAndSet(0);}
     public final class ReferenceBridge {
+        @android.webkit.JavascriptInterface public void prepared(int index){if(index>=0&&index<2)referencePrepared.set(index+1);}
         @android.webkit.JavascriptInterface public void started(int index){if(index>=0&&index<2)referenceStart.set(index+1);}
         @android.webkit.JavascriptInterface public void status(int index,int status){if(index>=0&&index<4)referenceStatuses.set(index,status);}
     }
     public static void referenceVideo(android.app.Activity activity,int index,int x,int y,int width,int height,boolean visible,String command,String html) {
         MainActivity main=(MainActivity)activity;if(index<0||index>=4)return;
+        synchronized(main.referencePending){
+            main.referencePending[index]=()->main.applyReferenceVideo(index,x,y,width,height,visible,command,html);
+            if(main.referenceQueued[index])return;
+            main.referenceQueued[index]=true;
+        }
         main.runOnUiThread(()->{
-            boolean ready=false,audible=false;try{org.json.JSONObject state=new org.json.JSONObject(command);ready=state.optBoolean("ready",false);audible=state.optBoolean("running",false)&&state.optBoolean("audible",false);}catch(org.json.JSONException ignored){}
-            main.referenceVisible[index]=visible&&(ready||audible);main.referenceCommands[index]=command;
-            main.referenceRects[index]=new int[]{x,y,width,height};
-            if(!main.referenceResumed)return;
-            android.webkit.WebView view=main.referencePlayers[index];
-            if(!visible){if(view!=null){view.evaluateJavascript("window.referenceCommand&&window.referenceCommand({running:false,audible:false,suspend:true})",null);main.referenceWindows[index].dismiss();}return;}
-            if(view==null){
-                view=new android.webkit.WebView(main);main.referencePlayers[index]=view;
-                view.setBackgroundColor(android.graphics.Color.BLACK);view.getSettings().setJavaScriptEnabled(true);
-                view.getSettings().setDomStorageEnabled(true);
-                // Playback is requested explicitly by the Scan Video button or the player's Play control.
-                view.getSettings().setMediaPlaybackRequiresUserGesture(false);
-                view.addJavascriptInterface(main.new ReferenceBridge(),"ReferenceBridge");
-                final float density=main.getResources().getDisplayMetrics().density;
-                view.setOnGenericMotionListener((v,e)->{
-                    if(e.getAction()==android.view.MotionEvent.ACTION_SCROLL){referenceScroll.addAndGet(Math.round(-e.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL)*48*1024));return true;}return false;
-                });
-                view.setOnTouchListener(new android.view.View.OnTouchListener(){
-                    float startX,startY,lastY;boolean scrolling;
-                    public boolean onTouch(android.view.View v,android.view.MotionEvent e){
-                        float x=e.getRawX(),y=e.getRawY();int action=e.getActionMasked();
-                        if(action==android.view.MotionEvent.ACTION_DOWN){startX=x;startY=lastY=y;scrolling=false;return false;}
-                        if(action==android.view.MotionEvent.ACTION_MOVE){
-                            if(!scrolling && Math.abs(y-startY)>8*density && Math.abs(y-startY)>Math.abs(x-startX)){
-                                scrolling=true;android.view.MotionEvent cancel=android.view.MotionEvent.obtain(e);cancel.setAction(android.view.MotionEvent.ACTION_CANCEL);((android.webkit.WebView)v).onTouchEvent(cancel);cancel.recycle();
-                            }
-                            if(scrolling){referenceScroll.addAndGet(Math.round((lastY-y)/density*1024));lastY=y;return true;}
-                        }
-                        return scrolling;
-                    }
-                });
-                view.setWebViewClient(new android.webkit.WebViewClient());view.setWebChromeClient(new android.webkit.WebChromeClient());
-                // NativeActivity owns the window surface; ordinary child views cannot draw
-                // above it. Each player needs its own Android window surface.
-                android.widget.PopupWindow popup=new android.widget.PopupWindow(view,width,height,false);
-                popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
-                popup.setOutsideTouchable(false);popup.setClippingEnabled(true);popup.setTouchable(false);
-                view.setFocusable(false);view.setFocusableInTouchMode(false);view.setAlpha(0.5f);
-                main.referenceWindows[index]=popup;
-                view.loadDataWithBaseURL("https://"+main.getPackageName()+"/reference-player.html?index="+index,html,"text/html","utf-8",null);
-            }
-            view.setAlpha(ready?0.5f:0f);
-            if(ready||audible)main.showReferenceWindow(index);else {
-                main.referenceWindows[index].dismiss();
-                view.measure(android.view.View.MeasureSpec.makeMeasureSpec(width,android.view.View.MeasureSpec.EXACTLY),android.view.View.MeasureSpec.makeMeasureSpec(height,android.view.View.MeasureSpec.EXACTLY));
-                view.layout(0,0,width,height);
-            }
-            view.evaluateJavascript("window.referenceCommand&&window.referenceCommand("+command+")",null);
+            Runnable latest;
+            synchronized(main.referencePending){latest=main.referencePending[index];main.referencePending[index]=null;main.referenceQueued[index]=false;}
+            if(latest!=null)latest.run();
         });
     }
-    private void showReferenceWindow(int index) {
-        int[] r=referenceRects[index];android.widget.PopupWindow popup=referenceWindows[index];
-        if(popup.isShowing())popup.update(r[0],r[1],r[2],r[3]);
-        else {popup.setWidth(r[2]);popup.setHeight(r[3]);popup.showAtLocation(findViewById(android.R.id.content),android.view.Gravity.TOP|android.view.Gravity.LEFT,r[0],r[1]);}
+    private void applyReferenceVideo(int index,int x,int y,int width,int height,boolean visible,String command,String html) {
+        referenceVisible[index]=visible;referenceCommands[index]=command;referenceRects[index]=new int[]{x,y,width,height};
+        if(referenceTemplate==null)referenceTemplate=html;
+        if(!referenceResumed)return;
+        if(referenceHost==null){
+            if(!visible)return;
+            referenceHost=new android.webkit.WebView(this);
+            referenceHost.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+            referenceHost.setRendererPriorityPolicy(android.webkit.WebView.RENDERER_PRIORITY_IMPORTANT,false);
+            referenceHost.getSettings().setJavaScriptEnabled(true);
+            referenceHost.getSettings().setDomStorageEnabled(true);
+            referenceHost.getSettings().setMediaPlaybackRequiresUserGesture(false);
+            referenceHost.addJavascriptInterface(new ReferenceBridge(),"ReferenceBridge");
+            referenceHost.setFocusable(false);referenceHost.setFocusableInTouchMode(false);
+            referenceHost.setWebChromeClient(new android.webkit.WebChromeClient());
+            referenceHost.setWebViewClient(new android.webkit.WebViewClient(){
+                @Override public android.webkit.WebResourceResponse shouldInterceptRequest(android.webkit.WebView view,android.webkit.WebResourceRequest request){
+                    android.net.Uri uri=request.getUrl();
+                    if("org.visibledave.brain".equals(uri.getHost())&&"/reference-player.html".equals(uri.getPath())){
+                        return new android.webkit.WebResourceResponse("text/html","utf-8",new java.io.ByteArrayInputStream(referenceTemplate.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                    }
+                    return null;
+                }
+                @Override public boolean onRenderProcessGone(android.webkit.WebView view,android.webkit.RenderProcessGoneDetail detail){
+                    android.util.Log.e("VisibleDaveVideo","WebView renderer lost; crashed="+detail.didCrash()+", priority="+detail.rendererPriorityAtExit());
+                    if(view!=referenceHost){view.destroy();return true;}
+                    removeReferencePlayer();
+                    for(int i=0;i<4;i++)referenceStatuses.set(i,0);
+                    // Return from Chromium's loss callback before creating a replacement renderer.
+                    new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(()->{
+                        if(!referenceResumed||referenceHost!=null)return;
+                        for(int i=0;i<4;i++){if(referenceVisible[i]&&referenceCommands[i]!=null){
+                            int[] r=referenceRects[i];applyReferenceVideo(i,r[0],r[1],r[2],r[3],true,referenceCommands[i],referenceTemplate);break;
+                        }}
+                    },250);
+                    return true;
+                }
+                @Override public void onPageFinished(android.webkit.WebView view,String url){
+                    if(view!=referenceHost)return;
+                    referenceHostReady=true;referenceEvaluated=null;pumpReferenceCommands();
+                }
+            });
+            referenceWindow=new android.widget.PopupWindow(referenceHost,1,1,false);
+            referenceWindow.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+            referenceWindow.setOutsideTouchable(false);referenceWindow.setClippingEnabled(true);referenceWindow.setTouchable(false);
+            try(java.io.BufferedReader reader=new java.io.BufferedReader(new java.io.InputStreamReader(getAssets().open("reference-host.html"),java.nio.charset.StandardCharsets.UTF_8))){
+                StringBuilder page=new StringBuilder();String line;while((line=reader.readLine())!=null)page.append(line).append('\n');
+                referenceHost.loadDataWithBaseURL("https://org.visibledave.brain/reference-host.html",page.toString(),"text/html","utf-8",null);
+            }catch(java.io.IOException error){throw new IllegalStateException("Missing reference player host",error);}
+        }
+        showReferenceWindow();pumpReferenceCommands();
+    }
+    private void showReferenceWindow(){
+        if(referenceWindow==null||!referenceResumed)return;
+        android.util.DisplayMetrics metrics=getResources().getDisplayMetrics();
+        if(referenceWindow.isShowing())referenceWindow.update(0,0,metrics.widthPixels,metrics.heightPixels);
+        else {referenceWindow.setWidth(metrics.widthPixels);referenceWindow.setHeight(metrics.heightPixels);referenceWindow.showAtLocation(findViewById(android.R.id.content),android.view.Gravity.TOP|android.view.Gravity.LEFT,0,0);}
+    }
+    private void pumpReferenceCommands(){
+        if(referenceHost==null||!referenceHostReady||referenceEvaluating||!referenceResumed)return;
+        org.json.JSONArray updates=new org.json.JSONArray();float density=getResources().getDisplayMetrics().density;
+        int[] hostOrigin=new int[2];referenceHost.getLocationOnScreen(hostOrigin);
+        try{for(int i=0;i<4;i++){if(referenceCommands[i]==null)continue;
+            int[] r=referenceRects[i];org.json.JSONObject entry=new org.json.JSONObject();
+            entry.put("index",i);entry.put("visible",referenceVisible[i]);entry.put("state",new org.json.JSONObject(referenceCommands[i]));
+            entry.put("x",(r[0]-hostOrigin[0])/density);entry.put("y",(r[1]-hostOrigin[1])/density);entry.put("width",r[2]/density);entry.put("height",r[3]/density);updates.put(entry);
+        }}catch(org.json.JSONException error){return;}
+        String command=updates.toString();if(command.equals(referenceEvaluated))return;
+        referenceEvaluating=true;android.webkit.WebView current=referenceHost;
+        current.evaluateJavascript("window.referenceUpdate&&window.referenceUpdate("+command+")",result->{
+            if(current!=referenceHost)return;
+            referenceEvaluating=false;referenceEvaluated=command;pumpReferenceCommands();
+        });
     }
     private void pauseReferencePlayers(){
-        referenceResumed=false;
-        for(int i=0;i<4;i++){android.webkit.WebView view=referencePlayers[i];if(view!=null){
-            view.evaluateJavascript("window.referenceCommand&&window.referenceCommand({running:false,audible:false,suspend:true})",null);
-            referenceWindows[i].dismiss();
-        }}
+        referenceResumed=false;referenceEvaluated=null;
+        if(referenceHost!=null)referenceHost.evaluateJavascript("window.referencePause&&window.referencePause()",null);
+        if(referenceWindow!=null)referenceWindow.dismiss();
     }
-    private void removeReferencePlayer(){for(int i=0;i<4;i++){android.webkit.WebView view=referencePlayers[i];if(view!=null){referenceWindows[i].dismiss();view.loadUrl("about:blank");view.destroy();referencePlayers[i]=null;}}}
-    @Override protected void onResume(){
-        super.onResume();referenceResumed=true;
-        for(int i=0;i<4;i++){android.webkit.WebView view=referencePlayers[i];if(view!=null&&referenceVisible[i]){
-            showReferenceWindow(i);view.evaluateJavascript("window.referenceCommand&&window.referenceCommand("+referenceCommands[i]+")",null);
-        }}
+    private void removeReferencePlayer(){
+        if(referenceWindow!=null)referenceWindow.dismiss();
+        if(referenceHost!=null){referenceHost.loadUrl("about:blank");referenceHost.destroy();referenceHost=null;}
+        referenceHostReady=false;referenceEvaluating=false;referenceEvaluated=null;
     }
+    @Override protected void onResume(){super.onResume();referenceResumed=true;showReferenceWindow();pumpReferenceCommands();}
     @Override protected void onDestroy(){removeReferencePlayer();super.onDestroy();}
 
     private static final int PRINT_EXPORT=6412;

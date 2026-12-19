@@ -1,0 +1,14 @@
+--- a/crates/plugins/draw/nightshade-wgpu-geometry/src/shaders/browser_material.wgsl
++++ b/crates/plugins/draw/nightshade-wgpu-geometry/src/shaders/browser_material.wgsl
+@@ -21,6 +21,11 @@
+ #endif
+     if uniforms.flat_color.a >= 2.0 { discard; }
+     let material = materials[in.material_id];
++    // Keep scan/cutaway clipping on the compact Android/browser path too.
++    // A direct plane test avoids pulling noise/PBR code into this small shader.
++    if material.reveal_front < 1.0e30 && dot(in.world_pos, material.reveal_normal) > material.reveal_front {
++        discard;
++    }
+     let base_uv = texture_uv(in.tex_coords, in.tex_coords_1, material.base_transform, uniforms.time);
+     var tint = in.vertex_color;
+     var vertex_ao = 1.0;

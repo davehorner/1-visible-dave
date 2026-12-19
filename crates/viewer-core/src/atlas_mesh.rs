@@ -88,6 +88,22 @@ impl Atlas {
                 }
             }
         }
+        self.mesh_in_bounds(contains,color,lo,hi)
+    }
+    /// Extract several registered labels with a single pass for their bounds.
+    pub fn region_meshes(&self,ids:&[u8])->Result<Vec<(u8,Mesh)>> {
+        let mut selected=[false;256];
+        for &id in ids {ensure!(id!=0 && self.region(id).is_some(),"Unknown atlas region {id}");selected[id as usize]=true;}
+        let mut low=[[usize::MAX;3];256];let mut high=[[0;3];256];
+        let [nx,ny,nz]=self.meta.dims;
+        for z in 0..nz {for y in 0..ny {for x in 0..nx {
+            let id=self.labels[x+nx*(y+ny*z)] as usize;
+            if selected[id] {for (axis,p) in [x,y,z].into_iter().enumerate() {low[id][axis]=low[id][axis].min(p);high[id][axis]=high[id][axis].max(p);}}
+        }}}
+        ids.iter().map(|&id|self.mesh_in_bounds(|i|self.labels[i]==id,self.region(id).unwrap().color.map(|c|c as f32/255.),low[id as usize],high[id as usize]).map(|mesh|(id,mesh))).collect()
+    }
+    fn mesh_in_bounds(&self,contains:impl Fn(usize)->bool,color:[f32;3],lo:[usize;3],hi:[usize;3])->Result<Mesh> {
+        let [nx,ny,_]=self.meta.dims;
         ensure!(
             lo[0] != usize::MAX,
             "This atlas region has no assigned voxels"
@@ -150,6 +166,17 @@ impl Atlas {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn batched_region_meshes_preserve_native_registration_and_geometry() {
+        let atlas=Atlas::embedded().unwrap();
+        for (id,batched) in atlas.region_meshes(&[105,115,100]).unwrap() {
+            let original=atlas.region_mesh(id).unwrap();
+            assert_eq!(batched.center_mm,original.center_mm);
+            assert_eq!(batched.indices,original.indices);
+            assert_eq!(batched.vertices.len(),original.vertices.len());
+            for (a,b) in batched.vertices.iter().zip(&original.vertices) {assert_eq!(a.position,b.position);assert_eq!(a.color,b.color);}
+        }
+    }
     #[test]
     fn all_export_keeps_every_registered_shell_and_excludes_context() {
         let a = Atlas::embedded().unwrap();

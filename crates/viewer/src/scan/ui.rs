@@ -40,24 +40,50 @@ fn reveal_layout_video(previous: &mut Option<(bool,bool)>, layout: (bool,bool), 
 }
 
 impl Chamber {
+    fn change_chamber(&mut self,cx:&mut Context<Self>) {
+        self.controls.lock().unwrap().switch_chamber();self.dragging=None;self.touch_id=None;self.viewport_touches=Default::default();self.pinching=false;cx.notify();
+    }
     pub(crate) fn touch(&mut self, event: crate::touch::Contact, cx: &mut Context<Self>) -> bool {
         if let Some(printer)=self.printer.clone() { return printer.update(cx,|printer,cx|printer.touch(event,cx)); }
         let position = gpui::point(px(event.position[0]), px(event.position[1]));
         if event.phase == 0 {
+            if self.viewport_touches.is_active() {
+                if slicing::uv(event.position,self.viewport_bounds,false).is_none() {return false;}
+                self.viewport_touches.apply(event);self.pinching=true;self.dragging=None;
+                self.controls.lock().unwrap().interaction(Instant::now());
+                #[cfg(target_os="android")] log::info!("Scan pinch started");
+                cx.notify();return true;
+            }
             if self.touch_id.is_some() { return false; }
+            if slicing::uv(event.position,self.chamber_label_bounds,false).is_some() {
+                self.change_chamber(cx);self.touch_id=Some(event.id);return true;
+            }
             if slicing::uv(event.position, self.viewport_bounds, false).is_some() {
                 self.touch_id = Some(event.id);
+                self.viewport_touches.apply(event);
                 self.viewport_down(position, false, cx);
                 return true;
             }
             for axis in 0..3 {
-                if self.pick_mri(axis, position, false, cx) {
+                if self.mri_down(axis, position, cx) {
                     self.touch_id = Some(event.id);
-                    self.dragging = Some(Drag::Dicom(axis));
                     return true;
                 }
             }
             return false;
+        }
+        if self.viewport_touches.contains(event.id) {
+            let motion=self.viewport_touches.apply(event);
+            if self.pinching {
+                if let Some(crate::touch::Motion::Transform{ratio,..})=motion {
+                    self.controls.lock().unwrap().pinch_zoom(ratio,Instant::now());cx.notify();
+                }
+            }else if event.phase==1 {self.move_pointer(position,cx);}
+            if !self.viewport_touches.is_active() {
+                #[cfg(target_os="android")] if self.pinching {log::info!("Scan pinch complete zoom={:.3}",self.controls.lock().unwrap().zoom);}
+                self.touch_id=None;self.dragging=None;self.pinching=false;
+            }
+            return true;
         }
         if self.touch_id != Some(event.id) { return false; }
         if event.phase == 1 { self.move_pointer(position, cx); }
@@ -70,6 +96,7 @@ impl Chamber {
         let mut slices = c.slices.unwrap_or(self.slices);
         slices.set(axis, slices.positions[axis] + delta);
         slices.active = axis;
+        c.interaction(Instant::now());
         c.slices = Some(slices);
         c.paused = true;
         c.cloud = false;
@@ -89,11 +116,29 @@ impl Chamber {
         let mut c = self.controls.lock().unwrap();
         let mut slices = c.slices.unwrap_or(self.slices);
         slicing::pick(&mut slices, axis, uv);
+        c.interaction(Instant::now());
         c.slices = Some(slices);
         c.paused = true;
         c.cloud = false;
         cx.notify();
         true
+    }
+    fn mri_down(&mut self,view:usize,p:Point<Pixels>,cx:&mut Context<Self>)->bool {
+        let rect=slicing::image_rect(self.mri_bounds[view],self.mri_sizes[view]);
+        let Some(start)=slicing::uv(point(p),rect,false) else{return false;};
+        let (chamber,slices)={let c=self.controls.lock().unwrap();(c.chamber,c.slices.unwrap_or(self.slices))};
+        let (gesture,slices)=slicing::begin_gesture(chamber,view,slices,start,[rect[2],rect[3]]);
+        {
+            let axis=match gesture {slicing::SliceGesture::Head(axis)|slicing::SliceGesture::Stack(axis)=>axis,_=>view};
+            let mut c=self.controls.lock().unwrap();
+            let mut next=slices;next.active=axis;
+            c.interaction(Instant::now());c.slices=Some(next);c.paused=true;c.cloud=false;
+        }
+        if let slicing::SliceGesture::Head(axis)|slicing::SliceGesture::Stack(axis)=gesture {
+            select_axis(axis,&mut self.shared_axis,&mut self.ct_axis);
+        }
+        self.dragging=Some(Drag::Dicom{view,gesture,rect,start,slices});
+        cx.notify();true
     }
     fn viewport_down(&mut self, p: Point<Pixels>, orbit: bool, cx: &mut Context<Self>) {
         let rect = slicing::image_rect(self.viewport_bounds, self.image_size);
@@ -113,9 +158,11 @@ impl Chamber {
                         })
                         .min_by(|a, b| a.1.total_cmp(&b.1));
                     if let Some((axis, _)) = hit {
+                        select_axis(axis,&mut self.shared_axis,&mut self.ct_axis);
                         let mut slices = presentation.slices;
                         slices.active = axis;
                         let mut c = self.controls.lock().unwrap();
+                        c.interaction(Instant::now());
                         c.slices = Some(slices);
                         c.paused = true;
                         c.cloud = false;
@@ -134,6 +181,7 @@ impl Chamber {
         self.dragging = Some(Drag::Orbit(p));
     }
     fn move_pointer(&mut self, p: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.dragging.is_some(){self.controls.lock().unwrap().interaction(Instant::now());}
         match self.dragging {
             Some(Drag::Orbit(old)) => {
                 let mut c = self.controls.lock().unwrap();
@@ -156,16 +204,38 @@ impl Chamber {
                     cx.notify();
                 }
             }
-            Some(Drag::Dicom(axis)) => {
-                self.pick_mri(axis, p, true, cx);
+            Some(Drag::Dicom{view,gesture,rect,start,slices}) => {
+                if gesture==slicing::SliceGesture::Crosshair {self.pick_mri(view,p,true,cx);}
+                else {
+                    if let Some(uv)=slicing::uv(point(p),rect,true) {
+                        let next=match gesture {
+                            slicing::SliceGesture::Head(axis)=>slicing::drag_dicom_axis(view,axis,slices,start,uv,[rect[2],rect[3]]),
+                            slicing::SliceGesture::Stack(axis)=>slicing::drag_slice_stack(axis,slices,start,uv),
+                            slicing::SliceGesture::Crosshair=>unreachable!(),
+                        };
+                        self.controls.lock().unwrap().slices=Some(next);cx.notify();
+                    }
+                }
             }
             None => {}
         }
     }
-    fn dicom_panel(&self, axis: usize, choices: &[usize], cx: &mut Context<Self>) -> Div {
+    fn dicom_panel(&self, axis: usize, choices: &[usize], panel_bounds:[f32;4], cx: &mut Context<Self>) -> Div {
         let weak = cx.entity().downgrade();
         let active = self.controls.lock().unwrap().slices.is_some() && self.slices.active == axis;
         let video = self.reference.read(cx).at(axis, cx);
+        let atlas_label=self.mri_region.and_then(|id| {
+            if panel_bounds[2]<=0. || panel_bounds[3]<=0. {return None;}
+            let atlas=brain_viewer_core::atlas::Atlas::embedded().ok()?;
+            let rect=slicing::image_rect(panel_bounds,self.mri_sizes[axis]);
+            let anchor=tour::label_anchor(axis,self.slices,rect);
+            let width=(rect[2]-16.).clamp(32.,240.);
+            let left=(anchor[0]-panel_bounds[0]).clamp(0.,(panel_bounds[2]-width).max(0.));
+            let top=(anchor[1]-panel_bounds[1]-18.).clamp(0.,(panel_bounds[3]-40.).max(0.));
+            Some(div().absolute().left(px(left)).top(px(top)).w(px(width)).px_1().rounded_sm()
+                .text_size(px(11.)).text_color(rgb(slicing::COLORS[1]))
+                .child(if id==0 {"Outside atlas".to_owned()}else{atlas.region(id)?.name.clone()}))
+        });
         div()
             .flex()
             .flex_col()
@@ -245,15 +315,14 @@ impl Chamber {
                                 .object_fit(ObjectFit::Contain),
                         )
                     })
+                    .when_some(atlas_label,|view,label|view.child(label))
                     .when_some(video, |view, video| {
                         view.child(div().absolute().size_full().child(video))
                     })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                            if this.pick_mri(axis, e.position, false, cx) {
-                                this.dragging = Some(Drag::Dicom(axis));
-                            }
+                            this.mri_down(axis, e.position, cx);
                             cx.stop_propagation();
                         }),
                     )
@@ -294,6 +363,14 @@ impl Render for Chamber {
             }));
         }
         let fracture_count_input = self.fracture_count_input.as_ref().unwrap().clone();
+        if self.fragments>0 && self.fracture_input_count!=self.fragments {
+            let count=self.fragments;
+            fracture_count_input.update(cx,|state,cx| {
+                state.set_items(SearchableVec::new((1..=fracture::MAX_PIECES.max(count)).map(|n|n.to_string()).collect::<Vec<_>>()),window,cx);
+                state.set_selected_values(&[count.to_string()],window,cx);
+            });
+            self.fracture_input_count=count;
+        }
         let fracture_chamber = cx.entity().downgrade();
 
             if let Some(snapshot) = self.pending_print.take() {
@@ -323,8 +400,11 @@ impl Render for Chamber {
             });
         }
         let narrow = f32::from(window.viewport_size().width) < 780.;
+        let censored=self.reference.read(cx).is_censored();
+        self.controls.lock().unwrap().censored=censored;
         let c = self.controls.lock().unwrap().clone();
-        let cue = scene::cue(self.time);
+        let presented_chamber=self.presentation.map_or(c.chamber,|p|p.chamber);
+        let cue = scene::chamber_cue(presented_chamber,self.time);
         let accent = rgb(0xff613b);
         let weak = cx.entity().downgrade();
         let mut viewport = div()
@@ -389,6 +469,7 @@ impl Render for Chamber {
             )
             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                 let mut c = this.controls.lock().unwrap();
+                c.interaction(Instant::now());
                 c.zoom = (c.zoom * (1. - f32::from(e.delta.pixel_delta(px(20.)).y) * 0.001))
                     .clamp(0.6, 1.6);
                 cx.notify();
@@ -440,6 +521,11 @@ impl Render for Chamber {
                 }
             }
         }
+        let tour_caption=if presented_chamber==1 {tour::step(self.time).and_then(|(index,_)| {
+            let id=tour::ids().nth(index)?;let region=brain_viewer_core::atlas::Atlas::embedded().ok()?.region(id)?;
+            Some(format!("{} / {} · {}",index+1,tour::COUNT,region.name))
+        })}else{None};
+        let label_weak=cx.entity().downgrade();
         viewport = viewport
             .child(
                 div()
@@ -447,7 +533,12 @@ impl Render for Chamber {
                     .top_2()
                     .left_2()
                     .text_color(accent)
-                    .child("CHAMBER 01 / DAVE"),
+                    .id("scan-chamber-label")
+                    .cursor_pointer().px_2().py_1().bg(rgba(0x080d12dd))
+                    .on_mouse_down(MouseButton::Left,|_,_,cx|cx.stop_propagation())
+                    .on_click(cx.listener(|this,_,_,cx|{cx.stop_propagation();this.change_chamber(cx);}))
+                    .child(classic::label(presented_chamber))
+                    .child(canvas(|_,_,_|(),move |b,_,_,cx|{let _=label_weak.update(cx,|this,_|this.chamber_label_bounds=bounds(b));}).absolute().top_0().left_0().size_full()),
             )
             .child(
                 div()
@@ -455,7 +546,7 @@ impl Render for Chamber {
                     .top_2()
                     .right_2()
                     .text_color(rgb(0xaac2cf))
-                    .child(format!("{:05.2} / 28.00", self.time)),
+                    .child(format!("{:06.2} / {:.0} · {} pieces", self.time,tour::duration(presented_chamber),self.presentation.map_or(self.fragments,|p|p.physical_pieces))),
             )
             .child(
                 div()
@@ -463,7 +554,7 @@ impl Render for Chamber {
                     .bottom_2()
                     .left_2()
                     .text_color(rgb(0x91a4ae))
-                    .child("Drag S / T / C heads: slice · Right-drag: orbit · Wheel: zoom"),
+                    .child(tour_caption.unwrap_or_else(||"Regions: C / T / S · Drag: slices · Lines: heads".into())),
             );
         let picture = std::array::from_fn(|i| self.presentation.and_then(|p| p.geometry.wall_picture(i)));
         self.reference.update(cx, |r,cx| r.wall_picture(picture,self.image_size,self.presentation.map(|p|p.geometry.occlusion_svg()).unwrap_or_default(),cx));
@@ -471,18 +562,20 @@ impl Render for Chamber {
             viewport = viewport.child(div().absolute().size_full().child(video));
         }
         let reference_visible = self.reference.read(cx).video(cx);
+        let inspecting=self.controls.lock().unwrap().slices.is_some() || self.dragging.is_some();
         let focus = self.reference.read(cx).active_view(cx);
         if self.last_video_focus != focus {
             self.last_video_focus = focus;
-            if let Some((_,axis)) = focus.filter(|(_,axis)| *axis < 3) {
+            if let Some((_,axis)) = focus.filter(|(_,axis)| *axis < 3 && !inspecting) {
                 select_axis(axis,&mut self.shared_axis,&mut self.ct_axis);
             }
         }
         let (revision,target)=self.reference.read(cx).shuffle_focus(cx);
         if self.last_shuffle_revision != Some(revision) {
             self.last_shuffle_revision=Some(revision);
-            if let Some(axis)=target {select_axis(axis,&mut self.shared_axis,&mut self.ct_axis);}
+            if let Some(axis)=target.filter(|_|!inspecting) {select_axis(axis,&mut self.shared_axis,&mut self.ct_axis);}
         }
+        let previous_mri_bounds=self.mri_bounds;
         self.mri_bounds = [[0.;4];3];
         let mut side = div()
             .flex()
@@ -511,7 +604,11 @@ impl Render for Chamber {
         let available_width = if self.slice_space[0] > 0. {self.slice_space[0]} else if narrow {f32::from(window.viewport_size().width)-24.} else if reference_visible {416.} else {244.};
         let (two_columns, split_ct) = slice_layout(available_width,self.slice_space[1],reference_visible);
         let layout=(two_columns,split_ct);
-        reveal_layout_video(&mut self.last_slice_layout,layout,self.reference.read(cx).slice_video_target(cx),&mut self.shared_axis,&mut self.ct_axis);
+        let video_target=if inspecting {None}else{self.reference.read(cx).slice_video_target(cx)};
+        reveal_layout_video(&mut self.last_slice_layout,layout,video_target,&mut self.shared_axis,&mut self.ct_axis);
+        if self.controls.lock().unwrap().slices.is_none() && (cue.phase == 1 || cue.cutaway || (presented_chamber==1 && tour::step(self.time).is_some())) {
+            select_axis(self.slices.active,&mut self.shared_axis,&mut self.ct_axis);
+        }
         let visible = if !two_columns {
             std::array::from_fn(|axis| axis == self.shared_axis)
         } else if split_ct {[true;3]} else {
@@ -527,16 +624,16 @@ impl Render for Chamber {
                 });
             }).absolute().size_full());
         if two_columns {
-            dicoms = dicoms.child(self.dicom_panel(0,&[0],cx));
+            dicoms = dicoms.child(self.dicom_panel(0,&[0],previous_mri_bounds[0],cx));
             let mut ct = div().flex().flex_col().flex_1().min_w_0().min_h_0().gap_1();
             if split_ct {
-                ct=ct.child(self.dicom_panel(2,&[2],cx)).child(self.dicom_panel(1,&[1],cx));
+                ct=ct.child(self.dicom_panel(2,&[2],previous_mri_bounds[2],cx)).child(self.dicom_panel(1,&[1],previous_mri_bounds[1],cx));
             } else {
-                ct=ct.child(self.dicom_panel(self.ct_axis,&[2,1],cx));
+                ct=ct.child(self.dicom_panel(self.ct_axis,&[2,1],previous_mri_bounds[self.ct_axis],cx));
             }
             dicoms=dicoms.child(ct);
         } else {
-            dicoms=dicoms.child(self.dicom_panel(self.shared_axis,&[0,2,1],cx));
+            dicoms=dicoms.child(self.dicom_panel(self.shared_axis,&[0,2,1],previous_mri_bounds[self.shared_axis],cx));
         }
         side=side.child(dicoms);
         // Keep reference/video minimum sizes inside their own scroll area so
@@ -585,7 +682,7 @@ impl Render for Chamber {
                     .items_center()
                     .h(px(24.))
                     .flex_shrink_0()
-                    .child(div().text_size(px(14.)).child("DAVE / SCANNING CHAMBER"))
+                    .child(div().text_size(px(14.)).child(if presented_chamber==1 {"ATLAS / SCANNING CHAMBER"}else{"DAVE / SCANNING CHAMBER"}))
                     .child(div().text_color(accent).child(if self.error.is_some() {
                         "RENDER ERROR"
                     } else if !self.ready {
@@ -610,21 +707,18 @@ impl Render for Chamber {
                     .child(
                         button(
                             "scan-play",
-                            if c.slices.is_some() {
-                                "Resume demo"
-                            } else if c.paused {
-                                "Play"
+                            if c.slices.is_some() || c.paused {
+                                "Resume"
                             } else {
                                 "Pause"
                             },
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            let mut c = this.controls.lock().unwrap();
-                            if c.slices.take().is_some() {
-                                c.paused = false;
-                            } else {
-                                c.paused = !c.paused;
-                            }
+                            let resuming={
+                                let mut c=this.controls.lock().unwrap();
+                                c.toggle_playback(Instant::now())
+                            };
+                            if resuming==Some(true) {this.dragging=None;this.touch_id=None;this.viewport_touches=Default::default();this.pinching=false;}
                             cx.notify();
                         })),
                     )
@@ -636,6 +730,7 @@ impl Render for Chamber {
                         button("scan-center-slices", "Center slices").on_click(cx.listener(
                             |this, _, _, cx| {
                                 let mut c = this.controls.lock().unwrap();
+                                c.interaction(Instant::now());
                                 c.slices = Some(Default::default());
                                 c.paused = true;
                                 c.cloud = false;
@@ -660,7 +755,7 @@ impl Render for Chamber {
                                             .unwrap_or(fracture::DEFAULT_PIECES);
                                         let _ = chamber.update(cx, |this, cx| {
                                             let mut controls = this.controls.lock().unwrap();
-                                            controls.fracture_count = count.clamp(1, fracture::MAX_PIECES);
+                                            controls.fracture_count = count.max(1);
                                             controls.fracture_revision += 1;
                                             cx.notify();
                                         });
@@ -675,6 +770,7 @@ impl Render for Chamber {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             let mut c = this.controls.lock().unwrap();
+                            c.interaction(Instant::now());
                             c.cloud = !c.cloud;
                             if c.cloud {
                                 c.slices = None;
@@ -698,6 +794,7 @@ impl Render for Chamber {
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
                                         let mut c = this.controls.lock().unwrap();
+                                        c.resume_at=None;
                                         c.print_requested = true;
                                         c.paused = true;
                                         this.print_loading = true;
@@ -724,7 +821,7 @@ impl Render for Chamber {
                     .flex()
                     .gap_1()
                     .flex_shrink_0()
-                    .children(scene::PHASES.iter().enumerate().map(|(i, name)| {
+                    .children((if presented_chamber==classic::ORIGINAL {classic::PHASES.as_slice()}else{scene::PHASES.as_slice()}).iter().enumerate().map(|(i, name)| {
                         div()
                             .id(ElementId::Name(format!("scan-phase-{i}").into()))
                             .flex_1()
@@ -738,9 +835,10 @@ impl Render for Chamber {
                             })
                             .pt_1()
                             .text_color(rgb(0x899aa2))
-                            .child(format!("{:02} {}", i + 1, name))
+                            .child(format!("{:02} {}", i + 1, if presented_chamber==1 && i==2 {"Atlas tour"}else{name}))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.seek([0., 4., 10., 16., 22.][i], cx)
+                                let chamber=this.controls.lock().unwrap().chamber;
+                                this.seek(tour::phase_start(chamber,i), cx)
                             }))
                     })),
             )

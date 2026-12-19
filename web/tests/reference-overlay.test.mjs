@@ -37,3 +37,21 @@ test('loading controllers initialize invisibly and ready video overlays always p
   assert.equal(messages.at(-1).state.suspend,true);
   assert(!source.includes('Loading reference video'),'the MRI must not be covered by a loading placeholder');
 });
+
+test('Android shares one playback document and repositions existing players without reloading',()=>{
+ const page=readFileSync(new URL('../../android/app/src/main/assets/reference-host.html',import.meta.url),'utf8');
+ const script=page.match(/<script>([\s\S]*?)<\/script>/)[1];
+ const appended=[],calls=[];
+ const document={body:{append:frame=>appended.push(frame)},createElement(){return {style:{},contentWindow:{referenceCommand:state=>calls.push(state)}};}};
+ const context=vm.createContext({document,Map});context.window=context;context.referenceTemplate='<html><head></head><body>player</body></html>';
+ vm.runInContext(script,context);
+ const update=i=>({index:i,visible:true,x:i*100,y:20,width:320,height:180,state:{running:true,audible:i===0,suspend:false,ready:true}});
+ context.referenceUpdate([update(0),update(1),update(2),update(3)]);
+ assert.equal(appended.length,4);
+ const sources=appended.map(f=>f.src);
+ assert.ok(sources[3].includes('index=3'));
+ context.referenceUpdate([{...update(0),x:275},{...update(1),state:{running:true,audible:true,suspend:false,ready:true}}]);
+ assert.equal(appended.length,4);assert.deepEqual(appended.map(f=>f.src),sources);
+ assert.equal(appended[0].style.left,'275px');assert.equal(appended[0].style.opacity,'0.5');
+ context.referencePause();assert.ok(appended.every(f=>f.style.opacity==='0'));assert.equal(calls.at(-1).suspend,true);
+});

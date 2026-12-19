@@ -53,10 +53,11 @@ def prepare_nightshade(verify_only):
                     target = temporary / relative
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(source, target)
-            depth_patch = ROOT / 'vendor/patches/nightshade-picture-depth.patch'
-            depth_applied = subprocess.run(['git', 'apply', '--reverse', '--check', '--ignore-space-change', str(depth_patch)], cwd=temporary, capture_output=True)
-            if depth_applied.returncode == 0:
-                run('git', 'apply', '--reverse', '--ignore-space-change', str(depth_patch), cwd=temporary)
+            for filename in ['nightshade-picture-depth.patch', 'nightshade-compact-reveal.patch']:
+                overlay = ROOT / 'vendor/patches' / filename
+                present = subprocess.run(['git', 'apply', '--reverse', '--check', '--ignore-space-change', str(overlay)], cwd=temporary, capture_output=True)
+                if present.returncode == 0:
+                    run('git', 'apply', '--reverse', '--ignore-space-change', str(overlay), cwd=temporary)
             run('git', '-c', 'core.longpaths=true', 'apply', '--reverse', '--ignore-space-change', str(patch), cwd=temporary)
             run('git', '-c', 'core.longpaths=true', 'apply', '--reverse', '--check', '--ignore-space-change', str(combined), cwd=temporary)
         print('Nightshade integration and full-material Adreno patch verified.', flush=True)
@@ -93,6 +94,7 @@ def prepare(verify_only=False):
     for checkout, filename in [
         (ROOT.parent / 'gpui-nightshade', 'gpui-nightshade-picture-depth.patch'),
         (ROOT.parent / 'gpui-nightshade/upstream/nightshade', 'nightshade-picture-depth.patch'),
+        (ROOT.parent / 'gpui-nightshade/upstream/nightshade', 'nightshade-compact-reveal.patch'),
     ]:
         patch = ROOT / 'vendor/patches' / filename
         applied = subprocess.run(['git', 'apply', '--reverse', '--check', '--ignore-space-change', str(patch)], cwd=checkout, capture_output=True)
