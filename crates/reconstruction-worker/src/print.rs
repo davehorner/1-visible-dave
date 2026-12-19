@@ -4,6 +4,8 @@ mod fracture;
 mod printing;
 #[path = "../../viewer/src/scan/slicing.rs"]
 mod slicing;
+#[path = "../../viewer/src/scan/classic.rs"]
+mod classic;
 fn main() {}
 #[cfg(target_family = "wasm")]
 #[wasm_bindgen::prelude::wasm_bindgen]

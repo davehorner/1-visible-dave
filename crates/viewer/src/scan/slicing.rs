@@ -4,6 +4,7 @@ pub const NAMES: [&str; 3] = ["Sagittal", "Transverse", "Coronal"];
 pub const SHORT: [&str; 3] = ["S", "T", "C"];
 pub const COLORS: [u32; 3] = [0x65d9ce, 0xffad64, 0x88aaff];
 pub const DISPLAY_ORDER: [usize; 3] = [1, 0, 2];
+pub const ANIMATION_DURATION: f32 = 120.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Slices {
@@ -25,7 +26,7 @@ pub fn scanning_slices(progress:f32)->Slices {
 
 /// Shared timeline for the physical heads and registered DICOM reslices.
 pub fn animated_slices(time:f32)->Slices {
-    let time=time.rem_euclid(super::scene::DURATION);
+    let time=time.rem_euclid(ANIMATION_DURATION);
     if time<26. {return scanning_slices(((time-8.)/18.).clamp(0.,1.));}
     if time>=92. {
         return scanning_slices((time-92.)/28.);

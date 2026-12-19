@@ -15,7 +15,7 @@ use nightshade_render::{
 };
 use std::f32::consts::TAU;
 
-pub const DURATION: f32 = 120.;
+pub const DURATION: f32 = super::slicing::ANIMATION_DURATION;
 pub const PHASE_STARTS:[f32;7]=[0.,8.,26.,42.,58.,78.,92.];
 pub const READBACK_CAPACITY: usize = 3;
 
