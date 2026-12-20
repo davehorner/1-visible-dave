@@ -54,17 +54,20 @@ pub fn stop() {
         stop.store(true, Ordering::Relaxed);
     }
     DEVICES.lock().unwrap().clear();
+    *SELECTED.lock().unwrap() = None;
+    STATUS.lock().unwrap().clear();
 }
-fn launch(work: impl FnOnce(Arc<AtomicBool>) -> Result<(), String> + Send + 'static) {
+fn launch(initial: &str, work: impl FnOnce(Arc<AtomicBool>) -> Result<(), String> + Send + 'static) {
     stop();
+    *STATUS.lock().unwrap() = initial.into();
     let stop = Arc::new(AtomicBool::new(false));
     *STOP.lock().unwrap() = Some(stop.clone());
     std::thread::spawn(move || {
         let result = work(stop.clone());
+        if let Err(error) = &result { log::warn!("BLE transport stopped: {error}"); }
         stop.store(true, Ordering::Relaxed);
-        if STOP
-            .lock()
-            .unwrap()
+        let current = STOP.lock().unwrap();
+        if current
             .as_ref()
             .is_some_and(|current| Arc::ptr_eq(current, &stop))
         {
@@ -109,33 +112,51 @@ fn receive(buffer: &mut Vec<u8>, frame: &[u8]) -> Result<Vec<String>, String> {
     }
     Ok(messages)
 }
+// WinRT shares CCCD state across handles. Bluest starts an asynchronous
+// unsubscribe on stream drop, so a replacement must wait for its completion.
+#[cfg(target_os = "windows")]
+static SUBSCRIPTION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub fn scan(transport: e_midi::follower_transport::FollowerTransport) {
-    *SELECTED.lock().unwrap() = None;
-    *STATUS.lock().unwrap() = "Scanning for BLE music hosts…".into();
-    launch(move |stop| {
+    launch("Scanning for BLE music hosts…", move |stop| {
         tokio::runtime::Runtime::new().map_err(|e|e.to_string())?.block_on(async move{
         let adapter=bluest::Adapter::default().await.map_err(|e|e.to_string())?;
         adapter.wait_available().await.map_err(|e|e.to_string())?;
         let mut found:Vec<(String,bluest::Device)>=Vec::new();let mut scan=adapter.scan(&[SERVICE]).await.map_err(|e|e.to_string())?;
         let device=loop{
             if stop.load(Ordering::Relaxed){return Ok(());}
-            let selected=SELECTED.lock().unwrap().take();
+            let selected={
+                let mut selected=SELECTED.lock().unwrap();
+                if stop.load(Ordering::Relaxed){return Ok(());}
+                selected.take()
+            };
             if let Some(id)=selected{if let Some((_,device))=found.iter().find(|(key,_)|key==&id){break device.clone();}}
             tokio::select!{
                 event=scan.next()=>{let Some(event)=event else{return Err("BLE scan ended".into());};
                     let id=format!("{:?}",event.device.id());
-                    if !found.iter().any(|(key,_)|key==&id){DEVICES.lock().unwrap().push((id.clone(),event.device.name().unwrap_or_else(|_|"BLE music host".into())));found.push((id,event.device));}
+                    if !found.iter().any(|(key,_)|key==&id){let mut devices=DEVICES.lock().unwrap();if stop.load(Ordering::Relaxed){return Ok(());}devices.push((id.clone(),event.device.name().unwrap_or_else(|_|"BLE music host".into())));found.push((id,event.device));}
                 }
                 _=tokio::time::sleep(std::time::Duration::from_millis(50))=>{}
             }
         };
-        drop(scan);DEVICES.lock().unwrap().clear();*STATUS.lock().unwrap()="Connecting BLE clock…".into();
-        adapter.connect_device(&device).await.map_err(|e|e.to_string())?;
+        drop(scan);
+        {
+            let mut devices=DEVICES.lock().unwrap();
+            if stop.load(Ordering::Relaxed){return Ok(());}
+            devices.clear();
+            *STATUS.lock().unwrap()="Connecting BLE clock…".into();
+        }
+        #[cfg(target_os="windows")]
+        let _subscription = tokio::time::timeout(std::time::Duration::from_secs(8), SUBSCRIPTION.lock())
+            .await.map_err(|_| "Previous BLE connection is still in use. Close any joined browser clients and retry.".to_owned())?;
+        if stop.load(Ordering::Relaxed) { return Ok(()); }
+        adapter.connect_device(&device).await.map_err(|e|format!("Connecting: {e}"))?;
         let service=device.discover_services_with_uuid(SERVICE).await.map_err(|e|e.to_string())?.into_iter().next().ok_or("Music service missing")?;
         let chars=service.discover_characteristics().await.map_err(|e|e.to_string())?;
         let rx=chars.iter().find(|c|c.uuid()==RX).ok_or("BLE receive characteristic missing")?;
         let tx=chars.iter().find(|c|c.uuid()==TX).ok_or("BLE notification characteristic missing")?;
-        let mut notifications=tx.notify().await.map_err(|e|e.to_string())?;
+        if stop.load(Ordering::Relaxed) { return Ok(()); }
+        let mut notifications=tx.notify().await.map_err(|e|format!("Subscribing to clock: {e}"))?;
         let channel_id=(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u32 ^ std::process::id()).max(1);
         // Bluest's notification queue is small. Drain it even while the
         // session is waiting for a write response or forwarding a bridge write.
@@ -156,13 +177,18 @@ pub fn scan(transport: e_midi::follower_transport::FollowerTransport) {
         let run_session = async {
         let mut inbox = inbox;
         let mut buffer = Vec::new();
-        rx.write(&channel_frame(7,channel_id)).await.map_err(|e|e.to_string())?;
+        if stop.load(Ordering::Relaxed) { return Ok(()); }
+        rx.write(&channel_frame(7,channel_id)).await.map_err(|e|format!("Opening clock channel: {e}"))?;
         let bridge=if cfg!(target_os="windows") {
             match e_midi::ble_bridge::BleBridge::start(device.name().unwrap_or_else(|_|"Desktop BLE link".into()),channel_id,&["https://dave.thehorners.com","https://davehorner.github.io"]){Ok(bridge)=>Some(bridge),Err(error)=>{log::warn!("BLE loopback bridge unavailable: {error}");None}}
         }else{None};
         let mut native_active=true;
         let mut identity:Option<(String,String)>=None;let mut sequence=0u16;let mut probes=std::collections::HashMap::new();
-        *STATUS.lock().unwrap()="Connected over BLE".into();
+        {
+            let mut status=STATUS.lock().unwrap();
+            if stop.load(Ordering::Relaxed){return Ok(());}
+            *status="Connected over BLE".into();
+        }
         while !stop.load(Ordering::Relaxed)||bridge.as_ref().is_some_and(|bridge|bridge.clients()>0){
             if native_active&&stop.load(Ordering::Relaxed){let _=rx.write(&channel_frame(8,channel_id)).await;native_active=false;}
             tokio::select!{
@@ -215,8 +241,18 @@ pub fn scan(transport: e_midi::follower_transport::FollowerTransport) {
             result = run_session => result,
             _ = read_notifications => Err("BLE disconnected".into()),
         };
-        let _ = rx.write(&channel_frame(8, channel_id)).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), rx.write(&channel_frame(8, channel_id))).await;
         drop(notifications);
+        #[cfg(target_os="windows")]
+        {
+            // Read the descriptor after the queued disable, before releasing the guard.
+            let disabled = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while tx.is_notifying().await.unwrap_or(false) {
+                    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                }
+            }).await;
+            if disabled.is_err() { log::warn!("BLE unsubscribe did not settle before the deadline"); }
+        }
         let _ = adapter.disconnect_device(&device).await;
         result
     })
@@ -245,8 +281,7 @@ impl HostPeer {
     }
 }
 pub fn host(host: e_midi::peer_transport::PeerHost) {
-    *STATUS.lock().unwrap() = "Starting BLE host…".into();
-    launch(move |stop| {
+    launch("Starting BLE host…", move |stop| {
         tokio::runtime::Runtime::new().map_err(|e|e.to_string())?.block_on(async move {
         use std::collections::{HashMap,VecDeque};
         #[cfg(target_os = "macos")]

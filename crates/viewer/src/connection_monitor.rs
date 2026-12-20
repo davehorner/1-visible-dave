@@ -21,12 +21,12 @@ pub(super) struct Monitor {
     had_clock: bool,
 }
 impl Viewer {
-    fn disconnect_session(&mut self) {
+    pub(super) fn disconnect_session(&mut self) {
         #[cfg(all(
             feature = "ble",
             not(any(target_family = "wasm", target_os = "android"))
         ))]
-        if crate::ble_native::enabled() {
+        if crate::ble_native::enabled() || crate::ble_native::status().starts_with("BLE:") {
             crate::ble_native::stop();
         }
         #[cfg(target_os = "android")]
@@ -47,6 +47,14 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Div {
         let s = self.music.network_status();
+        #[cfg(all(feature="ble", not(any(target_family="wasm",target_os="android"))))]
+        let s = {
+            let mut status = s;
+            if !status.active && crate::ble_native::status().starts_with("BLE:") {
+                status.message = crate::ble_native::status();
+            }
+            status
+        };
         #[cfg(target_family = "wasm")]
         let (visible, host, ble) = {
             // Leaving clears the transport. Keep a manual BLE disconnect visible
@@ -62,7 +70,7 @@ impl Viewer {
             #[cfg(target_os = "android")]
             let ble = crate::ble_clock::enabled();
             #[cfg(all(feature = "ble", not(target_os = "android")))]
-            let ble = crate::ble_native::enabled();
+            let ble = crate::ble_native::enabled() || (!s.active && s.message.starts_with("BLE:"));
             #[cfg(all(not(feature = "ble"), not(target_os = "android")))]
             let ble = false;
             (s.active || ble, s.host, ble)

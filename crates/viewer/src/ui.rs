@@ -1945,7 +1945,7 @@ impl Viewer {
                 cx.notify();
             })))
             .when(!discovery, |v| v.child("Use QR pairing or copy the host's tcp/HOST:PORT address"))
-            .when(s.active, |v| v.child(self.button("music-leave", "Leave session", false).on_click(cx.listener(|this, _, _, cx| {this.music.leave_network();cx.notify();}))))
+            .when(s.active, |v| v.child(self.button("music-leave", "Leave session", false).on_click(cx.listener(|this, _, _, cx| {this.disconnect_session();cx.notify();}))))
             .when(!s.browser_endpoint.is_empty(), |v| v.child(self.button("music-browser-link","Copy browser join link",false).on_click(cx.listener(|this,_,_,cx| {
                 let status=this.music.network_status();
                 match crate::qr_pairing::host_link(&status.browser_endpoint,status.native_port) {

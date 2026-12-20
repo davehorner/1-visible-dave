@@ -133,6 +133,8 @@ mod probe {
                 237=>{let devices=crate::ble_native::devices();report(format!("BLE {:?} {:?}",crate::ble_native::status(),devices));if devices.len()==1{crate::ble_native::select(devices[0].0.clone());}}
                 #[cfg(target_os="android")]
                 238=>crate::ble_clock::stop()?,
+                #[cfg(all(feature="ble",not(target_os="android")))]
+                238=>self.disconnect_session(),
                 _=>{}
             }
             Ok(())
