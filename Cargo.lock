@@ -1249,6 +1249,7 @@ dependencies = [
  "bytemuck",
  "earcutr",
  "js-sys",
+ "libm",
  "nalgebra-glm",
  "nightshade-render",
  "serde",
