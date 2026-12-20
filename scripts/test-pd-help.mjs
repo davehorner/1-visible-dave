@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-const source=fs.readFileSync('../gpui-pd/web/editor-host.js','utf8');
+const source=fs.readFileSync(new URL('../web/pd-editor/web/editor-host.js',import.meta.url),'utf8');
 const start=source.indexOf('let helpLoading;');
 const end=source.indexOf('let helpReturnExample',start);
 let requests=0,fail=true,commands=[];

@@ -191,7 +191,7 @@ pub fn scan(transport: e_midi::follower_transport::FollowerTransport) {
         if stop.load(Ordering::Relaxed) { return Ok(()); }
         rx.write(&channel_frame(7,channel_id)).await.map_err(|e|format!("Opening clock channel: {e}"))?;
         let bridge=if cfg!(target_os="windows") {
-            match e_midi::ble_bridge::BleBridge::start(device.name().unwrap_or_else(|_|"Desktop BLE link".into()),channel_id,&["https://dave.thehorners.com","https://davehorner.github.io"]){Ok(bridge)=>Some(bridge),Err(error)=>{log::warn!("BLE loopback bridge unavailable: {error}");None}}
+            match e_midi::ble_bridge::BleBridge::start(device.name().unwrap_or_else(|_|"Desktop BLE link".into()),channel_id,&[]){Ok(bridge)=>Some(bridge),Err(error)=>{log::warn!("BLE loopback bridge unavailable: {error}");None}}
         }else{None};
         let mut native_active=true;
         let mut identity:Option<(String,String)>=None;let mut sequence=0u16;let mut probes=std::collections::HashMap::new();

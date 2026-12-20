@@ -109,24 +109,23 @@ Merged upstream main through `cdfe721` (0.8.3) while retaining Scan, Printer,
 H3C/atlas 3MF support and the GPUI/wgpu/math upgrades. Default viewer features
 include the Music and PD editor integration on desktop, WASM and Android.
 
-`gpui-pd`, `pd-runtime` and `pd-engine-sys` now use the sibling `../gpui-pd`
-checkout. There is no active vendored editor copy. The sibling checkout uses
-Kit/Shell 1.0 to match this application. Its existing session, group and editor
-changes are preserved. Native help catalog downloads run in a background thread
+`Cargo.lock` selects `gpui-pd` 0.1.8, `pd-runtime` 0.1.5 and `pd-engine-sys`
+0.1.5 from crates.io. The editor uses Kit/Shell 1.0 to match this application.
+Native help catalog downloads run in a background thread
 only after help is requested. Browser help uses the same lazy, retryable behavior.
-`node scripts/test-pd-help.mjs` exercises startup, request sharing and retry;
+After staging with `python scripts/stage-emidi-web.py`,
+`node scripts/test-pd-help.mjs` exercises startup, request sharing and retry.
 `cargo test --locked -p brain-viewer --test pd_help` covers offline native startup.
 
-Browser assets are staged from Cargo's resolved SDK checkout, including every
+Browser assets are staged from the resolved editor crate, including every
 support JavaScript module and the pinned help settings. Android PD open/save and
 printer export use separate activity request codes (6410, 6411 and 6412).
 
 The embedded browser host rewrites engine imports in every staged JavaScript
 module, including `engine-module-cache.js`, to the shared `pd-runtime` assets.
 Staging also writes the engine hash metadata expected by that loader. The
-tracked `gpui-pd-audio-retry.patch` clears failed compilation requests for retry
-and prevents closed or replaced audio contexts from emitting stale errors;
-dependency preparation applies it to the pinned SDK. Run
+editor clears failed compilation requests for retry and ignores stale errors
+from closed or replaced audio contexts. Run
 `node --test scripts/test-pd-audio.mjs` after staging to check asset resolution,
 download retry and audio-context recovery.
 
@@ -140,7 +139,7 @@ with `--check`. `cargo test -p brain-viewer --lib ui_assets_tests` checks that
 every selected icon loads immediately as SVG without network requests.
 
 
-The exact sibling SDK revisions are recorded in `scripts/source-dependencies.json`.
+The Nightshade SDK revision is recorded in `scripts/source-dependencies.json`.
 Run `python scripts/prepare-source-dependencies.py` after cloning with submodules.
 This also applies the tracked GPUI Mobile compatibility patch; existing checkouts
 are verified without resetting local work. Web and native release jobs run the

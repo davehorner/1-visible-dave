@@ -63,8 +63,8 @@ and [`BluetoothDevice::CreateGattConnection`](https://chromium.googlesource.com/
 Firefox lacks direct Web Bluetooth support.
 
 Windows native followers now expose their existing BLE link through a loopback
-bridge. WASM detects available links when BLE pairing is clicked and displays a
-GPUI device picker. Each tab has its own protocol channel; the native worker
+bridge. On Windows, pages served from `localhost`, `127.0.0.1` or `[::1]` check
+for available links when BLE pairing is clicked and display a GPUI device picker. Each tab has its own protocol channel; the native worker
 continues serving those channels if the desktop player disconnects. Closing a
 tab sends BYE only for that channel. The remote clock probes and controls still
 travel over BLE, with the local WebSocket hop included in the measured RTT.
@@ -72,7 +72,7 @@ Without an available desktop link, the browser uses its Web Bluetooth chooser.
 
 Discovery listens on loopback ports 17631–17635. Each link has a random loopback
 WebSocket port and a random capability token. Both endpoints validate Host and
-Origin; production origins are explicitly supplied by the application. Clients
+Origin. Visible Dave allows only loopback browser origins. Clients
 cannot write to another channel. Queues and frame sizes are bounded; overflow
 disconnects the affected client rather than dropping JSON fragments silently.
 
@@ -83,11 +83,9 @@ continue. Fuego playback showed stereo meters; a browser pause request paused
 Android and WASM at the displayed 0:11 position. These are software clock/UI
 observations, not measurements of acoustic synchronization.
 
-Public HTTPS sites may require Chrome's local/loopback network permission for
-the bridge; discovery allows time to answer the prompt. See Chrome's
-[Local Network Access guide](https://developer.chrome.com/docs/modern-web-guidance/guides/security/local-network-access).
-Public-origin permission handling, Firefox, and macOS/Linux BLE hardware have
-not been hardware-tested with this bridge. No browser security flags are needed.
+Public and LAN pages skip discovery and request Web Bluetooth directly.
+The desktop bridge needs no local certificate. Firefox and macOS/Linux BLE
+hardware have not been tested with this bridge.
 
 The v2 UUIDs intentionally differ from the earlier single-client prototype to
 avoid reusing cached GATT schemas. Mixed protocol builds cannot join each other.

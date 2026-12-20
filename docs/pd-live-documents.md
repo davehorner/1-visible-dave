@@ -12,12 +12,13 @@ Each patch can contain up to 256 objects, 512 wires and 64 KiB of serialized dat
 
 ## Local regression checks
 
-Run from Visible Dave with the sibling gpui-pd checkout.
+Run from the Visible Dave workspace. Stage the browser assets from the locked crates before running the JavaScript tests.
 
 ```
 cargo test --locked -p brain-viewer --lib -- session_views:: live_pd:: connection_monitor::
 cargo check --locked -p brain-viewer --lib --target wasm32-unknown-unknown --features pd,pd-editor
-node --test ../gpui-pd/tests/session-playback.mjs scripts/test-pd-audio.mjs
+python scripts/stage-emidi-web.py
+node --test scripts/test-pd-help.mjs scripts/test-pd-audio.mjs
 ```
 
 For a device check, create a new document with a comment, then add osc~ 330, *~ 0.015 and dac~. Connect the oscillator through the gain to both stereo inlets. Check the four nodes, three connections, the local output meters and the sound at each device. Switch to a bundled example and repeat on a fresh tab. A moving meter alone does not verify audible output.

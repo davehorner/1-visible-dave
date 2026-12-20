@@ -217,15 +217,16 @@ Native Android continues music in the background with exempt media Play/Pause
 notification controls that remain available while paused. Its process-wide player and single-mesh cache preserve playback
 and the loaded surface when the viewer activity is recreated.
 
-Cargo pins e_midi `0.5.0` from crates.io for session cues and BLE reconnect. Default features are disabled. WASM enables `web-network`, desktop enables `audio-ipc`
+Cargo pins e_midi `0.5.2` from crates.io for session cues and BLE reconnect. Default features are disabled. WASM enables `web-network`, desktop enables `audio-ipc`
 and `network` (optional Bonjour discovery), and Android enables `zeroconf-discovery`. The catalog
 contains three Joplin pieces, twelve short effects, and five Pd arrangements
 when the optional `pd` feature is enabled. Parsing, synthesis and
 network playback live in e_midi, with at most 32 PCM/Web Audio voices and no
 SoundFont download.
 
-Music and PD are enabled alongside Scan by default. The PD editor, runtime and
-engine resolve from the sibling `../gpui-pd` checkout at `195e0b3` (gpui-pd 0.1.8), using GPUI Kit/Shell 1.0. Help catalogs load only when opening
+Music and PD are enabled alongside Scan by default. Cargo resolves `gpui-pd` 0.1.8,
+`pd-runtime` 0.1.5 and `pd-engine-sys` 0.1.5 from crates.io.
+Help catalogs load only when opening
 Help or using its search control; download errors stay in the editor console
 and the next help request retries. Help patch/media packs load on opening an item.
 
@@ -600,7 +601,7 @@ These additions were not included in the earlier Visible Dave `v0.7.0` build.
 
 On Android and native desktop, **BLE pairing** opens a **Host / Join** dialog. Host advertises the current music session and keeps playback running. Join scans nearby music hosts; selecting a device connects to its clock and catches up with its playback. The desktop backend uses the default `ble` feature; hosting requires an adapter and driver that support BLE peripheral mode. Android requests Nearby devices permission.
 
-On WASM, **BLE pairing opens device selection directly**, without an extra Join step. On Windows, an existing desktop BLE link is automatically offered in the GPUI picker. Otherwise Chrome/Edge opens its Web Bluetooth chooser. Browsers can join, but cannot advertise a BLE host. The desktop app must remain running while browsers share its link; disconnecting its player preserves active browser clients.
+On WASM, **BLE pairing opens device selection directly**, without an extra Join step. On Windows, pages served from `localhost`, `127.0.0.1` or `[::1]` can offer an existing desktop BLE link in the GPUI picker. Public and LAN pages open the Web Bluetooth chooser directly. Browsers can join, but cannot advertise a BLE host. The desktop app must remain running while browsers share its link; disconnecting its player preserves active browser clients.
 
 The BLE link carries clock probes, scheduled playback controls, and acknowledgements. Each device renders its own embedded MIDI/Pd assets. Hosts support multiple followers with independent channel identities, clock probes, packet queues, and disconnect handling. The protocol allows up to 64 logical clients; the Bluetooth adapter and operating system determine the number of physical connections. Multiple applications on one central device can share its connection. All participants need the current BLE protocol build.
 
@@ -608,13 +609,13 @@ Android hosting has been tested with three simultaneous logical clients: Windows
 
 Browser leave/rejoin now closes only that logical BLE channel and reuses the live GATT session for the page. Hardware testing confirmed a browser can leave and rejoin while Windows remains clock-ready. Timed-out GATT requests also release their cross-tab lock instead of blocking later clients.
 
-Windows discovery recovery uses a loopback bridge to the desktop's BLE link, preserving the remote BLE clock. Hardware tests passed Windows-first and Chrome-first, last-tab reload, closing the last tab and opening a new page, and desktop-player disconnect while two browser clients continued. Each browser owns an isolated BLE channel. A browser pause request paused Android and WASM at the displayed 0:11 position.
+Local Windows pages can use a loopback bridge to the desktop's BLE link, preserving the remote BLE clock. Hardware tests passed Windows-first and Chrome-first, last-tab reload, closing the last tab and opening a new page, and desktop-player disconnect while two browser clients continued. Each browser owns an isolated BLE channel. A browser pause request paused Android and WASM at the displayed 0:11 position.
 
-The bridge listens only on loopback, checks website origins and per-link tokens, and bounds client queues. Public HTTPS sites may require the browser's loopback/local-network permission; that production permission flow remains untested. Firefox, macOS/Linux BLE hardware, and large physical device groups also remain untested. RTT and estimated drift describe software timing, not measured acoustic alignment. See [BLE protocol and recovery](docs/ble-protocol.md).
+The bridge listens only on loopback, checks website origins and per-link tokens, and bounds client queues. The public site skips loopback discovery. Firefox, macOS/Linux BLE hardware, and large physical device groups also remain untested. RTT and estimated drift describe software timing, not measured acoustic alignment. See [BLE protocol and recovery](docs/ble-protocol.md).
 
 
 Source dependency revisions are pinned in `scripts/source-dependencies.json`.
 After cloning with submodules, run `python scripts/prepare-source-dependencies.py`
-to create the sibling PD/Nightshade checkouts and apply compatibility patches.
+to prepare the sibling Nightshade checkout and apply compatibility patches.
 Existing checkouts are verified without resetting local work. CI runs the same
 preparation before building web, Windows, macOS and Android releases.

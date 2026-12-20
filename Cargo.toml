@@ -6,9 +6,6 @@ resolver = "3"
 
 [patch.crates-io]
 gpui-shell = { path = "vendor/gpui-shell" }
-gpui-pd = { path = "../gpui-pd" }
-pd-runtime = { path = "../gpui-pd/crates/pd-runtime" }
-pd-engine-sys = { path = "../gpui-pd/crates/pd-engine-sys" }
 # 0.2.0 (675274a), with CoreBluetooth notification backpressure exposed to the host.
 ble-peripheral-rust = { path = "vendor/ble-peripheral-rust" }
 bluest = { git = "https://github.com/davehorner/bluest", rev = "ba8cdbc0d18a1db56fd02839667089b517898519" }

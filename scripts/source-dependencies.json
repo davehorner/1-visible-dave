@@ -1,8 +1,4 @@
 {
-  "gpui-pd": {
-    "repository": "https://github.com/davehorner/gpui-pd.git",
-    "revision": "d8e393d4cd563fe81b167c2442c4b5e2c125c7ec"
-  },
   "gpui-nightshade": {
     "repository": "https://github.com/davehorner/gpui-nightshade.git",
     "revision": "235a47044f8ca17f024084f22006918bfa5dd0a1"

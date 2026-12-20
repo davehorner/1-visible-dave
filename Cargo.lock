@@ -3132,9 +3132,9 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "e_midi"
-version = "0.5.1"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9595e8f6e564609e1bf3a6095f8597ec337ce26ee92f299a1a743d5794a867ba"
+checksum = "2dff3f3f30feaff87dc58989301915a2a8a891f261406a2f51ef8d0c8fa274cb"
 dependencies = [
  "anyhow",
  "cpal",
@@ -5242,6 +5242,8 @@ dependencies = [
 [[package]]
 name = "gpui-pd"
 version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6bad238fb53e61b46925c018d08313ceeb8827a5bb10819e48f1067fa3c0c9f"
 dependencies = [
  "console_error_panic_hook",
  "cpal",
@@ -9538,6 +9540,8 @@ dependencies = [
 [[package]]
 name = "pd-engine-sys"
 version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d6cb6008c4c44a71814be75923e779c1e6f906f9e94086884d91ea9ce4396ddf"
 dependencies = [
  "cc",
  "serde_json",
@@ -9546,6 +9550,8 @@ dependencies = [
 [[package]]
 name = "pd-runtime"
 version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0a6d48551183e3c49f91390fbeb5dfdd735c2c845dbb28d06efd786a7ea8544e"
 dependencies = [
  "pd-engine-sys",
  "serde",
