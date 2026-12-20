@@ -104,6 +104,7 @@ public final class MainActivity extends android.app.NativeActivity {
             && intent != null && intent.hasExtra("emidi-test")) {
             int action=intent.getIntExtra("emidi-test",0);
             intent.removeExtra("emidi-test");
+            if(action==246 && bleClient!=null){bleClient.testClockLoss();return;}
             networkTestCommand(action);
         }
     }

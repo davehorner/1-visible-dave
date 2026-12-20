@@ -23,6 +23,11 @@ final class BleClockClient {
     private long busySince;
     private String node,host;
     private int sequence;
+    private volatile long ignoreClockUntil;
+    void testClockLoss(){
+        ignoreClockUntil=SystemClock.elapsedRealtime()+12000;
+        android.util.Log.i("VisibleDaveBLE","Ignoring clock replies for 12 seconds");
+    }
     private final Map<Integer,Double> probes=new HashMap<>();
     private final int channel=new java.security.SecureRandom().nextInt();
     BleClockClient(MainActivity activity){this.activity=activity;}
@@ -85,7 +90,7 @@ final class BleClockClient {
         if(ByteBuffer.wrap(value).order(ByteOrder.LITTLE_ENDIAN).getInt(1)!=channel)return;
         if(value.length==19&&value[0]==6){
             ByteBuffer packet=ByteBuffer.wrap(value).order(ByteOrder.LITTLE_ENDIAN);int seq=packet.getShort(5)&65535;
-            Double t0=probes.remove(seq);if(t0==null||node==null)return;
+            Double t0=probes.remove(seq);if(t0==null||node==null||SystemClock.elapsedRealtime()<ignoreClockUntil)return;
             double t1=packet.getDouble(7),t2=t1+(packet.getInt(15)&0xffffffffL)/1000.;
             JSONObject pong=new JSONObject().put("type","pong").put("node",node).put("host",host).put("t0",t0).put("t1",t1).put("t2",t2);
             if(!MainActivity.bleWriteSession(pong.toString()))throw new IllegalStateException("Clock reply rejected");return;
