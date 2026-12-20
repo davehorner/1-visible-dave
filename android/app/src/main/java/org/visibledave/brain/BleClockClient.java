@@ -16,7 +16,7 @@ final class BleClockClient {
     private final Handler handler=new Handler(Looper.getMainLooper());
     private BluetoothLeScanner scanner;
     private BluetoothGatt gatt;
-    private BluetoothGattCharacteristic rx;
+    private BluetoothGattCharacteristic rx, readyRx;
     private final ArrayDeque<byte[]> frames=new ArrayDeque<>();
     private final ByteArrayOutputStream input=new ByteArrayOutputStream();
     private boolean stopped,busy,ready;
@@ -58,6 +58,7 @@ final class BleClockClient {
             if(stopped)return;if(result!=BluetoothGatt.GATT_SUCCESS)throw new IllegalStateException("BLE service discovery failed");
             BluetoothGattService service=connection.getService(BleClockServer.SERVICE);
             if(service==null)throw new IllegalStateException("Music service missing");
+            readyRx=service.getCharacteristic(UUID.fromString("770e3203-65ba-44cc-9e24-816dba9222c0"));
             rx=service.getCharacteristic(BleClockServer.RX);
             BluetoothGattCharacteristic tx=service.getCharacteristic(BleClockServer.TX);
             if(rx==null||tx==null||!connection.setCharacteristicNotification(tx,true))throw new IllegalStateException("Music characteristics unavailable");
@@ -97,7 +98,21 @@ final class BleClockClient {
     }catch(Exception e){handler.post(()->fail(e.getMessage()));}}
     void packet(String text){handler.post(()->{
         if(stopped||!ready)return;
-        try{JSONObject packet=new JSONObject(text);if("ping".equals(packet.optString("type"))){
+        try{JSONObject packet=new JSONObject(text);
+        // This optional characteristic also signals support for single-write readiness.
+        // Keep the original fragmented JSON path for older peripherals.
+        if(readyRx!=null && node!=null && "ready".equals(packet.optString("type"))){
+            int flags=packet.getInt("group") | (packet.has("application_ready")?128:0);
+            int delivery=packet.has("delivery_ms")?(int)Math.round(10*packet.getDouble("delivery_ms")):65535;
+            byte[] report=ByteBuffer.allocate(18).order(ByteOrder.LITTLE_ENDIAN)
+                .put((byte)9).putInt(channel).put((byte)flags)
+                .putShort((short)Math.round(100*packet.getDouble("rtt"))).putShort((short)delivery)
+                .putFloat((float)packet.getDouble("offset")).putInt((int)packet.optLong("application_ready",0)).array();
+            frames.removeIf(frame -> frame[0]==9);
+            frames.addFirst(report);
+            pump();return;
+        }
+        if("ping".equals(packet.optString("type"))){
             if(node==null){node=packet.getString("node");host=packet.getString("host");}
             else {int seq=++sequence&65535;frames.addFirst(ByteBuffer.allocate(7).order(ByteOrder.LITTLE_ENDIAN).put((byte)5).putInt(channel).putShort((short)seq).array());pump();return;}
         }}catch(Exception e){fail("Invalid outgoing session packet");return;}
@@ -109,8 +124,9 @@ final class BleClockClient {
         if(stopped||busy||!ready||frames.isEmpty())return;
         byte[] frame=frames.remove();
         if(frame.length==7&&frame[0]==5){synchronized(this){if(probes.size()>=16)probes.clear();probes.put(ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN).getShort(5)&65535,MainActivity.bleClockNow());}}
-        rx.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);rx.setValue(frame);
-        busy=true;busySince=SystemClock.elapsedRealtime();if(!gatt.writeCharacteristic(rx))throw new IllegalStateException("BLE write could not start");
+        BluetoothGattCharacteristic dest=frame[0]==9?readyRx:rx;
+        dest.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);dest.setValue(frame);
+        busy=true;busySince=SystemClock.elapsedRealtime();if(!gatt.writeCharacteristic(dest))throw new IllegalStateException("BLE write could not start");
     }catch(Exception e){fail(e.getMessage());}}
     private final Runnable poll=new Runnable(){public void run(){
         if(stopped)return;if(busy&&SystemClock.elapsedRealtime()-busySince>5000){fail("BLE write timed out");return;}

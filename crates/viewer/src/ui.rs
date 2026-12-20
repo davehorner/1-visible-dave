@@ -2,6 +2,9 @@
 mod script_editor;
 #[path="music_page.rs"]
 mod music_page;
+#[path="session_views.rs"]
+mod session_views;
+use session_views::Page;
 #[cfg(feature="pd-editor")]
 #[path="music_dock.rs"]
 mod music_dock;
@@ -44,6 +47,12 @@ impl RequestedView {
 }
 
 pub struct Viewer {
+    #[cfg(feature="pd-editor")]
+    pd_cue: Option<e_midi::session::ApplicationCue>,
+    #[cfg(feature="pd-editor")]
+    pd_pending: Option<(gpui_pd::playback::Playback, f64)>,
+    presentation_sync: session_views::PresentationSync,
+    pending_page: Option<Page>,
     #[cfg(feature="scan")]
     scan: Option<Entity<crate::scan::Chamber>>,
     #[cfg(feature="scan")]
@@ -278,6 +287,11 @@ impl Viewer {
             vu_monitor,
             #[cfg(feature="pd-editor")]
             vu_visible:false,
+            #[cfg(feature="pd-editor")]
+            pd_cue: None,
+            #[cfg(feature="pd-editor")]
+            pd_pending: None,
+            presentation_sync:Default::default(),pending_page:None,
             music_tree,music_tree_choice:None,music_queue:music_page::MusicQueue::default(),music_connection_key:String::new(),music_connection_events:0,
             requested_view: None,
             loading: false,
@@ -389,12 +403,22 @@ impl Viewer {
         }
         cx.spawn(async move |this, cx| {
             loop {
-                let Ok(poll_ms) = this.update(cx, |this, _| this.render_budget().frame_ms.min(50)) else { break; };
+                let Ok(poll_ms) = this.update(cx, |this, _| {
+                    #[cfg(feature="pd-editor")]
+                    if this.pd_workspace.is_some() && this.pd_cue.is_some() {return 8;}
+                    this.render_budget().frame_ms.min(50)
+                }) else { break; };
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(poll_ms))
                     .await;
                 if this
                     .update(cx, |this, cx| {
+                        this.poll_session_view(cx);
+                        #[cfg(all(feature="pd-editor",any(debug_assertions,feature="pd-timing"),not(target_family="wasm")))]
+                        {
+                            if pd_audit::pending(){cx.notify();}
+                            this.poll_probe();
+                        }
                         if this.music_mode || this.pd_mode {this.poll_music(cx);return;}
                         this.follow_requested_view(cx);
                         crate::touch::set_popup_open(gpui_kit::base::GlobalState::is_in_deferred_context(cx));
@@ -424,12 +448,15 @@ impl Viewer {
                                     this.last_interaction[i] = None;
                                 }
                                 if this.animate[i] {
-                                    let elapsed = this.animation_started[i].elapsed().as_secs_f32();
+                                    let (_,offset,source)=this.presentation_sync.phase[i]
+                                        .filter(|(at,_,_)| *at==this.animation_started[i])
+                                        .unwrap_or((this.animation_started[i],0.,i));
+                                    let elapsed = this.animation_started[i].elapsed().as_secs_f32()+offset;
                                     let phase = elapsed
-                                        / (crate::animation::TOUR_SECONDS * (1. + i as f32 * 0.17));
+                                        / (crate::animation::TOUR_SECONDS * (1. + source as f32 * 0.17));
                                     let mut camera = if this.cutaway_view && !this.dicom_mode {
                                         crate::animation::cutaway_tour(this.animation_bases[i], elapsed)
-                                    } else {crate::animation::tour(this.animation_bases[i], phase, i)};
+                                    } else {crate::animation::tour(this.animation_bases[i], phase, source)};
                                     if this.resuming[i] && elapsed < 2. {
                                         camera = this.camera_fit.unwrap().fit(camera,
                                             this.render_size[0] as f32 / this.render_size[1] as f32);
@@ -608,7 +635,7 @@ impl Viewer {
         self.requested_view = None;
         self.exploded_view = false;
         self.exploded_player=None;
-        self.start_music();
+        if !self.music.network_status().active { self.start_music(); }
         #[cfg(target_family = "wasm")]
         crate::web_recovery::set_view_url("demo");
         self.leave_dicom();
@@ -739,7 +766,7 @@ impl Viewer {
                 Model::All=>"scene",Model::Skin=>"skin",Model::Skull=>"skull",Model::Tissue=>"brain",Model::BrainMask=>"mask",Model::AtlasRegion(_)=>"tour",
             }});
         }
-        if self.busy || (self.preparing && !self.view_is_cached(RequestedView::Model(model,cutaway))) || (!self.dicom_mode && !self.exploded_view && self.model == model && self.cutaway_view == cutaway && self.mesh.is_some() && self.error.is_none()) { return; }
+        if self.busy || (self.preparing && !self.view_is_cached(RequestedView::Model(model,cutaway))) || (!self.dicom_mode && !self.exploded_view && self.model == model && self.cutaway_view == cutaway && self.mesh.is_some() && self.renderer.is_some() && self.error.is_none()) { return; }
         self.leave_dicom();
         self.exploded_view=false;
         self.exploded_player=None;
@@ -775,19 +802,10 @@ impl Viewer {
         let mut selected=0;
         #[cfg(any(target_family="wasm",target_os="android",all(feature="scripting",not(target_os="android"))))]
         tabs.push(Tab::new().label(if self.script_loading {"Loading demo"} else {"Demo"})
-            .on_click(cx.listener(|this,_,w,cx|this.start_demo(w,cx))));
-        let views=[
-            ("Scene",Some(RequestedView::Model(Model::All,false))),
-            ("Cutaway",Some(RequestedView::Model(Model::All,true))),
-            ("Exploded",Some(RequestedView::Exploded)),
-            ("Skin",Some(RequestedView::Model(Model::Skin,false))),
-            ("Skull",Some(RequestedView::Model(Model::Skull,false))),
-            ("Brain",Some(RequestedView::Model(Model::Tissue,false))),
-            ("Tour",Some(RequestedView::Model(Model::AtlasRegion(brain_viewer_core::atlas::ALL_NO_BROAD_TISSUE),false))),
-            ("DICOM",Some(RequestedView::Dicom)),
-            ("Editor",None),
-        ];
-        for (label,target) in views {
+            .on_click(cx.listener(|this,_,w,cx|this.choose_page(Page::Demo,w,cx))));
+        for page in Page::ALL[1..10].iter().copied() {
+            let label = page.label();
+            let target = page.target();
             let active=target.is_some_and(|target|self.requested_view.map_or_else(||match target {
                 RequestedView::Dicom=>self.dicom_mode,
                 RequestedView::Exploded=>self.exploded_view,
@@ -795,30 +813,18 @@ impl Viewer {
             },|pending|pending==target));
             if active && self.cinema.is_none()&&!self.music_mode&&!self.pd_mode {selected=tabs.len();}
             tabs.push(Tab::new().label(label).on_click(cx.listener(move |this,_,w,cx| {
-                this.music_mode=false;this.pd_mode=false;
-                if let Some(target)=target {this.request_view(target,cx);} else {this.story_set_editor(true,w,cx);}
+                this.choose_page(page,w,cx);
             })));
         }
         if self.music_mode {selected=tabs.len();}
-        tabs.push(Tab::new().label("Music").on_click(cx.listener(|this,_,window,cx|this.open_music(window,cx))));
+        tabs.push(Tab::new().label("Music").on_click(cx.listener(|this,_,window,cx|this.choose_page(Page::Music,window,cx))));
         #[cfg(feature="pd-editor")]
         {
             if self.pd_mode {selected=tabs.len();}
-            tabs.push(Tab::new().label("Pd").on_click(cx.listener(|this,_,window,cx|{
-                this.stop_cinema();this.music_mode=false;this.pd_mode=true;this.editor_mode=false;this.requested_view=None;
-                #[cfg(target_family="wasm")]
-                crate::web_recovery::set_view_url("pd");
-                this.select_music_panel(true,window,cx);
-                cx.notify();
-            })));
+            tabs.push(Tab::new().label("Pd").on_click(cx.listener(|this,_,w,cx|this.choose_page(Page::Pd,w,cx))));
         }
         #[cfg(feature="scan")]
-        tabs.push(Tab::new().label("Scan").on_click(cx.listener(|this,_,_,cx| {
-            this.stop_cinema();this.cancel_view_calculation();this.renderer=None;
-            #[cfg(target_family="wasm")]
-            crate::web_recovery::set_view_url("scan");
-            this.scan=Some(cx.new(crate::scan::Chamber::new));cx.notify();
-        })));
+        tabs.push(Tab::new().label("Scan").on_click(cx.listener(|this,_,w,cx|this.choose_page(Page::Scan,w,cx))));
         div().min_w_0().w_full().rounded_lg().bg(rgb(0x101d2e)).border_1().border_color(rgb(0x26364c))
             .child(TabBar::new("view-navigation").pill().small().menu(true)
                 .track_scroll(&self.view_nav_scroll).selected_index(selected).children(tabs))
@@ -2285,7 +2291,7 @@ impl Viewer {
             crate::touch::set_scene_input_enabled(false);
             return div().size_full().flex().flex_col().bg(rgb(0x080b0d))
                 .child(div().p_1().child(self.button("leave-scan","← Anatomy viewer",false)
-                    .on_click(cx.listener(|this,_,_,cx|this.request_view(RequestedView::Model(Model::All,false),cx)))))
+                    .on_click(cx.listener(|this,_,w,cx|this.choose_page(Page::Scene,w,cx)))))
                 .child(div().flex_1().min_h_0().child(scan));
         }
         #[cfg(target_family = "wasm")]
@@ -2770,6 +2776,18 @@ impl Viewer {
 
 impl Render for Viewer {
     fn render(&mut self,window:&mut Window,cx:&mut Context<Self>)->impl IntoElement{
+        if let Some(page) = self.pending_page.take() {
+            self.apply_page(page, window, cx);
+            // A late join packet can carry the page and its state together.
+            self.poll_session_view(cx);
+        }
+        #[cfg(feature="pd-editor")]
+        if self.pd_pending.is_some() {
+            self.ensure_pd_workspace(window,cx);
+            if let (Some((frame, at)), Some(clock)) = (self.pd_pending.take(), self.music.session_clock()) {
+                self.follow_pd(frame,clock.host_ms-at);
+            }
+        }
         let content=self.render_content(window,cx);
         let content=div().relative().size_full().child(content).when(self.ble_dialog,|view|view.child(self.ble_dialog(cx)));
         #[cfg(feature="pd-editor")]

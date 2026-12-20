@@ -94,6 +94,24 @@ impl Player {
         android_player().lock().unwrap().leave_network();
         self.sync();
     }
+    pub fn session_clock(&self) -> Option<e_midi::session::SessionClock> {
+        android_player().lock().unwrap().session_clock()
+    }
+    pub fn current_application(&self) -> Option<e_midi::session::ApplicationCue> {
+        android_player().lock().unwrap().current_application()
+    }
+    pub fn publish_snapshot(&self, revision: u64, data: String) -> bool {
+        android_player().lock().unwrap().publish_snapshot(revision, data)
+    }
+    pub fn take_snapshot(&self) -> Option<(e_midi::session::ApplicationCue, e_midi::session::ApplicationSnapshot)> {
+        android_player().lock().unwrap().take_snapshot()
+    }
+    pub fn take_application(&self) -> Option<e_midi::session::ApplicationCue> {
+        android_player().lock().unwrap().take_application()
+    }
+    pub fn publish_application(&self, schema: u32, value: u32, lead_ms: u32) -> anyhow::Result<e_midi::session::ApplicationCue> {
+        android_player().lock().unwrap().publish_application(schema, value, lead_ms)
+    }
     pub fn network_status(&self) -> e_midi::network::Status {
         android_player().lock().unwrap().network_status()
     }
@@ -197,7 +215,9 @@ pub extern "system" fn Java_org_visibledave_brain_MainActivity_networkTestComman
     command: i32,
 ) {
     #[cfg(feature="pd-editor")]
-    if (200..=228).contains(&command){crate::ui::pd_audit::request(command);return;}
+    if (200..=239).contains(&command){crate::ui::pd_audit::request(command);return;}
+    #[cfg(all(feature="pd-timing",feature="scan"))]
+    if (2800..=3200).contains(&command){crate::ui::pd_audit::request(command);return;}
     let mut p = android_player().lock().unwrap();
     match command {
         1 => p.start_network(e_midi::network::Options::host()),

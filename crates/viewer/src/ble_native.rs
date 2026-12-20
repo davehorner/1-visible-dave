@@ -16,6 +16,7 @@ use std::sync::{
 use uuid::Uuid;
 const SERVICE: Uuid = Uuid::from_u128(0x770e320065ba44cc9e24816dba9222c0);
 const RX: Uuid = Uuid::from_u128(0x770e320165ba44cc9e24816dba9222c0);
+const READY: Uuid = Uuid::from_u128(0x770e320365ba44cc9e24816dba9222c0);
 const TX: Uuid = Uuid::from_u128(0x770e320265ba44cc9e24816dba9222c0);
 static STATUS: Mutex<String> = Mutex::new(String::new());
 static DEVICES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
@@ -81,11 +82,11 @@ fn channel_frame(kind: u8, channel: u32) -> Vec<u8> {
 fn channel(frame: &[u8]) -> Option<u32> {
     (frame.len() >= 5).then(|| u32::from_le_bytes(frame[1..5].try_into().unwrap()))
 }
-fn frames(channel: u32, text: &str) -> Vec<Vec<u8>> {
+fn frames(channel: u32, text: &str, payload:usize) -> Vec<Vec<u8>> {
     let mut bytes = text.as_bytes().to_vec();
     bytes.push(b'\n');
     bytes
-        .chunks(15)
+        .chunks(payload)
         .map(|c| {
             let mut v = channel_frame(4, channel);
             v.extend(c);
@@ -202,7 +203,10 @@ pub fn scan(transport: e_midi::follower_transport::FollowerTransport) {
                     if identity.is_some(){sequence=sequence.wrapping_add(1);if probes.len()>=16{probes.clear();}probes.insert(sequence,transport.clock_now());let mut frame=channel_frame(5,channel_id);frame.extend(sequence.to_le_bytes());rx.write(&frame).await.map_err(|e|e.to_string())?;continue;}
                     identity=Some((packet["node"].as_str().ok_or("Missing BLE node")?.into(),packet["host"].as_str().ok_or("Missing BLE host")?.into()));
                 }
-                for frame in frames(channel_id,&text){rx.write(&frame).await.map_err(|e|e.to_string())?;}
+                // Use the negotiated GATT payload for timing reports. Serial
+                // 15-byte writes can otherwise delay controls for many intervals.
+                let payload=rx.max_write_len_async().await.unwrap_or(20).clamp(20,512)-5;
+                for frame in frames(channel_id,&text,payload){rx.write(&frame).await.map_err(|e|e.to_string())?;}
             }}
         }
         Ok(())
@@ -225,19 +229,17 @@ struct HostPeer {
     output: std::collections::VecDeque<Vec<u8>>,
     clocks: std::collections::VecDeque<(u16, f64)>,
     seen: std::time::Instant,
-    progress: std::time::Instant,
     bound: bool,
 }
 impl HostPeer {
     fn new(owner: String, host: &e_midi::peer_transport::PeerHost) -> Self {
         Self {
             owner,
-            transport: host.connect(),
+            transport: host.connect_with_local_clock_replies(),
             input: vec![],
             output: Default::default(),
             clocks: Default::default(),
             seen: std::time::Instant::now(),
-            progress: std::time::Instant::now() - std::time::Duration::from_secs(1),
             bound: false,
         }
     }
@@ -288,6 +290,7 @@ pub fn host(host: e_midi::peer_transport::PeerHost) {
         }
         if !*service_registered {
             peripheral.add_service(&Service{uuid:SERVICE,primary:true,characteristics:vec![
+                Characteristic{uuid:READY,properties:vec![P::Write],permissions:vec![A::Writeable],..Default::default()},
                 Characteristic{uuid:RX,properties:vec![P::Write],permissions:vec![A::Writeable],..Default::default()},
                 Characteristic{uuid:TX,properties:vec![P::Notify],..Default::default()},
             ]}).await.map_err(|e| e.to_string())?;
@@ -311,7 +314,9 @@ pub fn host(host: e_midi::peer_transport::PeerHost) {
                         peers.retain(|_,peer|peer.owner!=request.client);
                     }
                     E::WriteRequest{request,value,offset,responder}=>{
-                        let mut valid=request.characteristic==RX&&offset==0&&value.len()<=512;
+                        let compact = request.characteristic == READY && value.len() == 18 && value[0] == 9;
+                        let mut valid = offset == 0 && (compact ||
+                            (request.characteristic == RX && value.len() <= 512 && value.first() != Some(&9)));
                         if let Some(id)=channel(&value).filter(|_|valid) {
                             if value[0]==7&&value.len()==5 {
                                 if !peers.contains_key(&id)&&peers.len()<64 {
@@ -325,6 +330,18 @@ pub fn host(host: e_midi::peer_transport::PeerHost) {
                                     peer.seen=std::time::Instant::now();
                                     match value[0] {
                                         7 if value.len()==5=>{},
+                                        9 if compact && peer.bound => {
+                                            let flags = value[5];
+                                            let rtt = u16::from_le_bytes(value[6..8].try_into().unwrap());
+                                            let delivery = u16::from_le_bytes(value[8..10].try_into().unwrap());
+                                            let offset = f32::from_le_bytes(value[10..14].try_into().unwrap());
+                                            let token = u32::from_le_bytes(value[14..18].try_into().unwrap());
+                                            valid = offset.is_finite() && peer.transport.report_ready(
+                                                f64::from(rtt)/100., f64::from(offset), flags & 0x7f,
+                                                (delivery != u16::MAX).then_some(f64::from(delivery)/10.),
+                                                (flags & 0x80 != 0).then_some(token),
+                                            ).is_ok();
+                                        }
                                         5 if value.len()==7=>{
                                             if peer.clocks.len()<4 {
                                                 peer.clocks.push_back((u16::from_le_bytes(value[5..7].try_into().unwrap()),peer.transport.clock_now()));
@@ -371,10 +388,10 @@ pub fn host(host: e_midi::peer_transport::PeerHost) {
                     if let Ok(text)=peer.transport.try_receive() {
                         let packet:serde_json::Value=serde_json::from_str(&text).map_err(|e|e.to_string())?;
                         let kind=packet["type"].as_str().unwrap_or("");
-                        let skip=kind=="pong"||(kind=="announce"&&peer.bound)||(kind=="progress"&&peer.progress.elapsed()<std::time::Duration::from_secs(1));
+                        let skip=kind=="announce"&&peer.bound;
                         if !skip {
-                            if kind=="progress"{peer.progress=std::time::Instant::now();}
-                            peer.output.extend(frames(id,&text));
+                            log::debug!("BLE sending {kind} ({} bytes)",text.len());
+                            peer.output.extend(frames(id,&text,15));
                         }
                     }
                 }

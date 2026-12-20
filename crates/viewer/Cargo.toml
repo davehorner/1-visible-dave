@@ -8,7 +8,8 @@ default = ["scan", "scripting", "ble", "pd-editor"]
 ble = ["dep:bluest", "dep:ble-peripheral-rust", "dep:tokio", "dep:futures-util", "dep:uuid"]
 pd = ["e_midi/pd", "dep:e_midi"]
 pd-editor = ["pd", "dep:gpui-pd"]
-scan = ["dep:gpui-nightshade", "dep:nightshade-render", "dep:nalgebra-glm", "dep:earcutr", "dep:rapier3d", "dep:ab_glyph"]
+pd-timing = ["pd-editor", "gpui-pd/pd-timing"]
+scan = ["dep:libm", "dep:gpui-nightshade", "dep:nightshade-render", "dep:nalgebra-glm", "dep:earcutr", "dep:rapier3d", "dep:ab_glyph"]
 # Windows builds are portable by default; opt in to Bonjour discovery.
 bonjour = ["e_midi/zeroconf-discovery"]
 scripting = ["dep:gpui-shell"]
@@ -21,12 +22,14 @@ path = "src/main.rs"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-gpui-pd = { version = "=0.1.7", optional = true }
+gpui-pd = { version = "=0.1.8", optional = true }
 gpui-nightshade = { path = "../../../gpui-nightshade/crates/gpui-nightshade", optional = true }
 nightshade-render = { path = "../../../gpui-nightshade/upstream/nightshade/crates/plugins/describe/nightshade-render", optional = true }
 nalgebra-glm = { version = "0.21", optional = true }
 pollster = "1.0"
 serde_json = "1"
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
 earcutr = { version = "0.5", optional = true }
@@ -42,6 +45,7 @@ anyhow = "1"
 log = "0.4"
 web-time = "1"
 ab_glyph = { version = "0.2.33", optional = true }
+libm = { version = "0.2", optional = true }
 rapier3d = { version = "0.30", features = ["enhanced-determinism"], optional = true }
 
 [build-dependencies]
@@ -89,5 +93,5 @@ jni = "0.22"
 nokhwa = { version = "0.10.11", features = ["input-native"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-gpui-pd = { version = "=0.1.7", optional = true, features = ["native-host"] }
+gpui-pd = { version = "=0.1.8", optional = true, features = ["native-host"] }
 if-addrs = "0.16"

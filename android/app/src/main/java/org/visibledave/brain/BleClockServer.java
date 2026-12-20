@@ -36,6 +36,7 @@ final class BleClockServer {
         final ArrayDeque<Probe> clocks=new ArrayDeque<>();
         long seen=SystemClock.elapsedRealtime(),progress;
         boolean bound;
+        String waitingSnapshot;
         Peer(BluetoothDevice device,int channel){this.device=device;this.channel=channel;key=key(device,channel);}
     }
     private static String key(BluetoothDevice device,int channel){return device.getAddress()+":"+Integer.toUnsignedString(channel);}
@@ -155,6 +156,11 @@ final class BleClockServer {
         for(Peer peer:new ArrayList<>(peers.values()))if(now-peer.seen>10000)remove(peer.key);
         for(int i=0;i<Math.min(4,order.size());i++){
             String key=order.removeFirst();order.addLast(key);Peer peer=peers.get(key);
+            if(peer!=null&&peer.output.isEmpty()&&peer.waitingSnapshot!=null){
+                String waiting=peer.waitingSnapshot;
+                peer.waitingSnapshot=null;
+                packet(key,waiting);
+            }
             if(peer!=null&&peer.output.size()<32)MainActivity.blePeerPoll(key);
         }
         if(busy&&now-busySince>5000){
@@ -166,7 +172,17 @@ final class BleClockServer {
     void packet(String key,String text){
         Peer peer=peers.get(key);if(stopped||peer==null)return;
         try{
-            String type=new org.json.JSONObject(text).optString("type");
+            org.json.JSONObject packet=new org.json.JSONObject(text);
+            String type=packet.optString("type");
+            // Keep only the newest complete checkpoint behind in-flight fragments.
+            // A new page selection invalidates a pending checkpoint for the old page.
+            if("application".equals(type)){
+                peer.waitingSnapshot=null;
+                if(packet.has("snapshot")&&!peer.output.isEmpty()){
+                    peer.waitingSnapshot=text;
+                    return;
+                }
+            }
             if("announce".equals(type)&&!peer.bound)trace("Announce channel "+Integer.toUnsignedString(peer.channel));
             if("pong".equals(type)||("announce".equals(type)&&peer.bound))return;
             if("progress".equals(type)){long now=SystemClock.elapsedRealtime();if(now-peer.progress<1000)return;peer.progress=now;}

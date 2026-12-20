@@ -133,7 +133,27 @@ public final class MainActivity extends android.app.NativeActivity {
     public static int referenceStatus(int index){return index>=0&&index<4?referenceStatuses.get(index):0;}
     public static int takeReferencePrepared(){return referencePrepared.getAndSet(0);}
     public static int takeReferenceStart(){return referenceStart.getAndSet(0);}
+    private static final double[] videoSeconds = new double[2];
+    private static final long[] videoAt = new long[2];
+    private static final boolean[] videoPlaying = new boolean[2];
+    public static synchronized boolean referencePlaying(int index) {
+        return index>=0 && index<2 && videoPlaying[index]
+            && android.os.SystemClock.elapsedRealtime()-videoAt[index]<1000;
+    }
+    public static synchronized double referencePosition(int index) {
+        if(index<0 || index>=2 || videoAt[index]==0)return -1;
+        long age=android.os.SystemClock.elapsedRealtime()-videoAt[index];
+        return age>2000 ? -1 : videoSeconds[index]+(videoPlaying[index]?age/1000.0:0);
+    }
     public final class ReferenceBridge {
+        @android.webkit.JavascriptInterface public void position(int index,double seconds,boolean playing) {
+            if(index<0 || index>=2 || !Double.isFinite(seconds) || seconds<0)return;
+            synchronized(MainActivity.class){
+                videoSeconds[index]=seconds;
+                videoAt[index]=android.os.SystemClock.elapsedRealtime();
+                videoPlaying[index]=playing;
+            }
+        }
         @android.webkit.JavascriptInterface public void prepared(int index){if(index>=0&&index<2)referencePrepared.set(index+1);}
         @android.webkit.JavascriptInterface public void started(int index){if(index>=0&&index<2)referenceStart.set(index+1);}
         @android.webkit.JavascriptInterface public void status(int index,int status){if(index>=0&&index<4)referenceStatuses.set(index,status);}

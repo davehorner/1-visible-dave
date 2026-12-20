@@ -1,8 +1,24 @@
 <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}iframe{position:absolute;border:0;pointer-events:none;transform-origin:0 0}</style></head><body><script>
 'use strict';
 const frames=new Map();
+window.referencePlaying=index=>frames.get(index)?.contentWindow.referencePlaying?.()??false;
+// Keep the fallback for this WebView's lifetime so the wall players don't
+// immediately compete for decoders again as soon as the main video recovers.
+let shareDecoders=false;
+window.referenceBuffering=()=>{shareDecoders=true;};
+function playbackSurfaces(updates){
+ if(!shareDecoders)return updates;
+ return updates.map(u=>{
+  if(u.index>=2)return {...u,visible:false};
+  if(!u.visible||!u.state.running||u.state.ready)return u;
+  const wall=updates.find(w=>w.index===u.index+2);
+  if(!wall?.visible||!wall.state.ready||!wall.state.picture)return u;
+  const {picture,occlusion,active}=wall.state;
+  return {...wall,index:u.index,state:{...u.state,ready:true,picture,occlusion,active}};
+ });
+}
 window.referenceUpdate=function(updates){
- for(const u of updates){
+ for(const u of playbackSurfaces(updates)){
   let frame=frames.get(u.index);
   if(!frame){
    if(!u.visible)continue;

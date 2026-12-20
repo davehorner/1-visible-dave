@@ -1266,6 +1266,7 @@ dependencies = [
  "android-activity",
  "android_logger",
  "anyhow",
+ "base64 0.22.1",
  "ble-peripheral-rust",
  "bluest",
  "brain-viewer-core",
@@ -1285,11 +1286,13 @@ dependencies = [
  "image",
  "jni 0.22.5",
  "js-sys",
+ "libm",
  "log",
  "nalgebra-glm",
  "nightshade-render",
  "nokhwa",
  "pollster 1.0.3",
+ "postcard",
  "qrcode",
  "rapier3d",
  "rqrr",
@@ -3128,8 +3131,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 [[package]]
 name = "e_midi"
 version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "71507930e64a0878f5375edf69ef9b62ebaf5c1b83fbfd418f9a457619b95cb9"
+source = "git+https://github.com/davehorner/e_midi.git?rev=514507c368fe06644cb904e920e3a4e21ffcf4d3#514507c368fe06644cb904e920e3a4e21ffcf4d3"
 dependencies = [
  "anyhow",
  "cpal",
@@ -3153,8 +3155,7 @@ dependencies = [
 [[package]]
 name = "e_midi_shared"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a393cd657c430de9e37e07bc5245cbec07ce4561bf523ff9fbcaece13612cbae"
+source = "git+https://github.com/davehorner/e_midi.git?rev=514507c368fe06644cb904e920e3a4e21ffcf4d3#514507c368fe06644cb904e920e3a4e21ffcf4d3"
 dependencies = [
  "iceoryx2",
  "midly",
@@ -5236,7 +5237,7 @@ dependencies = [
 
 [[package]]
 name = "gpui-pd"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "console_error_panic_hook",
  "cpal",
@@ -9532,7 +9533,7 @@ dependencies = [
 
 [[package]]
 name = "pd-engine-sys"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cc",
  "serde_json",
@@ -9540,7 +9541,7 @@ dependencies = [
 
 [[package]]
 name = "pd-runtime"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "pd-engine-sys",
  "serde",

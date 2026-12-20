@@ -15,18 +15,6 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def prepare_pd_audio(verify_only):
-    checkout = ROOT.parent / 'gpui-pd'
-    patch = ROOT / 'vendor/patches/gpui-pd-audio-retry.patch'
-    applied = subprocess.run(['git', 'apply', '--reverse', '--check', str(patch)], cwd=checkout, capture_output=True)
-    if applied.returncode == 0:
-        return
-    run('git', 'apply', '--check', str(patch), cwd=checkout)
-    if verify_only:
-        raise SystemExit('Pd audio retry patch has not been applied')
-    run('git', 'apply', str(patch), cwd=checkout)
-
-
 def prepare_nightshade(verify_only):
     sdk = ROOT.parent / 'gpui-nightshade'
     checkout = sdk / 'upstream/nightshade'
@@ -88,7 +76,6 @@ def prepare(verify_only=False):
             raise SystemExit(f'{name}: expected {pin["revision"]}, found {revision}; update the checkout or pin explicitly')
         print(f'{name}: {revision}', flush=True)
 
-    prepare_pd_audio(verify_only)
     prepare_nightshade(verify_only)
     # Presentation-only depth access used for wall video occlusion.
     for checkout, filename in [

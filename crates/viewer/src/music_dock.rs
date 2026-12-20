@@ -73,7 +73,7 @@ impl Viewer{
             .when(!self.pd_mode,|page|page.child(self.view_navigation(cx)))
             .when(self.pd_mode,|page|page.child(div().flex().items_center().flex_shrink_0()
                 .child(div().flex_1().child(self.pd_workspace.as_ref().unwrap().read(cx).menu_bar()))
-                .child(self.button("pd-back-to-app","Back to app",false).on_click(cx.listener(|this,_,window,cx|this.open_music(window,cx))))))
+                .child(self.button("pd-back-to-app","Back to app",false).on_click(cx.listener(|this,_,window,cx|this.choose_page(Page::Music,window,cx))))))
             .child(div().flex_1().min_h_0().child(self.music_dock.as_ref().unwrap().area.clone()))
     }
     pub(super) fn ensure_pd_workspace(&mut self,window:&mut Window,cx:&mut Context<Self>){
@@ -149,27 +149,8 @@ impl Viewer{
     }
     fn pd_view(&mut self,view:&str,window:&mut Window,cx:&mut Context<Self>){
         if view=="vu-monitor"{self.vu_visible=!self.vu_visible;self.refresh_pd_view_menu(cx);self.poll_vu(cx);cx.notify();return;}
-        if view=="music"{self.open_music(window,cx);return;}
-        if view=="pd"{self.select_music_panel(true,window,cx);return;}
-        if view=="demo"{self.start_demo(window,cx);return;}
-        self.pd_mode=false;self.music_mode=false;
-        #[cfg(feature="scan")]
-        if view=="scan" {
-            self.stop_cinema();self.cancel_view_calculation();self.renderer=None;
-            gpui_pd::set_active(false);
-            self.scan=Some(cx.new(crate::scan::Chamber::new));
-            #[cfg(target_family="wasm")]
-            crate::web_recovery::set_view_url("scan");
-            cx.notify();return;
+        if let Some(page) = Page::ALL.into_iter().find(|p| p.label().eq_ignore_ascii_case(view)) {
+            self.choose_page(page,window,cx);
         }
-        if view=="editor"{self.story_set_editor(true,window,cx);return;}
-        let target=match view{
-            "cutaway"=>RequestedView::Model(Model::All,true),"exploded"=>RequestedView::Exploded,
-            "skin"=>RequestedView::Model(Model::Skin,false),"skull"=>RequestedView::Model(Model::Skull,false),
-            "brain"=>RequestedView::Model(Model::Tissue,false),"dicom"=>RequestedView::Dicom,
-            "tour"=>RequestedView::Model(Model::AtlasRegion(brain_viewer_core::atlas::ALL_NO_BROAD_TISSUE),false),
-            _=>RequestedView::Model(Model::All,false)
-        };
-        self.request_view(target,cx);cx.notify();
     }
 }

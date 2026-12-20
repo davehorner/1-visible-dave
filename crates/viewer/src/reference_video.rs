@@ -8,7 +8,18 @@ use std::{
 use web_time::Instant;
 pub const IDS: [&str; 2] = ["IXRrc9gljB0", "RFglU47Mxyg"];
 const PAGE: &str = include_str!("../../../web/reference-player.html");
+// Local to this viewer process. Survives Scan page recreation, never serialized.
+static SPEAKER_OFFSET_MS: std::sync::atomic::AtomicI16 = std::sync::atomic::AtomicI16::new(0);
+fn speaker_offset() -> i16 { SPEAKER_OFFSET_MS.load(Ordering::Relaxed) }
+fn set_speaker_offset(ms:i16) { SPEAKER_OFFSET_MS.store(ms.clamp(-200,200),Ordering::Relaxed); }
+fn follower_position(seconds:f64, advancing:bool, offset:i16)->f64 {
+    if advancing { (seconds+f64::from(offset)/1000.).max(0.) } else { seconds }
+}
 static TIMELINES: std::sync::Mutex<[Option<serde_json::Value>;2]> = std::sync::Mutex::new([None,None]);
+#[cfg(feature="pd-timing")]
+pub(crate) fn audit_players()->[Option<serde_json::Value>;2] {
+    TIMELINES.lock().unwrap().clone()
+}
 static AUDIO_READY: AtomicUsize = AtomicUsize::new(0);
 static USER_START: AtomicUsize = AtomicUsize::new(0);
 static STATUS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
@@ -41,7 +52,7 @@ pub fn take_scroll() -> f32 {
         std::mem::take(&mut *SCROLL.lock().unwrap())
     }
 }
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
 enum Scope {All,Dicom,Censored}
 impl Scope {
     fn wall(self)->bool {self==Self::All}
@@ -85,13 +96,201 @@ fn shuffle_target(slots: [usize;2], active: usize, visible: [bool;3], available:
         .or_else(||candidates.into_iter().find(|&i|available[i] && slots[i]<3))
         .map(|i|slots[i])
 }
+#[derive(Clone,serde::Serialize,serde::Deserialize)]
+pub(crate) struct VideoSnapshot {
+    enabled:bool, running:bool, active:usize, slots:[usize;2], scope:Scope,
+    positions:[Option<f64>;2],
+    #[serde(skip)]
+    pub(crate) fade_ms:Option<(u16,u16)>,
+    #[serde(skip)]
+    pub(crate) prime:bool,
+    #[cfg(feature="pd-timing")]
+    #[serde(skip)]
+    pub(crate) chirp: Option<(u32,u16)>,
+    #[serde(skip)]
+    pub(crate) prepare_id:Option<u32>,
+}
+
+#[cfg(target_os="android")]
+fn source_playing(index:usize)->bool {
+    gpui_mobile::android::jni::with_env(|env| {
+        let c=gpui_mobile::android::jni::find_app_class(env,"org.visibledave.brain.MainActivity")?;
+        env.call_static_method(&c,jni::jni_str!("referencePlaying"),jni::jni_sig!("(I)Z"),
+            &[jni::objects::JValue::Int(index as i32)]).and_then(|v|v.z()).map_err(|e|e.to_string())
+    }).unwrap_or(false)
+}
+#[cfg(not(target_os="android"))]
+fn source_playing(index:usize)->bool {
+    TIMELINES.lock().unwrap()[index].as_ref().is_some_and(|s|s["running"]==true)
+}
+impl VideoSnapshot {
+    pub(crate) fn acknowledgement(&self,age:f64)->Option<u32> {
+        let token=self.prepare_id?;
+        if self.active>1 || !self.enabled || !self.scope.playback(self.running) {return None;}
+        let next=if self.prime {self.active}else{self.active^1};
+        let target=follower_position(self.positions[next]?+age,true,speaker_offset());
+        let error=(sampled_position(next)?-target).abs();
+        (error<0.15 && source_playing(next)).then_some(token)
+    }
+}
+
+static NEXT_HANDOFF:std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(1);
+
+#[cfg(target_os="android")]
+fn sampled_position(index:usize)->Option<f64>{
+    gpui_mobile::android::jni::with_env(|env| {
+        let c=gpui_mobile::android::jni::find_app_class(env,"org.visibledave.brain.MainActivity")?;
+        env.call_static_method(&c,jni::jni_str!("referencePosition"),jni::jni_sig!("(I)D"),
+            &[jni::objects::JValue::Int(index as i32)]).and_then(|v|v.d()).map_err(|e|e.to_string())
+    }).ok().filter(|t|*t>=0.)
+}
+#[cfg(not(target_os="android"))]
+fn sampled_position(index:usize)->Option<f64>{
+    let times=TIMELINES.lock().ok()?;
+    let source=times[index].as_ref()?;
+    let now=web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).ok()?.as_secs_f64();
+    let age=now-source["stamp"].as_f64()?/1000.;
+    if age.abs()>2. {return None;}
+    Some(source["time"].as_f64()? + if source["running"].as_bool()? {age.max(0.)} else {0.})
+}
+
+// Add 8 ms per millisecond of worst-peer RTT, up to one extra second.
+// The lead-in covers four snapshot periods plus the same network allowance.
+fn fade_duration_ms(rtt:f64)->u16 {
+    2000+(rtt*8.).round().clamp(0.,1000.) as u16
+}
+fn fade_window_ms(duration:u16)->u16 { duration*2-400 }
+
+// The commit is sent immediately. Keep a full snapshot interval plus two
+// round trips for a missed packet, without paying the preparation cost again.
+fn committed_phase(duration:u16, acknowledged:bool)->f32 {
+    let lead = if acknowledged { 420 + (duration-2000)/4 } else { 800 };
+    f32::from(duration-400-lead)/1000.
+}
+
+impl ReferenceVideo {
+    pub(crate) fn transition(&self)->(bool,usize,Option<u32>,bool) {
+        (self.running,self.active,self.waiting.map(|(id,_)|id),self.fade_start.is_some())
+    }
+    pub(crate) fn session_snapshot(&self,rtt:Option<f64>,ack:Option<u32>)->VideoSnapshot {
+        self.last_snapshot.set(rtt.map(|rtt|(Instant::now(),fade_duration_ms(rtt),ack)));
+        self.snapshot()
+    }
+    #[cfg(feature="pd-timing")]
+    pub(crate) fn calibrate(&mut self, action:i32, cx:&mut Context<Self>) {
+        // The opt-in microphone controller updates the next media target
+        // while playing. Never start a chirp on top of the music.
+        if self.running && !(2800..=3200).contains(&action) { return; }
+        if action == 245 {
+            let id = NEXT_HANDOFF.fetch_add(1,Ordering::Relaxed);
+            self.chirp = Some((id, Instant::now()+Duration::from_millis(1800), false));
+            self.configure(cx);
+            cx.notify();
+        } else if (1800..=2200).contains(&action) {
+            self.trim_ms = (action-2000) as i16;
+        } else if (2800..=3200).contains(&action) {
+            set_speaker_offset((action-3000) as i16);
+            cx.notify();
+        }
+    }
+    #[cfg(feature="pd-timing")]
+    pub(crate) fn trim(&self) -> i16 { self.trim_ms }
+    #[cfg(feature="pd-timing")]
+    pub(crate) fn media_trim(&self) -> i16 { speaker_offset() }
+    pub(crate) fn next_track(&mut self,cx:&mut Context<Self>) {
+        self.enabled=true;
+        if self.running {
+            if self.pending.is_some(){return;}
+            self.pending=Some(self.active^1);
+        } else {self.active^=1;}
+        self.fade_start=None;
+        self.waiting=None;
+        self.next_turn=self.clock.elapsed().as_secs_f32()+24.;
+        self.configure(cx);
+        cx.notify();
+    }
+    // A start prepares the selected source. A track change prepares its sibling.
+    fn begin_playback(&mut self) {
+        self.fade_start=None;
+        self.priming=self.running && self.scope.playback(true) &&
+            self.last_snapshot.get().is_some_and(|(at,_,_)|at.elapsed()<Duration::from_secs(2));
+        self.pending=self.priming.then_some(self.active);
+        self.waiting=self.priming.then(||(
+            NEXT_HANDOFF.fetch_add(1,Ordering::Relaxed),self.clock.elapsed().as_secs_f32()));
+    }
+    pub(crate) fn toggle_playback(&mut self, cx: &mut Context<Self>) {
+        self.enabled = true;
+        self.running = !self.running;
+        self.begin_playback();
+        self.next_turn = self.clock.elapsed().as_secs_f32() + 24.;
+        self.configure(cx);
+        #[cfg(target_family = "wasm")]
+        web::gesture_start(self.active as u32, self.running);
+        cx.notify();
+    }
+    pub(crate) fn snapshot(&self)->VideoSnapshot {
+        VideoSnapshot {enabled:self.enabled,running:self.running,active:self.active,slots:self.slots,
+            #[cfg(feature="pd-timing")]
+            chirp:self.chirp.and_then(|(id,at,remote)| {
+                let remaining = at.checked_duration_since(Instant::now())?.as_millis();
+                (!remote && !self.running && remaining>100)
+                    .then_some((id, (remaining as u16).saturating_add_signed(-self.trim_ms)))
+            }),
+            prime:self.priming,prepare_id:self.waiting.filter(|_|self.pending.is_some()).map(|(id,_)|id),
+            scope:self.scope,positions:std::array::from_fn(sampled_position),
+            fade_ms:self.fade_start.filter(|_|self.running).and_then(|(start,duration)|{
+                let elapsed=((self.clock.elapsed().as_secs_f32()-start)*1000.) as u16;
+                (elapsed<fade_window_ms(duration)).then_some((elapsed,duration))
+            })}
+    }
+    pub(crate) fn follow(&mut self,s:VideoSnapshot,age:f32,cx:&mut Context<Self>) {
+        if s.active>=2 || s.slots.iter().any(|&slot|slot>=3) || s.slots[0]==s.slots[1] {return;}
+        #[cfg(feature="pd-timing")]
+        {
+            self.chirp = s.chirp.and_then(|(id,ms)| {
+                let delay = f32::from(ms)/1000. - age;
+                (!s.running && (0.05..=2.1).contains(&delay)).then(||
+                    (id, Instant::now()+Duration::from_secs_f32(delay), true))
+            });
+        }
+        self.enabled=s.enabled;
+        self.running=s.running;
+        self.priming=s.prime;
+        self.active=s.active;
+        self.waiting=None;
+        self.fade_start=s.fade_ms.map(|(ms,duration)|(self.clock.elapsed().as_secs_f32()-ms as f32/1000.-age,duration));
+        self.pending=None;
+        self.scope=s.scope;
+        if self.slots!=s.slots {self.slots=s.slots;self.shuffle_revision+=1;}
+        let now=self.clock.elapsed().as_secs_f32();
+        self.next_move=now+16.;
+        self.next_turn=now+24.;
+        for (i,player) in self.players.iter().enumerate(){
+            player.update(cx,|p,_|{
+                p.session_time=s.positions[i].filter(|v|v.is_finite()&&*v>=0.).map(|t|
+                    (Instant::now(),t+if s.scope.playback(s.running){age as f64}else{0.}));
+            });
+        }
+        self.configure(cx);
+        cx.notify();
+    }
+}
+
 pub struct ReferenceVideo {
     players: [Entity<VideoSurface>; 2],
     mirrors: [Entity<VideoSurface>; 2],
     pub enabled: bool,
     running: bool,
     active: usize,
+    priming:bool,
+    #[cfg(feature="pd-timing")]
+    chirp: Option<(u32,Instant,bool)>,
+    #[cfg(feature="pd-timing")]
+    trim_ms: i16,
     pending: Option<usize>,
+    last_snapshot:std::cell::Cell<Option<(Instant,u16,Option<u32>)>>,
+    waiting:Option<(u32,f32)>,
+    fade_start:Option<(f32,u16)>,
     slots: [usize; 2],
     scope:Scope,
     shuffle_revision: u64,
@@ -110,7 +309,7 @@ impl ReferenceVideo {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(250))
+                    .timer(Duration::from_millis(80))
                     .await;
                 if this
                     .update(cx, |this, cx| {
@@ -121,6 +320,7 @@ impl ReferenceVideo {
                             this.enabled = true;
                             this.running = true;
                             this.active = (event - 1).min(1);
+                            this.begin_playback();
                             this.next_turn = now + 24.;
                             changed = true;
                         }
@@ -131,11 +331,32 @@ impl ReferenceVideo {
                             changed = true;
                         }
                         if let Some(target)=this.pending {
-                            if this.players[target].read(cx).failed {this.pending=None;changed=true;}
-                            else if take_prepared()==target+1 && this.scope.playback(this.running) {this.active=target;this.pending=None;this.next_turn=now+24.;changed=true;}
+                            if this.players[target].read(cx).failed {
+                                this.pending=None;this.priming=false;this.waiting=None;changed=true;
+                            } else if this.scope.playback(this.running) {
+                                let session=this.last_snapshot.get().filter(|(at,_,_)|at.elapsed()<Duration::from_secs(2));
+                                let prepared=take_prepared()==target+1 && !this.priming;
+                                if prepared && session.is_some() && this.waiting.is_none(){
+                                    this.waiting=Some((NEXT_HANDOFF.fetch_add(1,Ordering::Relaxed),now));
+                                }
+                                let ack=session.and_then(|(_,_,ack)|ack);
+                                let commit=this.waiting.is_some_and(|(id,since)|(ack==Some(id)&&(!this.priming||source_playing(target)))||now-since>=3.);
+                                if commit || (prepared && session.is_none()) {
+                                    this.active=target;this.pending=None;this.priming=false;
+                                    let acknowledged=this.waiting.is_some_and(|(id,_)|ack==Some(id));
+                                    // Freeze the duration for both players until the next handoff.
+                                    this.fade_start=session.map(|(_,duration,_)|{
+                                        (now-committed_phase(duration,acknowledged),duration)
+                                    });
+                                    this.waiting=None;
+                                    this.next_turn=now+24.;changed=true;
+                                }
+                            }
                         }
                         if this.enabled && this.scope.playback(this.running) && this.pending.is_none() && now >= this.next_turn {
                             this.pending=Some(this.active^1);
+                            this.waiting=None;
+                            this.fade_start=None;
                             this.next_turn = now + 22. + (random(&mut this.rng) % 14) as f32;
                             changed = true;
                         }
@@ -162,7 +383,15 @@ impl ReferenceVideo {
             enabled: true,
             running: false,
             active: 0,
+            priming:false,
+            #[cfg(feature="pd-timing")]
+            chirp: None,
+            #[cfg(feature="pd-timing")]
+            trim_ms: 0,
             pending: None,
+            fade_start:None,
+            last_snapshot:std::cell::Cell::new(None),
+            waiting:None,
             slots: [1, 0],
             scope:Scope::All,
             shuffle_revision: 0,
@@ -177,13 +406,20 @@ impl ReferenceVideo {
         for i in 0..2 { self.mirrors[i].update(cx, |p, _| { p.occlusion = mask.clone(); p.wall = true; p.projection = projections[i]; p.image_size = image_size; p.running=self.enabled&&self.scope.playback(self.running); p.selected=i==self.active; p.session_active=self.scope.wall(); }); }
     }
     fn configure(&mut self, cx: &mut Context<Self>) {
+        let fade=self.fade_start.map(|(start,duration)|(Instant::now(),self.clock.elapsed().as_secs_f32()-start,duration));
         for i in 0..2 {
             self.players[i].update(cx, |p, cx| {
                 p.running = self.enabled && self.scope.playback(self.running);
                 p.session_active=self.scope!=Scope::Censored;
                 if !p.session_active {p.host.hide();}
                 p.audible = i == self.active;
-                p.preparing = self.pending==Some(i);
+                p.preparing = !self.priming && self.pending==Some(i);
+                // Decode both sources in parallel. The start acknowledgement
+                // still waits only for the selected source.
+                p.priming=self.priming;
+                #[cfg(feature="pd-timing")]
+                { p.chirp = self.chirp.filter(|_| i==0 && !self.running); }
+                p.fade=fade;
                 p.parked = self.slots[i] < 3 && !self.visible_axes[self.slots[i]];
                 cx.notify();
             });
@@ -259,7 +495,7 @@ impl Render for ReferenceVideo {
                     menu = menu.item(PopupMenuItem::new(label).checked(scope == value)
                         .on_click(move |_, _, cx| {
                             let _ = weak.update(cx, |this, cx| {
-                                this.scope = value;this.pending=None;
+                                this.scope = value;this.pending=None;this.priming=false;this.waiting=None;
                                 this.reshuffle(cx);
                             });
                         }));
@@ -282,21 +518,14 @@ impl Render for ReferenceVideo {
                     .child(
                         Button::new("reference-play")
                             .disabled(self.is_censored())
-                            .label(if self.is_censored() {"Censored"}else if self.running {
+                            .label(if self.is_censored() {"Censored"}else if self.priming {"Cancel start"}else if self.running {
                                 "Pause videos"
                             } else {
                                 "Play videos"
                             })
                             .small()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.enabled = true;
-                                this.running = !this.running;
-                                this.pending=None;
-                                this.next_turn = this.clock.elapsed().as_secs_f32() + 24.;
-                                this.configure(cx);
-                                #[cfg(target_family = "wasm")]
-                                web::gesture_start(this.active as u32, this.running);
-                                cx.notify();
+                                this.toggle_playback(cx);
                             })),
                     )
                     .child(
@@ -306,23 +535,29 @@ impl Render for ReferenceVideo {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.enabled = false;
                                 this.running = false;
-                                this.pending=None;
+                                this.pending=None;this.priming=false;this.waiting=None;
                                 this.configure(cx);
                                 this.hide(cx);
                                 cx.notify();
                             })),
                     )
                     .child(shuffle_menu)
+                    .child(Button::new("speaker-minus-five").label("−5 ms").small()
+                        .on_click(cx.listener(|_,_,_,cx|{set_speaker_offset(speaker_offset()-5);cx.notify();})))
+                    .child(Button::new("speaker-minus-one").label("−1").small()
+                        .on_click(cx.listener(|_,_,_,cx|{set_speaker_offset(speaker_offset()-1);cx.notify();})))
+                    .child(Button::new("speaker-reset").label(format!("Follower {:+} ms · Reset",speaker_offset())).small()
+                        .on_click(cx.listener(|_,_,_,cx|{set_speaker_offset(0);cx.notify();})))
+                    .child(Button::new("speaker-plus-one").label("+1").small()
+                        .on_click(cx.listener(|_,_,_,cx|{set_speaker_offset(speaker_offset()+1);cx.notify();})))
+                    .child(Button::new("speaker-plus-five").label("+5 ms").small()
+                        .on_click(cx.listener(|_,_,_,cx|{set_speaker_offset(speaker_offset()+5);cx.notify();})))
                     .child(
                         Button::new("reference-next")
                             .label("Next track")
                             .small()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.enabled = true;
-                                if this.running {this.pending=Some(this.active^1);} else {this.active^=1;}
-                                this.next_turn = this.clock.elapsed().as_secs_f32() + 24.;
-                                this.configure(cx);
-                                cx.notify();
+                                this.next_track(cx);
                             })),
                     ),
             )
@@ -358,6 +593,10 @@ impl Render for ReferenceVideo {
     }
 }
 pub struct VideoSurface {
+    fade:Option<(Instant,f32,u16)>,
+    #[cfg(feature="pd-timing")]
+    chirp: Option<(u32,Instant,bool)>,
+    session_time:Option<(Instant,f64)>,
     index: usize,
     parked: bool,
     wall: bool,
@@ -366,6 +605,7 @@ pub struct VideoSurface {
     session_active: bool,
     running: bool,
     audible: bool,
+    priming:bool,
     preparing: bool,
     selected: bool,
     occlusion: String,
@@ -412,11 +652,15 @@ impl VideoSurface {
         .detach();
         Self {
             index,
-            parked: false,
+            #[cfg(feature="pd-timing")]
+            chirp:None,
+            session_time:None,parked: false,
+            fade:None,
             wall: false, projection: None, image_size: [0,0],
             session_active: true,
             running: false,
             audible: index == 0,
+            priming:false,
             preparing: false,
             selected: false,
             occlusion: String::new(),
@@ -454,6 +698,38 @@ impl Render for VideoSurface {
                         }).detach();return;
                     }
                     if !this.creating&&this.error.is_none(){let mut state: serde_json::Value=serde_json::from_str(&playback_command(this.running && (!this.wall || present),this.audible,present)).unwrap();
+                        #[cfg(feature="pd-timing")]
+                        if let Some((id,at,remote))=this.chirp {
+                            if let Some(delay)=at.checked_duration_since(Instant::now()) {
+                                // Only the local WebView bridge uses wall time, never peer clocks.
+                                let now=web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).unwrap_or_default();
+                                state["chirp"]=serde_json::json!([id,(now+delay).as_millis() as u64,remote]);
+                            }
+                        }
+                        let mut local_offset=0;
+                        if let Some((stamp,t))=this.session_time {
+                            let elapsed=stamp.elapsed().as_secs_f64();
+                            if elapsed<2. {
+                                local_offset=speaker_offset();
+                                state["speakerOffsetMs"]=serde_json::json!(local_offset);
+                                let cursor=if this.running {t+elapsed}else{t};
+                                state["sessionTime"]=serde_json::json!(follower_position(cursor,this.running,local_offset));
+                                // Account for time queued between native rendering and the iframe.
+                                // This stamp never crosses devices.
+                                if let Ok(now)=web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH) {
+                                    state["sessionStamp"]=serde_json::json!(now.as_secs_f64()*1000.);
+                                }
+                            }
+                        }
+                        if let Some((stamp,phase,duration))=this.fade {
+                            let elapsed=(phase+stamp.elapsed().as_secs_f32())*1000.;
+                            if elapsed<f32::from(fade_window_ms(duration)) {
+                                state["fadeMs"]=serde_json::json!((elapsed+f32::from(local_offset)).max(0.));
+                                state["fadeDurationMs"]=serde_json::json!(duration);
+                                state["fadeLeadMs"]=serde_json::json!(duration-400);
+                            }
+                        }
+                        state["prime"]=serde_json::json!(this.priming);
                         state["prepare"]=serde_json::json!(this.preparing);
                         if this.wall { if let Some([o,u,v])=this.projection {
                             let rect=crate::scan::picture_image_rect([0.,0.,b.size.width.into(),b.size.height.into()],this.image_size);
@@ -858,6 +1134,27 @@ fn android_take_start() -> Result<i32, String> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn followers_adjust_the_same_clock_independently() {
+        let cursor=15.25;
+        let a=super::follower_position(cursor,true,26);
+        let b=super::follower_position(cursor,true,-14);
+        assert!((a-b-0.040).abs()<1e-9);
+        assert_eq!(super::follower_position(cursor,false,26),cursor);
+        assert_eq!(super::follower_position(cursor,true,0),cursor);
+        assert_eq!(super::follower_position(0.005,true,-14),0.);
+    }
+    #[test]
+    fn session_crossfade_scales_with_rtt_and_caps_at_three_seconds(){
+        assert_eq!(super::fade_duration_ms(0.),2000);
+        assert_eq!(super::fade_duration_ms(62.5),2500);
+        assert_eq!(super::fade_duration_ms(600.),3000);
+        assert_eq!(super::fade_window_ms(2500),4600);
+        for (duration,ready,lead) in [(2000,true,420),(2400,true,520),(3000,true,670),(2400,false,800)] {
+            let phase=(super::committed_phase(duration,ready)*1000.).round() as u16;
+            assert_eq!(duration-400-phase,lead);
+        }
+    }
     #[test]
     fn shuffle_reveals_hidden_slice_even_when_the_audible_player_is_already_visible() {
         assert_eq!(super::shuffle_target([0,1],0,[true,false,false],[true,true]),Some(1));

@@ -1,4 +1,5 @@
 use brain_viewer_core::Model;
+use super::fracture_sync::{Plan,Recipe};
 use gpui_nightshade::{
     host::{SceneHost, SingleViewHost},
     presentation::{AlphaMode, readback::ReadbackRing},
@@ -40,6 +41,10 @@ pub fn cue(time:f32)->Cue {
         fall:((time-78.)/14.).clamp(0.,1.),cutaway:phase==6}
 }
 pub fn chamber_cue(chamber:usize,time:f32)->Cue {
+    if chamber==super::classic::SUPERNOVA {
+        let time=super::supernova::time(time);let phase=super::supernova::phase(time);
+        return Cue{time,phase,scan:(time/12.).clamp(0.,1.),cloud:phase==1,brain:phase>=2,skull:phase>=2,skin:phase>=2,fall:super::supernova::progress(time),cutaway:false};
+    }
     if chamber!=super::classic::ORIGINAL {return cue(super::tour::scene_time(chamber,time));}
     let c=super::classic::cue(time);
     Cue{time:c.time,phase:c.phase,scan:c.scan,cloud:c.cloud,brain:true,skull:true,skin:true,fall:0.,cutaway:false}
@@ -86,7 +91,15 @@ struct OriginalFall {
     generation:usize,body_count:usize,seed:u64,skin_count:usize,settled_shown:bool,physics:super::physics::SkinFall,
     debris:Vec<super::physics::SettledPiece>,
 }
+struct SupernovaFall {
+    seed:u64,
+    generation:usize,physics:super::physics::SkinFall,debris:Vec<super::physics::SettledPiece>,
+    pivots:Vec<glm::Vec3>,settled_shown:bool,
+}
 pub struct ChamberScene {
+    epoch:u64,
+    history:[std::sync::Arc<Vec<Recipe>>;4],
+    pub(super) following:bool,
     pub host: SceneHost,
     pub ring: ReadbackRing,
     pub points: usize,
@@ -120,6 +133,7 @@ pub struct ChamberScene {
     wall_name:Option<u8>,
     original_fall:Option<OriginalFall>,
     original_brain_material:u32,
+    supernova:Option<SupernovaFall>,
     registered_bounds: [[f32; 3]; 2],
     origin: [f32; 3],
     slice_materials: [u32; 5],
@@ -716,6 +730,7 @@ impl ChamberScene {
             ring,
             points,
             triangles: anatomy.indices.len() / 3,
+            epoch:seed,history:Default::default(),following:false,
             seed,
             fracture_count: super::fracture::DEFAULT_PIECES,
             chamber:0,censored:false,other_variant:None,atlas_sources:None,atlas_fragments:Vec::new(),atlas_capacity:0,skull_debris_material,atlas_debris_material,
@@ -723,7 +738,7 @@ impl ChamberScene {
             skin_source,skull_source,skull_capacity:skull_fragments.len(),skull_fragments,fall_physics,
             skin_material: skin,
             shell_capacity,skin_generation:0,floor_colliders:Vec::new(),debris_material,hand_material,
-            inspection: None,frame_slices:None,tour_region:None,label_region:None,wall_name:None,original_fall:None,original_brain_material,
+            inspection: None,frame_slices:None,tour_region:None,label_region:None,wall_name:None,original_fall:None,original_brain_material,supernova:None,
             registered_bounds: [[-1.25, low + 2.5, -1.25], [1.25, high + 2.5, 1.25]],
             origin: [
                 anatomy.center_mm[0] / 100.,
@@ -882,9 +897,11 @@ impl ChamberScene {
     }
     pub fn select_chamber(&mut self,target:usize)->Result<(),Box<dyn std::error::Error>> {
         if target==self.chamber {return Ok(());}
-        if self.chamber==super::classic::ORIGINAL && self.original_fall.as_ref().is_some_and(|f|f.settled_shown) {self.next_loop();}
+        if !self.following && self.chamber==super::classic::ORIGINAL && self.original_fall.as_ref().is_some_and(|f|f.settled_shown) {self.next_loop();}
+        if !self.following && self.chamber==super::classic::SUPERNOVA && self.supernova.as_ref().is_some_and(|f|f.settled_shown) {self.next_loop();}
         if target!=super::classic::ATLAS && self.chamber!=super::classic::ATLAS {
-            self.chamber=target;if target==super::classic::ORIGINAL {self.ensure_original_fall();}return Ok(());
+            self.chamber=target;if target==super::classic::ORIGINAL {self.ensure_original_fall();}
+            if target==super::classic::SUPERNOVA && self.supernova.is_none() {self.prepare_supernova(0,Vec::new());}return Ok(());
         }
         if target==super::classic::ATLAS && self.atlas_sources.is_none() {
             use brain_viewer_core::atlas::{Atlas,TOUR_REGIONS,ALL_NO_BROAD_TISSUE,tour_selection_contains};
@@ -913,13 +930,79 @@ impl ChamberScene {
         self.other_variant=Some(other);
         if first {self.reroll();}
         if target==super::classic::ORIGINAL {self.ensure_original_fall();}
+        if target==super::classic::SUPERNOVA && self.supernova.is_none() {self.prepare_supernova(0,Vec::new());}
         Ok(())
     }
     pub fn physical_piece_count(&self)->usize {
+        if self.chamber==super::classic::SUPERNOVA {return self.supernova.as_ref().map_or(0,|f|f.pivots.len());}
         if self.chamber==super::classic::ORIGINAL {return self.original_fall.as_ref().map_or(self.fragments.len()+3,|fall|fall.body_count);}
         self.fragments.len()+if self.chamber==1 {self.skull_fragments.len()+self.atlas_fragments.len()}else{0}
     }
-    pub fn next_loop(&mut self) {
+    fn recipe(&self)->Recipe {
+        if self.chamber==super::classic::SUPERNOVA {
+            let fall=self.supernova.as_ref().expect("selected Supernova");
+            Recipe{seed:fall.seed,pieces:10+2*fall.generation}
+        } else if self.chamber==super::classic::ORIGINAL {
+            // A pending user reroll may already have changed fracture_count.
+            // Archive the pieces that actually fell.
+            let fall=self.original_fall.as_ref().expect("selected Original");
+            Recipe{seed:fall.seed,pieces:fall.skin_count}
+        } else {
+            Recipe{seed:self.seed,pieces:self.fracture_count}
+        }
+    }
+    pub(super) fn plan(&self)->Plan {
+        Plan{epoch:self.epoch,active:self.recipe(),floor:self.history[self.chamber].clone()}
+    }
+
+    fn install_recipe(&mut self,recipe:Recipe) {
+        if self.recipe()==recipe {return;}
+        if self.chamber==super::classic::SUPERNOVA {
+            let fall=self.supernova.take().unwrap();
+            self.prepare_nova_seeded(fall.generation,fall.debris,recipe.seed);
+            return;
+        }
+        self.fracture_count=recipe.pieces;
+        // Original uses Dave's skin meshes, but keeps its own floor and hand.
+        let chamber=self.chamber;
+        if chamber==super::classic::ORIGINAL {self.chamber=super::classic::DAVE;}
+        self.reroll_variant(recipe.seed);
+        self.chamber=chamber;
+        if chamber==super::classic::ORIGINAL {self.ensure_original_fall();}
+    }
+
+    /// Replay at most one completed fall per worker tick, yielding between bakes.
+    /// The final transforms become fixed colliders before the next simulation.
+    pub(super) fn follow_plan(&mut self,plan:&Plan)->bool {
+        let n=self.history[self.chamber].len();
+        self.epoch=plan.epoch;
+        if let Some(&past)=plan.floor.get(n) {
+            self.install_recipe(past);
+            let next=plan.floor.get(n+1).copied().unwrap_or(plan.active);
+            self.advance_generation(Some(next));
+            n+1==plan.floor.len()
+        } else {
+            self.install_recipe(plan.active);
+            true
+        }
+    }
+    pub(super) fn incompatible(&self,plan:&Plan)->bool {
+        self.history.iter().any(|h|!h.is_empty()) && (self.epoch!=plan.epoch ||
+            !plan.floor.starts_with(&self.history[self.chamber]))
+    }
+    pub fn next_loop(&mut self) {self.advance_generation(None);}
+    fn advance_generation(&mut self,next:Option<Recipe>) {
+        let recipe=self.recipe();
+        std::sync::Arc::make_mut(&mut self.history[self.chamber]).push(recipe);
+        if self.chamber==super::classic::SUPERNOVA {
+            let Some(fall)=self.supernova.take() else{return;};
+            let prefix=format!("supernova-body-{}-",fall.generation);
+            let entities=self.host.scene.scene_world.query_ref::<&MeshName>().iter()
+                .filter_map(|(e,n)|n.0.strip_prefix(&prefix).and_then(|i|i.parse::<usize>().ok()).map(|i|(e,i))).collect::<Vec<_>>();
+            for (e,i) in entities {self.host.scene.scene_world.set(e,FloorDebris{pose:fall.physics.transform(i,1.),chamber:super::classic::SUPERNOVA});}
+            let mut debris=fall.debris;debris.extend_from_slice(fall.physics.settled());
+            self.prepare_nova_seeded(fall.generation+1,debris,next.map_or_else(super::fracture::fresh_seed,|r|r.seed));return;
+        }
         if self.chamber==super::classic::ORIGINAL {
             let Some(fall)=self.original_fall.take() else{return;};
             let prefix=format!("original-body-{}-",fall.generation);
@@ -930,6 +1013,14 @@ impl ChamberScene {
                 .filter(|(_, (h,d))|h.chamber==super::classic::ORIGINAL && h.generation==fall.generation && d.is_none()).map(|(e,_)|e).collect::<Vec<_>>();
             for entity in hands {self.host.scene.scene_world.set(entity,FloorDebris{pose:fall.physics.hand_transform(1.).unwrap(),chamber:super::classic::ORIGINAL});}
             let mut debris=fall.debris;debris.extend_from_slice(fall.physics.settled());
+            if let Some(r)=next {
+                if self.seed!=r.seed || self.fracture_count!=r.pieces {
+                    self.fracture_count=r.pieces;
+                    self.chamber=super::classic::DAVE;
+                    self.reroll_variant(r.seed);
+                    self.chamber=super::classic::ORIGINAL;
+                }
+            }
             self.prepare_original_fall(fall.generation+1,debris);return;
         }
         let skin_prefix=format!("shell-{}-{}-",self.chamber,self.skin_generation);
@@ -938,9 +1029,9 @@ impl ChamberScene {
         let entities=self.host.scene.scene_world.query_ref::<(&MeshName,Option<&CutawayCopy>)>().iter()
             .filter_map(|(entity,(name,cutaway))| {
                 if cutaway.is_some() {return None;}
-                if let Some(i)=name.0.strip_prefix(&skin_prefix).and_then(|i|i.parse::<usize>().ok()) {return Some((entity,i,self.debris_material));}
+                if let Some(i)=name.0.strip_prefix(&skin_prefix).and_then(|i|i.parse::<usize>().ok()).filter(|i|*i<skin_count) {return Some((entity,i,self.debris_material));}
                 if self.chamber==1 {
-                    if let Some(i)=name.0.strip_prefix(&skull_prefix).and_then(|i|i.parse::<usize>().ok()) {return Some((entity,skin_count+i,self.skull_debris_material));}
+                    if let Some(i)=name.0.strip_prefix(&skull_prefix).and_then(|i|i.parse::<usize>().ok()).filter(|i|*i<skull_count) {return Some((entity,skin_count+i,self.skull_debris_material));}
                     if let Some(i)=name.0.strip_prefix(&atlas_prefix).and_then(|i|i.parse::<usize>().ok()) {return Some((entity,skin_count+skull_count+i,self.atlas_debris_material));}
                 }
                 None
@@ -955,18 +1046,60 @@ impl ChamberScene {
         self.floor_colliders.extend_from_slice(self.fall_physics.settled());
         self.skin_generation+=1;self.shell_capacity=0;
         if self.chamber==1 {self.skull_capacity=0;self.atlas_capacity=0;}
-        self.fracture_count=(self.fracture_count+2).min(self.skin_source.indices.len()/3);
-        self.reroll();
+        self.fracture_count=next.map_or((self.fracture_count+2).min(self.skin_source.indices.len()/3),|r|r.pieces);
+        self.reroll_variant(next.map_or_else(super::fracture::fresh_seed,|r|r.seed));
     }
     pub fn reroll(&mut self) {
+        if self.chamber==super::classic::SUPERNOVA {self.next_loop();return;}
         if self.chamber==super::classic::ORIGINAL && self.original_fall.as_ref().is_some_and(|f|f.settled_shown) {self.next_loop();}
         let chamber=self.chamber;
         if chamber==super::classic::ORIGINAL {self.chamber=super::classic::DAVE;}
-        self.reroll_variant();self.chamber=chamber;
+        self.reroll_variant(super::fracture::fresh_seed());self.chamber=chamber;
         if chamber==super::classic::ORIGINAL {
             let (generation,debris)=self.original_fall.as_ref().map_or((0,Vec::new()),|f|(f.generation,f.debris.clone()));
             self.prepare_original_fall(generation,debris);
         }
+    }
+    fn prepare_supernova(&mut self,generation:usize,debris:Vec<super::physics::SettledPiece>) {
+        self.prepare_nova_seeded(generation,debris,super::fracture::fresh_seed());
+    }
+    fn prepare_nova_seeded(&mut self,generation:usize,debris:Vec<super::physics::SettledPiece>,seed:u64) {
+        if !self.host.scene.mesh_cache.registry.name_to_index.contains_key("supernova-ring-0") {
+            let cyan=material(&mut self.host.scene,[0.05,0.85,1.],0.4,2.);
+            let gold=material(&mut self.host.scene,[1.,0.3,0.035],0.4,2.);
+            for (i,id) in [cyan,gold,cyan,gold].into_iter().enumerate() {
+                let name=format!("supernova-ring-{i}");
+                if i==0 {insert(&mut self.host.scene,&name,super::supernova::ring_mesh(),id,glm::identity());}
+                else {shared_instance(&mut self.host.scene,&name,"supernova-ring-0",id,glm::identity(),false);}
+            }
+            for i in 0..24 {
+                let name=format!("supernova-spark-{i}");
+                if i==0 {insert(&mut self.host.scene,&name,nightshade_render::data::procedural_meshes::create_cube_mesh(),gold,glm::identity());}
+                else {shared_instance(&mut self.host.scene,&name,"supernova-spark-0",gold,glm::identity(),false);}
+            }
+        }
+        let count=10+2*generation;
+        let mut pieces=super::fracture::partition_for_animation(&self.skin_source,seed,count).into_iter()
+            .map(|piece|(piece,self.debris_material,true)).collect::<Vec<_>>();
+        pieces.extend(super::fracture::partition_for_animation(&self.skull_source,seed^0x534b554c4c,6)
+            .into_iter().map(|piece|(piece,self.skull_debris_material,false)));
+        let registry=&self.host.scene.mesh_cache.registry;
+        let brain=registry.entries[*registry.name_to_index.get("brain").unwrap() as usize].as_ref().unwrap();
+        pieces.extend(super::fracture::partition_for_animation(brain,seed^0x425241494e,8)
+            .into_iter().map(|piece|(piece,self.original_brain_material,false)));
+        let mut inputs=Vec::new();let mut pivots=Vec::new();
+        for (i,(piece,material,skin)) in pieces.into_iter().enumerate() {
+            inputs.push(super::physics::FallPiece::explosive(&piece.mesh,&piece.motion));pivots.push(piece.motion.pivot);
+            let name=format!("supernova-body-{generation}-{i}");
+            let mesh=if skin {thicken(piece.mesh)}else{compact_mesh(piece.mesh)};
+            if self.host.scene.mesh_cache.registry.name_to_index.contains_key(&name) {
+                nightshade_render::commands::mesh_cache::mesh_cache_insert(&mut self.host.scene.mesh_cache,name,mesh);
+            } else {
+                insert(&mut self.host.scene,&name,mesh,material,piece.motion.transform(0.));
+            }
+        }
+        let physics=super::physics::SkinFall::explosion(inputs,&debris);
+        self.supernova=Some(SupernovaFall{seed,generation,physics,debris,pivots,settled_shown:false});
     }
     fn ensure_original_fall(&mut self) {
         if self.original_fall.as_ref().is_some_and(|f|f.seed==self.seed && f.skin_count==self.fracture_count) {return;}
@@ -1003,8 +1136,8 @@ impl ChamberScene {
         }
         self.original_fall=Some(OriginalFall{generation,body_count:count,seed:self.seed,skin_count:self.fracture_count,settled_shown:false,physics,debris});
     }
-    fn reroll_variant(&mut self) {
-        self.seed=super::fracture::fresh_seed();
+    fn reroll_variant(&mut self,seed:u64) {
+        self.seed=seed;
         let pieces=super::fracture::partition_for_animation(&self.skin_source,self.seed,self.fracture_count);
         self.fragments.clear();let mut fall_pieces=Vec::new();
         for (i,piece) in pieces.into_iter().enumerate() {
@@ -1084,7 +1217,12 @@ impl ChamberScene {
         zoom: f32,
         cloud_override: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        if self.chamber==super::classic::ORIGINAL && time.rem_euclid(super::classic::DURATION)<22.
+        let nova=self.chamber==super::classic::SUPERNOVA;
+        if !self.following && nova && super::supernova::time(time)<32. && self.supernova.as_ref().is_some_and(|f|f.settled_shown) {self.next_loop();}
+        if nova && super::supernova::progress(time)>=1. && self.inspection.is_none() {
+            if let Some(fall)=&mut self.supernova {fall.settled_shown=true;}
+        }
+        if !self.following && self.chamber==super::classic::ORIGINAL && time.rem_euclid(super::classic::DURATION)<22.
             && self.original_fall.as_ref().is_some_and(|f|f.settled_shown) {self.next_loop();}
         let legacy=if self.chamber==super::classic::ORIGINAL {Some(super::classic::cue(time))}else{None};
         let original_hit=legacy.is_some() && time.rem_euclid(super::classic::DURATION)>=22. && self.inspection.is_none();
@@ -1119,6 +1257,10 @@ impl ChamberScene {
             self.host.distance=(7.5-0.7*push_in+original.open*0.5)*zoom;self.host.target=glm::vec3(0.,2.35,0.);
             if original_hit {self.host.distance=11.*zoom;self.host.target=glm::vec3(0.,1.7,0.);}
 
+        }
+        if nova {
+            let (y,p,d,target)=super::supernova::camera(time);
+            self.host.yaw=y+yaw;self.host.pitch=p+pitch;self.host.distance=d*zoom;self.host.target=target;
         }
         let slices = self.inspection.or(self.frame_slices).unwrap_or_else(||if legacy.is_some() {super::classic::slices(time)}else{super::slicing::animated_slices(super::tour::scene_time(self.chamber,time))});
         let p = super::slicing::world_position(self.registered_bounds, slices);
@@ -1176,7 +1318,23 @@ impl ChamberScene {
         for (entity, name,cutaway_skin,debris,hand) in entities {
             let mut visible = if legacy.is_some() {!cloud}else{!monitor};
             let mut transform = None;
-            if let Some(debris)=debris {
+            if name.starts_with("supernova-") && debris.is_none() {
+                visible=false;
+                if nova && !monitor {
+                    if let Some(i)=name.strip_prefix("supernova-ring-").and_then(|s|s.parse::<usize>().ok()) {
+                        transform=super::supernova::ring_pose(i,time);visible=transform.is_some() && self.inspection.is_none();
+                    }else if let Some(i)=name.strip_prefix("supernova-spark-").and_then(|s|s.parse::<usize>().ok()) {
+                        transform=super::supernova::spark_pose(i,time);visible=transform.is_some() && self.inspection.is_none();
+                    }else if let Some(fall)=&self.supernova {
+                        let prefix=format!("supernova-body-{}-",fall.generation);
+                        if let Some(i)=name.strip_prefix(&prefix).and_then(|s|s.parse::<usize>().ok()) {
+                            visible=c.phase>=2 || self.inspection.is_some();
+                            transform=Some(if self.inspection.is_some() || c.phase<4 {super::supernova::body_pose(fall.pivots[i],if self.inspection.is_some(){0.}else{time})}
+                                else{fall.physics.transform(i,super::supernova::progress(time))});
+                        }
+                    }
+                }
+            } else if let Some(debris)=debris {
                 visible=!monitor && debris.chamber==self.chamber;transform=Some(debris.pose);
             } else if name.starts_with("original-body-") {
                 visible=false;
@@ -1279,6 +1437,13 @@ impl ChamberScene {
             } else if name == "scanner-c-emitter" {
                 transform = Some(matrix([-1.4, 2.6, p[2]], [0.025, 0.25, 0.2]));
             }
+            if nova {
+                // Dedicated bodies replace the other chambers' anatomy. Keep the
+                // chamber, scanner heads, DICOM cap, and wall pictures interactive.
+                if name.starts_with("shell-") || name.starts_with("skull-piece-") || name.starts_with("classic-skull-")
+                    || name.starts_with("original-body-") || name=="brain" || name.starts_with("atlas-") || hand.is_some() {visible=false;}
+                if c.phase==0 && self.inspection.is_none() {visible=false;}
+            }
             self.host.scene.scene_world.set(entity, Visible(visible));
             if let Some(t) = transform {
                 self.host.scene.scene_world.set(entity, Transform(t));
@@ -1307,6 +1472,52 @@ impl ChamberScene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires a GPU adapter for two independent Scan scenes"]
+    fn late_join_rebuilds_every_chamber() {
+        use super::super::{classic,fracture_sync::Receiver};
+        fn poses(scene:&ChamberScene)->Vec<[u32;16]> {
+            let mut floor=scene.host.scene.scene_world.query_ref::<&FloorDebris>().iter()
+                .filter(|(_,d)|d.chamber==scene.chamber)
+                .map(|(_,d)|std::array::from_fn(|i|d.pose.as_slice()[i].to_bits())).collect::<Vec<_>>();
+            floor.sort();
+            assert!(!floor.is_empty());
+            let fall=match scene.chamber {
+                classic::SUPERNOVA=>&scene.supernova.as_ref().unwrap().physics,
+                classic::ORIGINAL=>&scene.original_fall.as_ref().unwrap().physics,
+                _=>&scene.fall_physics,
+            };
+            for progress in [0.1,0.45,1.] {
+                for i in 0..fall.settled().len() {
+                    let pose=fall.transform(i,progress);
+                    floor.push(std::array::from_fn(|j|pose.as_slice()[j].to_bits()));
+                }
+            }
+            floor
+        }
+        let mut host=ChamberScene::new(320,180).unwrap();
+        let mut guest=ChamberScene::new(320,180).unwrap();
+        guest.following=true;
+        for id in [classic::ORIGINAL,classic::DAVE,classic::ATLAS,classic::SUPERNOVA,classic::ORIGINAL] {
+            host.select_chamber(id).unwrap();
+            if id!=classic::SUPERNOVA {
+                host.fracture_count=3;
+                host.reroll();
+            }
+            host.next_loop();
+            if id==classic::DAVE {host.next_loop();}
+            let data=postcard::to_allocvec(&host.plan().page(0)).unwrap();
+            let plan=Receiver::default().receive(postcard::from_bytes(&data).unwrap()).unwrap();
+            guest.select_chamber(id).unwrap();
+            assert!(!guest.incompatible(&plan));
+            while !guest.follow_plan(&plan) {}
+            assert_eq!(host.recipe(),guest.recipe());
+            assert_eq!(host.plan().floor,guest.plan().floor);
+            assert!(poses(&host)==poses(&guest),"different debris or fall in chamber {id}");
+            assert!(guest.follow_plan(&plan));
+            assert_eq!(host.plan().floor,guest.plan().floor);
+        }
+    }
     #[test]
     fn skull_patterns_choose_two_to_four_pieces_and_assemble_to_the_original_pose() {
         let counts=(0..12).map(skull_piece_count).collect::<Vec<_>>();

@@ -11,6 +11,12 @@ pub struct FallPiece {
     spin:na::Vector3<f32>,
 }
 impl FallPiece {
+    pub fn explosive(mesh:&Mesh,motion:&super::fracture::Motion)->Self {
+        let mut piece=Self::new(mesh,motion);
+        let direction=glm::normalize(&(motion.pivot+motion.direction*0.35+glm::vec3(0.,0.4,0.)));
+        piece.velocity=na::Vector3::new(direction.x*7.,3.+direction.y.abs()*3.,direction.z*7.);
+        piece.spin*=2.;piece
+    }
     pub fn new(mesh:&Mesh,motion:&super::fracture::Motion)->Self {
         let mut unique=std::collections::HashSet::new();
         let points=mesh.vertices.iter().filter(|v|unique.insert(v.position.map(f32::to_bits)))
@@ -44,8 +50,9 @@ impl SkinFall {
         Self::simulate(pieces,debris,1.)
     }
     pub fn with_hard_hand(pieces:Vec<FallPiece>,debris:&[SettledPiece])->Self {Self::simulate(pieces,debris,1.8)}
+    pub fn explosion(pieces:Vec<FallPiece>,debris:&[SettledPiece])->Self {Self::simulate(pieces,debris,-1.)}
     fn simulate(pieces:Vec<FallPiece>,debris:&[SettledPiece],strength:f32)->Self {
-        let throw_hand=strength>0.;let hard=strength>1.;
+        let throw_hand=strength>0.;let hard=strength>1. || strength<0.;
         let mut bodies=RigidBodySet::new();let mut colliders=ColliderSet::new();
         for (half,position) in [([8.,0.1,8.],[0.,-0.12,0.]),([0.975,0.605,0.975],[0.,0.605,0.]),([6.,3.,0.1],[0.,3.,-4.025])] {
             colliders.insert(ColliderBuilder::cuboid(half[0],half[1],half[2]).translation(na::Vector3::from(position)).friction(0.95).restitution(0.12).build());

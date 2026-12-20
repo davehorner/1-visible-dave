@@ -8,9 +8,10 @@ pub const COUNT:usize=TOUR_REGIONS.len()-BROAD_TISSUE_LABELS.len();
 pub const END:f32=START+COUNT as f32*SECONDS_PER_REGION;
 const EXTRA:f32=END-42.;
 pub fn ids()->impl Iterator<Item=u8> {TOUR_REGIONS.into_iter().filter(|&id|tour_selection_contains(ALL_NO_BROAD_TISSUE,id))}
-pub fn duration(chamber:usize)->f32 {if chamber==super::classic::ORIGINAL {return super::classic::DURATION;}scene::DURATION+if chamber==1 {EXTRA}else{0.}}
-pub fn phase_start(chamber:usize,phase:usize)->f32 {if chamber==super::classic::ORIGINAL {return super::classic::PHASE_STARTS[phase];}scene::PHASE_STARTS[phase]+if chamber==1 && phase>=3 {EXTRA}else{0.}}
+pub fn duration(chamber:usize)->f32 {if chamber==super::classic::SUPERNOVA {return super::supernova::DURATION;}if chamber==super::classic::ORIGINAL {return super::classic::DURATION;}scene::DURATION+if chamber==1 {EXTRA}else{0.}}
+pub fn phase_start(chamber:usize,phase:usize)->f32 {if chamber==super::classic::SUPERNOVA {return super::supernova::PHASE_STARTS[phase];}if chamber==super::classic::ORIGINAL {return super::classic::PHASE_STARTS[phase];}scene::PHASE_STARTS[phase]+if chamber==1 && phase>=3 {EXTRA}else{0.}}
 pub fn scene_time(chamber:usize,time:f32)->f32 {
+    if chamber==super::classic::SUPERNOVA {return super::supernova::time(time)/super::supernova::DURATION*scene::DURATION;}
     if chamber!=1 {return time;}
     let time=time.rem_euclid(duration(chamber));
     if time<START {time}else if time<END {41.99}else{time-EXTRA}

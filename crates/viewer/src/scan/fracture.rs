@@ -65,7 +65,8 @@ pub fn partition_for_animation(source:&Mesh,seed:u64,count:usize)->Vec<Piece> {
     for _ in 0..count {
         let mut point = glm::Vec3::zeros();
         for _ in 0..64 {
-            let i = (random.next() as usize) % source.vertices.len();
+            // Reduce before narrowing so wasm32 chooses the same sites as native.
+            let i = (random.next() % source.vertices.len() as u64) as usize;
             point = glm::Vec3::from(source.vertices[i].position);
             if sites
                 .iter()
@@ -90,9 +91,9 @@ pub fn partition_for_animation(source:&Mesh,seed:u64,count:usize)->Vec<Piece> {
         // triangles or introducing an obvious latitude/longitude pattern.
         let p = centroid
             + glm::vec3(
-                (centroid.y * 4.7 + centroid.z * 2.9 + phase.x).sin(),
-                (centroid.z * 4.1 + centroid.x * 3.3 + phase.y).sin(),
-                (centroid.x * 4.3 + centroid.y * 3.7 + phase.z).sin(),
+                libm::sinf(centroid.y * 4.7 + centroid.z * 2.9 + phase.x),
+                libm::sinf(centroid.z * 4.1 + centroid.x * 3.3 + phase.y),
+                libm::sinf(centroid.x * 4.3 + centroid.y * 3.7 + phase.z),
             ) * 0.055;
         let index = sites
             .iter()

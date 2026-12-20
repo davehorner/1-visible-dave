@@ -394,6 +394,17 @@ impl Render for Chamber {
                 .child(div().flex_1().min_h_0().child(printer))
                 .into_any_element();
         }
+        let c = self.controls.lock().unwrap().clone();
+        if self.presentation.is_some_and(|p|p.chamber!=c.chamber) {
+            self.presentation=None;
+            self.ready=false;
+            self.fragments=0;
+            self.points=0;
+            self.mri_region=None;
+            self.retired.extend(self.image.take());
+            for image in &mut self.mri {self.retired.extend(image.take());}
+        }
+        if self.presentation.is_none() {self.time=c.timeline();}
         for old in std::mem::take(&mut self.retired) {
             window.on_next_frame(move |window, _| {
                 let _ = window.drop_image(old);
@@ -402,7 +413,6 @@ impl Render for Chamber {
         let narrow = f32::from(window.viewport_size().width) < 780.;
         let censored=self.reference.read(cx).is_censored();
         self.controls.lock().unwrap().censored=censored;
-        let c = self.controls.lock().unwrap().clone();
         let presented_chamber=self.presentation.map_or(c.chamber,|p|p.chamber);
         let cue = scene::chamber_cue(presented_chamber,self.time);
         let accent = rgb(0xff613b);
@@ -682,7 +692,7 @@ impl Render for Chamber {
                     .items_center()
                     .h(px(24.))
                     .flex_shrink_0()
-                    .child(div().text_size(px(14.)).child(if presented_chamber==1 {"ATLAS / SCANNING CHAMBER"}else{"DAVE / SCANNING CHAMBER"}))
+                    .child(div().text_size(px(14.)).child(if presented_chamber==classic::SUPERNOVA {"SUPERNOVA / CONTAINMENT CHAMBER"}else if presented_chamber==1 {"ATLAS / SCANNING CHAMBER"}else{"DAVE / SCANNING CHAMBER"}))
                     .child(div().text_color(accent).child(if self.error.is_some() {
                         "RENDER ERROR"
                     } else if !self.ready {
@@ -821,7 +831,7 @@ impl Render for Chamber {
                     .flex()
                     .gap_1()
                     .flex_shrink_0()
-                    .children((if presented_chamber==classic::ORIGINAL {classic::PHASES.as_slice()}else{scene::PHASES.as_slice()}).iter().enumerate().map(|(i, name)| {
+                    .children((if presented_chamber==classic::SUPERNOVA {supernova::PHASES.as_slice()}else if presented_chamber==classic::ORIGINAL {classic::PHASES.as_slice()}else{scene::PHASES.as_slice()}).iter().enumerate().map(|(i, name)| {
                         div()
                             .id(ElementId::Name(format!("scan-phase-{i}").into()))
                             .flex_1()

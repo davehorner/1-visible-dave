@@ -217,7 +217,7 @@ Native Android continues music in the background with exempt media Play/Pause
 notification controls that remain available while paused. Its process-wide player and single-mesh cache preserve playback
 and the loaded surface when the viewer activity is recreated.
 
-The viewers use the published [e_midi 0.4.0 crate](https://crates.io/crates/e_midi/0.4.0) with default features disabled: WASM enables `web-network`, desktop enables `audio-ipc`
+Cargo pins e_midi to Git revision `514507c` for session cues. Default features are disabled. WASM enables `web-network`, desktop enables `audio-ipc`
 and `network` (optional Bonjour discovery), and Android enables `zeroconf-discovery`. The catalog
 contains three Joplin pieces, twelve short effects, and five Pd arrangements
 when the optional `pd` feature is enabled. Parsing, synthesis and
@@ -225,8 +225,7 @@ network playback live in e_midi, with at most 32 PCM/Web Audio voices and no
 SoundFont download.
 
 Music and PD are enabled alongside Scan by default. The PD editor, runtime and
-engine resolve from the sibling `../gpui-pd` checkout (`R:\w\gpui-pd` on this
-workstation), using GPUI Kit/Shell 1.0. Help catalogs load only when opening
+engine resolve from the sibling `../gpui-pd` checkout at `195e0b3` (gpui-pd 0.1.8), using GPUI Kit/Shell 1.0. Help catalogs load only when opening
 Help or using its search control; download errors stay in the editor console
 and the next help request retries. Help patch/media packs load on opening an item.
 
@@ -530,7 +529,71 @@ The labels adapt the Harvard–Oxford cortical/subcortical and Diedrichsen cereb
 
 ## BLE music sessions (development)
 
-BLE uses published `e_midi 0.4.0`; no local e_midi source override is required.
+### Following host views
+
+Build both devices with the session cue changes. Start a LAN or BLE host from Music
+and join it on the second device. Leave playback stopped. On the host, select Skin
+in the navigation bar. Both viewers schedule the selection 400 ms ahead on the host
+clock. The model may take longer to load on a device without a cached mesh.
+A late joiner receives the latest selection after its clock settles. Changing pages
+on a follower stays local until the next host selection.
+
+The `VDV1` selection uses stable IDs 1–13 for Demo, Scene, Cutaway, Exploded, Skin,
+Skull, Brain, Tour, DICOM, Editor, Music, Pd and Scan. Unavailable pages are ignored.
+The host samples the current presentation about every 400 ms, even when music is
+stopped. Each sample carries the page revision and its host timestamp. Guests
+apply the newest sample after the clock settles and compensate for its age.
+A slow BLE link can skip intermediate samples.
+
+* Pd follows the primary patch in the editor. Start an installed example on the
+  native host. Guests with the same example installed load it locally. For a
+  custom patch, open and start matching copies yourself on each device. Browser
+  guests may need a gesture to allow audio. The host sends the rendered playhead
+  and run state along with visual snapshots. It sends no patch source or audio.
+  A guest advances Pd silently in batches until it reaches the shared playhead.
+  Long sessions and expensive patches can take time to catch up.
+* Slider and bang controls play immediately without ready peers. With guests,
+  the native host sends a compact update directly from the editor. Native
+  followers queue controls from the network thread and account for the audio
+  driver's predicted playback time. The scheduling lead is the larger of
+  30 ms plus 75% of the slowest ready peer's RTT and 12 ms plus the highest
+  reported 90th percentile delivery time. It stays within 36 to 160 ms.
+  Native BLE peers refresh timing reports about every two seconds. Periodic
+  checkpoints carry up to 32 recent controls and 32 older slider values. Repeated events are deduplicated. A late packet applies overdue
+  controls on the next audio block. Changes on guest devices stay local.
+  Triggers outside the retained history, live inputs and random patch behavior
+  can produce differences. This is playback sync for one primary patch. It
+  does not replicate edits, files or a multi-document mixer.
+* If a native follower consistently sounds late after driver compensation,
+  set `GPUI_PD_OUTPUT_TRIM_MS` to the measured signed speaker offset before
+  launching it. A positive value advances follower playback. A negative value
+  delays it. The default is zero and the accepted range is −250 to 250 ms.
+  Recalibrate after switching speakers or transport. See the
+  [Moto timing measurements](docs/pd-timing.md).
+* Demo and Exploded carry the current motion, caption, loop and pause state.
+  Both builds need matching scripts. The scripts and assets stay on each device.
+* Camera updates include orbit, zoom, pan, cutaway, animation phase and the
+  active camera for a single-view guest.
+* Scan follows chamber changes, elapsed time, pauses, manual slices, point cloud
+  and camera controls. Each checkpoint carries the active fracture seed and piece
+  count plus up to eight previous seeds and counts for the current chamber.
+  Older groups repeat so a late joiner can fill gaps. The viewer rebuilds each
+  completed fall in order at 60 physics steps per second of simulated time,
+  then uses its settled pieces as colliders for the next fall. Meshes and
+  per-body transforms stay local. Long sessions take longer to reconstruct.
+  Matching builds and assets matter. Small platform differences may change
+  the exact positions of debris.
+* The two Scan YouTube sources share playback, placement and measured positions.
+  The player corrects drift over 650 ms, waits through buffering and spaces normal
+  seeks at least two seconds apart. Autoplay restrictions, network access and
+  seek accuracy can affect playback independently on each device.
+
+To test late joining, pause in the middle of a Demo shot, then connect another
+viewer. Check its camera and caption before resuming. In Scan, change chamber,
+seek and rotate the view. Start both reference players and reconnect the guest
+while they are running. Repeat using LAN and BLE with music stopped.
+
+### Pairing
 The Windows service-sharing fix is pinned to `davehorner/bluest` commit
 `ba8cdbc0d18a1db56fd02839667089b517898519` ([upstream PR #51](https://github.com/alexmoon/bluest/pull/51)).
 These additions were not included in the earlier Visible Dave `v0.7.0` build.

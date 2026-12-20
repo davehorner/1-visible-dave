@@ -6,7 +6,7 @@ pub const COLORS: [u32; 3] = [0x65d9ce, 0xffad64, 0x88aaff];
 pub const DISPLAY_ORDER: [usize; 3] = [1, 0, 2];
 pub const ANIMATION_DURATION: f32 = 120.;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Slices {
     /// Renderer-world X, Y and Z, normalized to the registered MRI bounds.
     pub positions: [f32; 3],

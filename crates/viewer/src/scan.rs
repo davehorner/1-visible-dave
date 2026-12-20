@@ -3,7 +3,9 @@ mod print_web;
 // Desktop scanning chamber. Nightshade stays on one dedicated worker; GPUI
 // receives only completed images through a single coalesced mailbox.
 mod fracture;
+mod fracture_sync;
 mod classic;
+mod supernova;
 mod physics;
 mod hand;
 mod tour;
@@ -28,6 +30,9 @@ use web_time::Instant;
 
 #[derive(Clone)]
 struct Controls {
+    published:Option<(usize,fracture_sync::Plan)>,
+    remote_plan:Option<fracture_sync::Plan>,
+    remote_time: Option<(Instant,f32)>,
     chamber:usize,
     censored:bool,
     resume_at: Option<Instant>,
@@ -50,7 +55,7 @@ struct Controls {
 impl Default for Controls {
     fn default() -> Self {
         Self {
-            chamber:classic::ORIGINAL,censored:false,
+            published:None,remote_plan:None,remote_time:None, chamber:classic::ORIGINAL,censored:false,
             resume_at: None,
             play_action_at: None,
             chamber_action_at:None,
@@ -71,10 +76,28 @@ impl Default for Controls {
     }
 }
 impl Controls {
+    fn enter_chamber(&mut self, chamber: usize) {
+        if self.chamber == chamber { return; }
+        self.chamber = chamber;
+        self.dicom_time = 0.;
+        self.published = None;
+        self.seek = None;
+        self.remote_time = None;
+        self.remote_plan = None;
+    }
+    fn timeline(&self) -> f32 {
+        if self.published.is_none() {
+            if let Some((at, position)) = self.remote_time {
+                return follow_position(position,at.elapsed().as_secs_f32().min(2.),self.paused,tour::duration(self.chamber));
+            }
+        }
+        self.seek.unwrap_or(self.dicom_time)
+    }
     fn switch_chamber(&mut self) {
         let now=Instant::now();
+        if self.remote_time.is_some_and(|(at,_)|now.saturating_duration_since(at)<Duration::from_secs(2)) {return;}
         if self.chamber_action_at.is_some_and(|last|now.saturating_duration_since(last)<Duration::from_millis(350)) {return;}
-        self.chamber_action_at=Some(now);self.chamber=classic::next(self.chamber);self.resume();self.seek=Some(0.);
+        self.chamber_action_at=Some(now);self.enter_chamber(classic::next(self.chamber));self.resume();self.seek=Some(0.);
     }
     fn pinch_zoom(&mut self,ratio:f32,now:Instant) {
         self.interaction(now);self.zoom=(self.zoom*ratio).clamp(0.6,1.6);
@@ -122,6 +145,10 @@ fn advance_timeline(time:f32,delta:f32,paused:bool,seek:Option<f32>,full_cycle:&
     }
     next%duration
 }
+// The host owns chamber transitions. Hold the last frame across a delayed boundary.
+fn follow_position(position:f32,age:f32,paused:bool,duration:f32)->f32 {
+    (position+if paused {0.} else {age}).clamp(0.,duration-0.001)
+}
 fn natural_loop_finished(previous:f32,next:f32,paused:bool,seek:Option<f32>)->bool {
     !paused && seek.is_none() && next<previous
 }
@@ -160,7 +187,88 @@ enum Drag {
     },
     Dicom { view:usize, gesture:slicing::SliceGesture, rect:[f32;4], start:[f32;2], slices:slicing::Slices },
 }
+#[derive(serde::Serialize,serde::Deserialize)]
+pub(crate) struct ScanSnapshot {
+    fracture:fracture_sync::Page,
+    chamber:usize, position:f32, paused:bool,
+    yaw:f32,pitch:f32,zoom:f32,cloud:bool,
+    slices:Option<slicing::Slices>,
+    pub(crate) video:crate::reference_video::VideoSnapshot,
+}
+impl Chamber {
+    #[cfg(feature="pd-timing")]
+    pub(crate) fn audit_scan(&mut self, action:i32, cx:&mut Context<Self>) -> serde_json::Value {
+        if action == 245 || (1800..=2200).contains(&action) || (2800..=3200).contains(&action) {
+            self.reference.update(cx,|v,cx|v.calibrate(action,cx));
+        }
+        if action == 243 {
+            self.reference.update(cx, |v,cx| v.toggle_playback(cx));
+        }
+        if action == 244 {
+            self.reference.update(cx,|v,cx|v.next_track(cx));
+        }
+        let mut c = self.controls.lock().unwrap();
+        match action {
+            241 => c.switch_chamber(),
+            242 => {
+                c.yaw += 0.45;
+                c.pitch = 0.22;
+                c.pinch_zoom(1.2, Instant::now());
+            }
+            _ => {}
+        }
+        let result = serde_json::json!({
+            "chamber":c.chamber,"time":c.timeline(),"paused":c.paused,
+            "rendered":self.presentation.filter(|p|p.chamber==c.chamber).map(|p|p.time),
+            "players":crate::reference_video::audit_players(),
+            "trim_ms":self.reference.read(cx).trim(),
+            "media_trim_ms":self.reference.read(cx).media_trim(),
+            "prepare":self.reference.read(cx).snapshot().prepare_id,
+            "camera":[c.yaw,c.pitch,c.zoom],"age":c.remote_time.map(|(t,_)|t.elapsed().as_secs_f32()),
+            "video":self.reference.read(cx).snapshot()
+        });
+        drop(c);
+        if action != 239 {cx.notify();}
+        result
+    }
+    pub(crate) fn video_transition(&self,cx:&App)->(bool,usize,Option<u32>,bool) {
+        self.reference.read(cx).transition()
+    }
+    pub(crate) fn snapshot(&self,cx:&App,rtt:Option<f64>,ack:Option<u32>)->Option<ScanSnapshot> {
+        let c=self.controls.lock().unwrap().clone();
+        let video=self.reference.read(cx).session_snapshot(rtt,ack);
+        let (chamber,plan)=c.published?;
+        if chamber!=c.chamber {return None;}
+        let key=(chamber,plan.floor.len());
+        let cursor=if self.sent_floor.get()==Some(key) {self.page_cursor.get()}else{0};
+        self.sent_floor.set(Some(key));
+        self.page_cursor.set(cursor.wrapping_add(1));
+        Some(ScanSnapshot {fracture:plan.page(cursor),chamber,position:c.seek.unwrap_or(c.dicom_time),paused:c.paused,
+            yaw:c.yaw,pitch:c.pitch,zoom:c.zoom,cloud:c.cloud,slices:c.slices,
+            video})
+    }
+    pub(crate) fn follow(&mut self,s:ScanSnapshot,age:f32,cx:&mut Context<Self>) {
+        if s.chamber>classic::SUPERNOVA || !s.position.is_finite() || !s.zoom.is_finite()
+            || !s.yaw.is_finite() || !s.pitch.is_finite()
+            || s.slices.is_some_and(|v|v.active>=3 || v.positions.iter().any(|x|!x.is_finite())) {return;}
+        if !s.fracture.valid_for(s.chamber) {return;}
+        let plan=self.receivers[s.chamber].receive(s.fracture);
+        let mut c=self.controls.lock().unwrap();
+        c.enter_chamber(s.chamber);
+        c.remote_plan=plan;
+        c.paused=s.paused;
+        c.remote_time=Some((Instant::now(),s.position.max(0.)+if s.paused {0.}else{age}));
+        c.yaw=s.yaw;c.pitch=s.pitch;c.zoom=s.zoom.clamp(0.6,1.6);
+        c.cloud=s.cloud;c.slices=s.slices;c.resume_at=None;
+        drop(c);
+        self.reference.update(cx,|v,cx|v.follow(s.video,age,cx));
+        cx.notify();
+    }
+}
 pub struct Chamber {
+    sent_floor:std::cell::Cell<Option<(usize,usize)>>,
+    page_cursor:std::cell::Cell<usize>,
+    receivers:[fracture_sync::Receiver;4],
     fracture_count_input: Option<Entity<gpui_kit::component::combobox::ComboboxState<gpui_kit::component::searchable_list::SearchableVec<String>>>>,
     fracture_input_count:usize,
     page_scroll: ScrollHandle,
@@ -327,14 +435,68 @@ async fn worker_async(
         };
         let delta = tick.duration_since(previous).as_secs_f32().min(0.1);
         previous = tick;
+        chamber.following=c.remote_time.is_some_and(|(at,_)|at.elapsed().as_secs_f32()<2.);
         if c.chamber!=chamber.chamber {
             chamber.select_chamber(c.chamber)?;time=0.;full_cycle=true;last_rendered=None;mri_key=None;
-            c.fracture_count=chamber.fracture_count;
-            controls.lock().unwrap().fracture_count=chamber.fracture_count;
+            presentations.clear();
+            presented_mri_key=None;
+            // Atlas mesh creation can span several snapshots. Read the newest
+            // clock and plan before drawing, even if the original cue expired.
+            let mut shared=controls.lock().unwrap();
+            if shared.chamber!=chamber.chamber {continue;}
+            shared.fracture_count=chamber.fracture_count;
+            let seek=shared.seek.take().or(c.seek);
+            let print=c.print_requested;
+            c=shared.clone();
+            c.seek=seek;
+            c.print_requested=print;
+            chamber.following=c.remote_time.is_some_and(|(at,_)|at.elapsed().as_secs_f32()<2.);
+            previous=Instant::now();
+        }
+        if chamber.following {
+            // Ignore local fracture clicks during a host-controlled generation.
+            fracture_revision=c.fracture_revision;
+            if let Some(plan)=c.remote_plan.as_ref() {
+                if chamber.incompatible(plan) {
+                    // A different host or an independently completed loop has
+                    // changed the collision world. Discard that world as a unit.
+                    chamber=scene::ChamberScene::new_async(c.size[0],c.size[1]).await?;
+                    chamber.set_slice_bounds(bounds);
+                    chamber.following=true;
+                    chamber.select_chamber(c.chamber)?;
+                    presentations.clear();
+                    last_rendered=None;
+                    mri_key=None;
+                    presented_mri_key=None;
+                }
+                let before=chamber.plan();
+                if before.active!=plan.active || before.floor.len()!=plan.floor.len() {
+                    chamber.follow_plan(plan);
+                    last_rendered=None;
+                    presentations.clear();
+                    controls.lock().unwrap().fracture_count=chamber.fracture_count;
+                    // Refresh the deadline after a potentially expensive physics bake.
+                    #[cfg(target_family="wasm")]
+                    browser_tick().await;
+                    continue;
+                }
+
+            } else {
+                // Wait for missing history pages instead of committing a local pile.
+                #[cfg(target_family="wasm")]
+                browser_tick().await;
+                #[cfg(not(target_family="wasm"))]
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
         }
         let previous_time=time;
-        time=advance_timeline(time,delta,c.paused,c.seek,&mut full_cycle,&mut chamber_loop_complete,tour::duration(chamber.chamber));
-        controls.lock().unwrap().dicom_time=time;
+        let duration=tour::duration(chamber.chamber);
+        if let Some((at, position))=c.remote_time.filter(|(at,_)| at.elapsed().as_secs_f32()<2.) {
+            c.seek=Some(follow_position(position,at.elapsed().as_secs_f32(),c.paused,duration));
+        }
+        time=advance_timeline(time,delta,c.paused,c.seek,&mut full_cycle,&mut chamber_loop_complete,duration);
+
         if c.fracture_revision != fracture_revision {
             chamber.fracture_count = c.fracture_count;
             chamber.reroll();
@@ -344,7 +506,8 @@ async fn worker_async(
             chamber.next_loop();chamber.switch_chamber()?;
             c.chamber=chamber.chamber;last_rendered=None;mri_key=None;
             let mut shared=controls.lock().unwrap();
-            shared.chamber=chamber.chamber;
+            if shared.remote_time.is_some_and(|(at,_)|at.elapsed().as_secs_f32()<2.) {continue;}
+            shared.enter_chamber(chamber.chamber);
             if shared.fracture_revision==c.fracture_revision {shared.fracture_count=chamber.fracture_count;}
         }
         let atlas_tour=if chamber.chamber==1 {tour::Tour::load(&volume,bounds)?.slices(time)}else{None};
@@ -391,7 +554,7 @@ async fn worker_async(
                 ),
                 slices,
                 time,
-                seed: chamber.seed,
+                seed: chamber.plan().active.seed,
                 fragments: chamber.fragments.len(),
             };
             presentations.push_back((chamber.last_sequence(), presentation));
@@ -399,6 +562,16 @@ async fn worker_async(
                 presentations.pop_front();
             }
             last_rendered = Some(state);
+        }
+        {
+            let mut shared=controls.lock().unwrap();
+            if shared.chamber==chamber.chamber {
+                if !chamber.following && shared.fracture_revision==fracture_revision {
+                    shared.fracture_count=chamber.fracture_count;
+                }
+                shared.dicom_time=time;
+                shared.published=Some((chamber.chamber,chamber.plan()));
+            }
         }
         chamber
             .host
@@ -495,7 +668,13 @@ impl Chamber {
                             this.page_scroll.set_offset(point(px(0.),px(y)));cx.notify();
                         }
                         let resumed=this.printer.is_none() && this.controls.lock().unwrap().resume_idle(Instant::now(),this.dragging.is_some()||this.touch_id.is_some()||this.viewport_touches.is_active());
+                        let selected=this.controls.lock().unwrap().chamber;
                         let mut out = this.mailbox.lock().unwrap();
+                        if out.presentation.is_some_and(|p|p.chamber!=selected) {
+                            out.presentation=None;
+                            out.frame=None;
+                            out.mri=None;
+                        }
                         let mut changed = resumed;
                                             if let Some(result) = out.print_result.take() {
                             this.print_loading = false;
@@ -557,6 +736,7 @@ impl Chamber {
         let reference = cx.new(crate::reference_video::ReferenceVideo::new);
         cx.observe(&reference, |_, _, cx| cx.notify()).detach();
         Self {
+            sent_floor:Default::default(),page_cursor:Default::default(),receivers:Default::default(),
             fracture_count_input: None,
             fracture_input_count:0,
             reference,
@@ -646,6 +826,15 @@ pub fn render_preview(path: &str, time: f32) -> anyhow::Result<()> {
 mod gpu_tests {
     use super::{CpuFrame, Duration, Instant, scene};
     #[test]
+    fn remote_scan_pause_and_boundary_follow_host() {
+        for id in 0..=super::classic::SUPERNOVA {
+            let duration=super::tour::duration(id);
+            assert_eq!(super::follow_position(11.,0.5,true,duration),11.);
+            assert_eq!(super::follow_position(11.,0.5,false,duration),11.5);
+            assert!(super::follow_position(duration-0.1,1.,false,duration)<duration);
+        }
+    }
+    #[test]
     fn atlas_dicom_color_and_label_follow_the_shared_point_and_clear_on_dave() {
         let (volume,bounds)=brain_viewer_core::reconstruction::dicom_preview().unwrap();
         let tour=super::tour::Tour::load(&volume,bounds).unwrap();let atlas=brain_viewer_core::atlas::Atlas::embedded().unwrap();
@@ -665,6 +854,20 @@ mod gpu_tests {
         c.pinch_zoom(2.,Instant::now());assert_eq!(c.zoom,1.5);
         c.pinch_zoom(10.,Instant::now());assert_eq!(c.zoom,1.6);
         c.pinch_zoom(0.01,Instant::now());assert_eq!(c.zoom,0.6);assert!(c.resume_at.is_some());
+    }
+    #[test]
+    fn switching_chambers_discards_the_old_time_before_mesh_loading() {
+        let mut c=super::Controls::default();
+        c.dicom_time=53.65;
+        c.seek=Some(52.);
+        c.enter_chamber(super::classic::ATLAS);
+        assert_eq!(c.timeline(),0.);
+        c.paused=true;
+        c.remote_time=Some((Instant::now(),3.25));
+        c.enter_chamber(super::classic::ATLAS);
+        assert_eq!(c.timeline(),3.25);
+        c.enter_chamber(super::classic::DAVE);
+        assert_eq!(c.timeline(),0.);
     }
     #[test]
     fn chamber_label_switch_resumes_from_empty_and_ignores_duplicate_taps() {
@@ -704,6 +907,33 @@ mod gpu_tests {
             assert!(Instant::now() < deadline, "scan GPU readback timed out");
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+    #[test]
+    #[ignore = "requires a GPU adapter; captures the Supernova detonation and persistent floor"]
+    fn supernova_cinematic_explodes_all_layers_and_preserves_debris() {
+        use nightshade_render::components::render_world::{MeshName,Visible,Transform};
+        let mut scene=scene::ChamberScene::new(960,640).unwrap();
+        scene.select_chamber(super::classic::SUPERNOVA).unwrap();assert_eq!(scene.physical_piece_count(),24);
+        for (label,time) in [("blackout",0.),("ignition",8.),("containment",20.),("critical",30.),("blast",34.),("floor",65.)] {
+            for _ in 0..3 {scene.render(time,0.,0.,1.,false).unwrap();let _=frame(&mut scene);}
+            scene.render(time,0.,0.,1.,false).unwrap();let image=frame(&mut scene);
+            let bodies=scene.host.scene.scene_world.query_ref::<(&MeshName,&Visible)>().iter()
+                .filter(|(_, (n,v))|n.0.starts_with("supernova-body-0-") && v.0).count();
+            assert_eq!(bodies,if time<12. {0}else{24});
+            image::save_buffer(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../inspection/supernova-{label}.png")),&image.rgba,image.width,image.height,image::ColorType::Rgba8).unwrap();
+        }
+        let settled=scene.host.scene.scene_world.query_ref::<(&MeshName,&Transform,&Visible)>().iter()
+            .filter(|(_, (n,_,v))|n.0.starts_with("supernova-body-0-") && v.0).map(|(_, (n,t,_))|(n.0.clone(),t.0)).collect::<Vec<_>>();
+        assert!(settled.iter().filter(|(_,t)|t[(0,3)].hypot(t[(2,3)])>1.5).count()>12,"the radial blast must clear the plinth");
+        scene.next_loop();assert_eq!(scene.physical_piece_count(),26);
+        scene.render(20.,0.,0.,1.,false).unwrap();let _=frame(&mut scene);
+        for (name,pose) in &settled {
+            let (_,(_,t,v))=scene.host.scene.scene_world.query_ref::<(&MeshName,&Transform,&Visible)>().iter().find(|(_, (n,_,_))|&n.0==name).unwrap();
+            assert!(v.0);assert_eq!(t.0,*pose);
+        }
+        scene.switch_chamber().unwrap();assert_eq!(scene.chamber,super::classic::ORIGINAL);
+        scene.render(0.,0.,0.,1.,false).unwrap();let _=frame(&mut scene);
+        assert!(!scene.host.scene.scene_world.query_ref::<(&MeshName,&Visible)>().iter().any(|(_, (n,v))|n.0.starts_with("supernova-") && v.0));
     }
     #[test]
     #[ignore = "requires a GPU adapter; verifies room surfaces disappear from behind"]
@@ -822,8 +1052,8 @@ mod gpu_tests {
         image::save_buffer(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../inspection/chamber-01-persistent-floor.png"),&image.rgba,image.width,image.height,image::ColorType::Rgba8).unwrap();
     }
     #[test]
-    #[ignore = "requires a GPU adapter; restores the published original and switches all three chambers"]
-    fn scan_three_chambers_include_the_published_original() {
+    #[ignore = "requires a GPU adapter; restores the published original and switches all four chambers"]
+    fn scan_four_chambers_include_the_published_original() {
         use nightshade_render::components::render_world::{MeshName,Transform,Visible};
         use super::classic;
         let mut chamber=scene::ChamberScene::new(800,600).unwrap();let count=chamber.fracture_count;
@@ -841,6 +1071,7 @@ mod gpu_tests {
         chamber.next_loop();assert_eq!(chamber.fracture_count,count,"Chamber 01 keeps the requested fracture count across visits");
         chamber.switch_chamber().unwrap();assert_eq!(chamber.chamber,classic::DAVE);assert_eq!(super::tour::duration(chamber.chamber),120.);
         chamber.switch_chamber().unwrap();assert_eq!(chamber.chamber,classic::ATLAS);assert!(super::tour::duration(chamber.chamber)>600.);
+        chamber.switch_chamber().unwrap();assert_eq!(chamber.chamber,classic::SUPERNOVA);assert_eq!(super::tour::duration(chamber.chamber),72.);
         chamber.switch_chamber().unwrap();assert_eq!(chamber.chamber,classic::ORIGINAL);
     }
     #[test]

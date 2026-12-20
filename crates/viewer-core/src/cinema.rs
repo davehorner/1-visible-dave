@@ -65,6 +65,7 @@ pub enum Action {
     Surface(Surface),
     Caption(String),
 }
+#[derive(Clone,serde::Serialize,serde::Deserialize)]
 struct Transition {
     frame:bool,
     from: Camera,
@@ -72,7 +73,25 @@ struct Transition {
     elapsed: f64,
     duration: f64,
 }
+/// A bounded description of a running shot. The script itself stays local.
+#[derive(Clone,serde::Serialize,serde::Deserialize)]
+pub struct Checkpoint {
+    remaining: usize,
+    injected: [Option<Cue>;2],
+    next_frame: usize,
+    frame_view: Option<crate::storyboard::View>,
+    directed_frame: Option<(crate::storyboard::Shot,f64)>,
+    quarter_tour: Option<(Camera,f64,f64)>,
+    transition: Option<Transition>,
+    hold: f64,
+    paused: bool,
+    complete: bool,
+    cycle: u64,
+    caption: String,
+    waiting: bool,
+}
 pub struct Player {
+    injected: usize,
     /// Zero-based captured-frame ordinal, stable even when shot names repeat.
     pub active_frame: Option<usize>,
     next_frame: usize,
@@ -143,7 +162,7 @@ impl Player {
             .collect();
         ensure!(!cues.is_empty(), "A looping script needs presentation cues");
         Ok(Self {
-            active_frame:None,next_frame:0,
+            injected:0,active_frame:None,next_frame:0,
             directed_frame:None,
             frame_view:None,
             quarter_tour: None,
@@ -158,7 +177,55 @@ impl Player {
             caption: String::new(),
         })
     }
+    pub fn checkpoint(&self, waiting: bool) -> Checkpoint {
+        Checkpoint {
+            remaining: self.pending.len() - self.injected,
+            injected: std::array::from_fn(|i| if i < self.injected { self.pending.get(i).cloned() } else { None }),
+            next_frame: self.next_frame, frame_view: self.frame_view,
+            directed_frame: self.directed_frame.clone(), quarter_tour: self.quarter_tour,
+            transition: self.transition.clone(), hold: self.hold, paused: self.paused,
+            complete: self.complete, cycle: self.cycle, caption: self.caption.chars().take(96).collect(), waiting,
+        }
+    }
+
+    /// Skip previous cues without issuing their view switches or replaying their actions.
+    pub fn restore(&mut self, state: &Checkpoint, age: f64, camera: Camera) -> Result<Camera> {
+        ensure!(age.is_finite() && age >= 0. && state.next_frame <= 2048, "Invalid cinema checkpoint");
+        ensure!(state.remaining<=2048 && state.cycle<u64::MAX, "Invalid script cursor");
+        for cue in state.injected.iter().flatten() {
+            ensure!(matches!(cue, Cue::MoveFrame(_) | Cue::DirectedFrame(_) | Cue::Wait(_)), "Invalid frame continuation");
+            cue.validate()?;
+        }
+        if let Some((shot,elapsed))=&state.directed_frame {
+            shot.validate()?;
+            ensure!(elapsed.is_finite(), "Invalid shot time");
+        }
+        let tail = self.original.len().saturating_sub(state.remaining);
+        self.injected = state.injected.iter().flatten().count();
+        self.pending = state.injected.iter().flatten().chain(self.original[tail..].iter()).cloned().collect();
+        self.next_frame=state.next_frame;
+        self.active_frame=self.next_frame.checked_sub(1);
+        self.frame_view=state.frame_view;
+        self.directed_frame=state.directed_frame.clone();
+        self.quarter_tour=state.quarter_tour;
+        self.transition=state.transition.clone();
+        self.hold=state.hold;
+        self.paused=state.paused || state.waiting;
+        self.complete=state.complete;
+        self.cycle=state.cycle;
+        self.caption.clone_from(&state.caption);
+        if self.transition.is_some() || self.quarter_tour.is_some() || self.directed_frame.is_some() {
+            if let Some(Action::Camera(c) | Action::FrameCamera(c)) = self.tick(age,false,camera)? {
+                return Ok(c);
+            }
+        } else if !self.paused {
+            self.hold=(self.hold-age).max(0.);
+        }
+        Ok(camera)
+    }
+
     pub fn restart(&mut self) {
+        self.injected=0;
         self.active_frame=None;self.next_frame=0;
         self.directed_frame=None;
         self.frame_view=None;
@@ -227,6 +294,7 @@ impl Player {
             }
             return Ok(None);
         };
+        self.injected=self.injected.saturating_sub(1);
         let frame=matches!(cue,Cue::MoveFrame(_));
         let (to, duration) = match cue {
             Cue::Frame(mut shot)=>{
@@ -234,6 +302,7 @@ impl Player {
                 if self.frame_view.is_none() {shot.duration=0.;}
                 self.pending.push_front(if shot.movement.motion==crate::storyboard::Motion::Static {Cue::Wait(shot.hold)} else {Cue::DirectedFrame(shot.clone())});
                 self.pending.push_front(Cue::MoveFrame(shot.clone()));
+                self.injected=2;
                 if self.frame_view!=Some(shot.view) {self.frame_view=Some(shot.view);return Ok(Some(match shot.view.cue() {Cue::Dicom=>Action::Dicom,Cue::View(m,c)=>Action::View(m,c),_=>unreachable!()}));}
                 return Ok(None);
             },
@@ -394,6 +463,25 @@ impl Player {
         Ok(Some(if frame {Action::FrameCamera(camera)} else {Action::Camera(camera)}))
     }
 }
+#[test]
+fn late_join_restores_motion_pause_and_next_cue() {
+    let cues = vec![Cue::Camera{yaw:1.,pitch:0.,zoom:1.,seconds:4.}, Cue::Caption("next".into())];
+    let mut host=Player::new(cues.clone()).unwrap();
+    let mut guest=Player::new(cues).unwrap();
+    let c=Camera::default();
+    host.tick(0.,false,c).unwrap();
+    host.tick(1.,false,c).unwrap();
+    let snapshot=host.checkpoint(false);
+    let actual=guest.restore(&snapshot,1.,c).unwrap();
+    let Some(Action::Camera(expected))=host.tick(1.,false,c).unwrap() else {panic!()};
+    assert_eq!(actual.yaw,expected.yaw);
+    guest.tick(2.,false,c).unwrap();
+    assert!(matches!(guest.tick(0.,false,c).unwrap(),Some(Action::Caption(_))));
+    host.paused=true;
+    assert_eq!(guest.restore(&host.checkpoint(false),5.,expected).unwrap().yaw,expected.yaw);
+    assert!(guest.paused);
+}
+
 /// The standalone Exploded view uses the same validated model-animation engine.
 pub fn exploded_player(portrait:bool) -> Result<Player> {
     use crate::model_pose::ModelPose;

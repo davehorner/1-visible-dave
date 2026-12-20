@@ -20,7 +20,7 @@ $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = $linker
 $env:CC_aarch64_linux_android = $linker
 $env:CXX_aarch64_linux_android = Join-Path $toolchain 'aarch64-linux-android26-clang++.cmd'
 $env:AR_aarch64_linux_android = Join-Path $toolchain 'llvm-ar.exe'
-if ($Features.Split(',') -contains 'pd-editor') {
+if ($Features.Split(',') -contains 'pd-editor' -or $Features.Split(',') -contains 'pd-timing') {
     # Native QuickJS generates Android bindings using libclang and the NDK sysroot.
     if (!$env:LIBCLANG_PATH) {
         foreach ($candidate in @($toolchain, 'C:/Program Files/LLVM/bin')) {
