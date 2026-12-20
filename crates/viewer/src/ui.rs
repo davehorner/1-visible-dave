@@ -1981,7 +1981,7 @@ impl Viewer {
         let active=false;
         self.button("music-ble-pairing","BLE pairing",active).on_click(cx.listener(|this,_,_,cx|{
             #[cfg(target_family="wasm")]
-            this.music.join_ble();
+            {connection_monitor::warm_alarm();this.music.join_ble();}
             #[cfg(target_os="android")]
             {this.ble_dialog=true;}
             #[cfg(not(any(target_family="wasm",target_os="android")))]
@@ -2000,7 +2000,7 @@ impl Viewer {
         {content=content.child(self.button("ble-role-host","Host",false).on_click(cx.listener(|this,_,_,cx|{if let Err(e)=crate::ble_clock::host(){this.music.status=e;}cx.notify();})))
             .child(self.button("ble-role-join","Join",false).on_click(cx.listener(|this,_,_,cx|{if let Err(e)=crate::ble_clock::join(){this.music.status=e;}cx.notify();})))
             .child(crate::ble_clock::status())
-            .child(self.button("ble-stop","Disconnect",false).on_click(cx.listener(|this,_,_,cx|{if let Err(e)=crate::ble_clock::stop(){this.music.status=e;}cx.notify();})));
+            .child(self.button("ble-stop","Disconnect",false).on_click(cx.listener(|this,_,_,cx|{this.disconnect_session();cx.notify();})));
             for (id,name) in crate::ble_clock::devices(){content=content.child(self.button(SharedString::from(format!("ble-device-{id}")),SharedString::from(name),false).on_click(cx.listener(move|this,_,_,cx|{if let Err(e)=crate::ble_clock::select(&id){this.music.status=e;}cx.notify();})));}
         }
         #[cfg(all(feature="ble",not(any(target_family="wasm",target_os="android"))))]
@@ -2012,7 +2012,7 @@ impl Viewer {
             .child(self.button("ble-role-join","Join",false).on_click(cx.listener(|this,_,_,cx|{crate::ble_native::scan(this.music.join_ble_transport());cx.notify();})))
             .child(crate::ble_native::status());
             for (id,name) in crate::ble_native::devices(){content=content.child(self.button(SharedString::from(format!("ble-device-{id}")),SharedString::from(name),false).on_click(cx.listener(move|_,_,_,cx|{crate::ble_native::select(id.clone());cx.notify();})));}
-            content=content.child(self.button("ble-stop","Disconnect",false).on_click(cx.listener(|this,_,_,cx|{crate::ble_native::stop();this.music.leave_network();cx.notify();})));
+            content=content.child(self.button("ble-stop","Disconnect",false).on_click(cx.listener(|this,_,_,cx|{this.disconnect_session();cx.notify();})));
         }
         content=content.child(self.button("ble-dialog-close","Close",false).on_click(cx.listener(|this,_,_,cx|{
             #[cfg(target_family="wasm")]

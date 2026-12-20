@@ -18,6 +18,10 @@ const SERVICE: Uuid = Uuid::from_u128(0x770e320065ba44cc9e24816dba9222c0);
 const RX: Uuid = Uuid::from_u128(0x770e320165ba44cc9e24816dba9222c0);
 const READY: Uuid = Uuid::from_u128(0x770e320365ba44cc9e24816dba9222c0);
 const TX: Uuid = Uuid::from_u128(0x770e320265ba44cc9e24816dba9222c0);
+static BOUND_PEERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub fn bound_peers() -> usize {
+    BOUND_PEERS.load(Ordering::Relaxed)
+}
 static STATUS: Mutex<String> = Mutex::new(String::new());
 static DEVICES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 static SELECTED: Mutex<Option<String>> = Mutex::new(None);
@@ -56,6 +60,7 @@ pub fn stop() {
     DEVICES.lock().unwrap().clear();
     *SELECTED.lock().unwrap() = None;
     STATUS.lock().unwrap().clear();
+    BOUND_PEERS.store(0, Ordering::Relaxed);
 }
 fn launch(initial: &str, work: impl FnOnce(Arc<AtomicBool>) -> Result<(), String> + Send + 'static) {
     stop();
@@ -409,6 +414,7 @@ pub fn host(host: e_midi::peer_transport::PeerHost) {
             }
             peers.retain(|_,peer|peer.seen.elapsed()<std::time::Duration::from_secs(10));
             order.retain(|id|peers.contains_key(id));
+            BOUND_PEERS.store(peers.values().filter(|peer|peer.bound).count(),Ordering::Relaxed);
             if shown!=peers.len(){shown=peers.len();*STATUS.lock().unwrap()=format!("Hosting BLE clock · {shown} connected client(s)");}
             // Poll and transmit in round-robin order. One slow client cannot
             // monopolize the host, and every frame carries its logical channel.

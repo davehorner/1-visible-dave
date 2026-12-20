@@ -7,7 +7,8 @@ window.referencePlaying=index=>frames.get(index)?.contentWindow.referencePlaying
 let shareDecoders=false;
 window.referenceBuffering=()=>{shareDecoders=true;};
 function playbackSurfaces(updates){
- if(!shareDecoders)return updates;
+ // Full turns already have a single decoder owner, which may be a wall frame.
+ if(!shareDecoders||updates.some(u=>u.state.turn))return updates;
  return updates.map(u=>{
   if(u.index>=2)return {...u,visible:false};
   if(!u.visible||!u.state.running||u.state.ready)return u;

@@ -174,6 +174,8 @@ public final class MainActivity extends android.app.NativeActivity {
     private static final java.util.concurrent.atomic.AtomicIntegerArray referenceStatuses=new java.util.concurrent.atomic.AtomicIntegerArray(4);
     public static int referenceStatus(int index){return index>=0&&index<4?referenceStatuses.get(index):0;}
     public static int takeReferencePrepared(){return referencePrepared.getAndSet(0);}
+    private static final java.util.concurrent.atomic.AtomicInteger referenceEnd=new java.util.concurrent.atomic.AtomicInteger();
+    public static int takeReferenceEnd(){return referenceEnd.getAndSet(0);}
     public static int takeReferenceStart(){return referenceStart.getAndSet(0);}
     private static final double[] videoSeconds = new double[2];
     private static final long[] videoAt = new long[2];
@@ -197,6 +199,7 @@ public final class MainActivity extends android.app.NativeActivity {
             }
         }
         @android.webkit.JavascriptInterface public void prepared(int index){if(index>=0&&index<2)referencePrepared.set(index+1);}
+        @android.webkit.JavascriptInterface public void ended(int turn){referenceEnd.set(turn);}
         @android.webkit.JavascriptInterface public void started(int index){if(index>=0&&index<2)referenceStart.set(index+1);}
         @android.webkit.JavascriptInterface public void status(int index,int status){if(index>=0&&index<4)referenceStatuses.set(index,status);}
     }

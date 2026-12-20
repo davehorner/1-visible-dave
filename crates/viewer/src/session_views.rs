@@ -1,32 +1,48 @@
 //! Stable wire IDs, independent of which tabs were compiled into this build.
 use super::*;
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use brain_viewer_core::cinema::Checkpoint;
 use e_midi::session::ApplicationCue;
 
 // Standard Base64 never contains a dash. Keep the visual section independently
 // decodable on builds without a Pd editor, and preserve V2 for visual-only hosts.
-fn split_pd(data:&str)->&str {
-    data.strip_prefix("P1").and_then(|s|s.split_once('-')).map_or(data, |(_,v)|v)
+fn split_pd(data: &str) -> &str {
+    data.strip_prefix("P1")
+        .and_then(|s| s.split_once('-'))
+        .map_or(data, |(_, v)| v)
 }
 
-#[cfg(all(feature="pd-editor",not(target_family="wasm")))]
-fn combine_pd(visual:Option<String>, pd:Option<gpui_pd::playback::Playback>)->Option<String> {
-    let Some(frame)=pd.filter(|p|p.valid()) else{return visual};
-    let Ok(bytes)=postcard::to_allocvec(&frame) else{return visual};
-    let mut packet=format!("P1{}-",STANDARD.encode(bytes));
-    if let Some(ref v)=visual {packet.push_str(v);}
-    if packet.len()<=3000 {Some(packet)} else {visual}
+#[cfg(all(feature = "pd-editor", not(target_family = "wasm")))]
+fn combine_pd(visual: Option<String>, pd: Option<gpui_pd::playback::Playback>) -> Option<String> {
+    let Some(frame) = pd.filter(|p| p.valid()) else {
+        return visual;
+    };
+    let Ok(bytes) = postcard::to_allocvec(&frame) else {
+        return visual;
+    };
+    let mut packet = format!("P1{}-", STANDARD.encode(bytes));
+    if let Some(ref v) = visual {
+        packet.push_str(v);
+    }
+    if packet.len() <= 3000 {
+        Some(packet)
+    } else {
+        visual
+    }
 }
 
-#[cfg(feature="pd-editor")]
-fn decode_pd(data:&str)->Option<gpui_pd::playback::Playback>{
-    let encoded=if let Some(delta)=data.strip_prefix("D1") {
+#[cfg(feature = "pd-editor")]
+fn decode_pd(data: &str) -> Option<gpui_pd::playback::Playback> {
+    let encoded = if let Some(delta) = data.strip_prefix("D1") {
         delta
-    } else {data.strip_prefix("P1")?.split_once('-')?.0};
-    if encoded.len()>3000 {return None}
-    let bytes=STANDARD.decode(encoded).ok()?;
-    let frame:gpui_pd::playback::Playback=postcard::from_bytes(&bytes).ok()?;
+    } else {
+        data.strip_prefix("P1")?.split_once('-')?.0
+    };
+    if encoded.len() > 3000 {
+        return None;
+    }
+    let bytes = STANDARD.decode(encoded).ok()?;
+    let frame: gpui_pd::playback::Playback = postcard::from_bytes(&bytes).ok()?;
     frame.valid().then_some(frame)
 }
 
@@ -34,30 +50,49 @@ fn decode_pd(data:&str)->Option<gpui_pd::playback::Playback>{
 pub(super) struct PresentationSync {
     cue: Option<ApplicationCue>,
     last_sent: Option<f64>,
-    #[cfg(all(feature="scan",not(target_family="wasm")))]
-    video_transition: Option<(bool,usize,Option<u32>,bool)>,
-    #[cfg(all(feature="pd-editor",not(target_family="wasm")))]
+    #[cfg(all(feature = "scan", not(target_family = "wasm")))]
+    video_transition: Option<(bool, usize, u32, Option<u32>, bool)>,
+    #[cfg(all(feature = "pd-editor", not(target_family = "wasm")))]
     last_control: Option<f64>,
-    #[cfg(feature="pd-editor")]
-    pd_anchor: Option<(u64,u32,Option<String>)>,
+    #[cfg(feature = "pd-editor")]
+    pd_anchor: Option<(u64, u32, Option<String>)>,
     pub(super) phase: [Option<(web_time::Instant, f32, usize)>; 3],
     pending: Option<(f64, Presentation)>,
-    #[cfg(all(feature="scan",not(target_family="wasm")))]
+    #[cfg(all(feature = "scan", not(target_family = "wasm")))]
     video_probe: Option<(f64, crate::reference_video::VideoSnapshot)>,
 }
 
-#[cfg(feature="pd-editor")]
 impl PresentationSync {
-    fn receive_pd(&mut self,data:&str)->Option<gpui_pd::playback::Playback>{
-        let mut frame=decode_pd(data)?;
-        if data.starts_with("D1"){
+    fn clock_unavailable(&mut self, connected: bool) {
+        if !connected {
+            *self = Self::default();
+            return;
+        }
+        // Selection::take_due delivers a revision once. Keep that revision
+        // while probes recover, but never apply pre-gap timing or video ACKs.
+        self.pending = None;
+        self.last_sent = None;
+        #[cfg(all(feature = "scan", not(target_family = "wasm")))]
+        {
+            self.video_probe = None;
+        }
+    }
+}
+
+#[cfg(feature = "pd-editor")]
+impl PresentationSync {
+    fn receive_pd(&mut self, data: &str) -> Option<gpui_pd::playback::Playback> {
+        let mut frame = decode_pd(data)?;
+        if data.starts_with("D1") {
             // A delta cannot start a different patch or replace the baseline
             // a late joiner needs to establish its playhead.
-            let (generation,layout,example)=self.pd_anchor.as_ref()?;
-            if (*generation,*layout)!=(frame.generation,frame.layout){return None}
-            frame.example=example.clone();
-        }else{
-            self.pd_anchor=Some((frame.generation,frame.layout,frame.example.clone()));
+            let (generation, layout, example) = self.pd_anchor.as_ref()?;
+            if (*generation, *layout) != (frame.generation, frame.layout) {
+                return None;
+            }
+            frame.example = example.clone();
+        } else {
+            self.pd_anchor = Some((frame.generation, frame.layout, frame.example.clone()));
         }
         Some(frame)
     }
@@ -83,46 +118,66 @@ enum Presentation {
 impl Presentation {
     fn decode(data: &str) -> Option<Self> {
         let bytes = STANDARD.decode(data.strip_prefix("V2")?).ok()?;
-        let (mut page,extra)=postcard::take_from_bytes(&bytes).ok()?;
+        let (mut page, extra) = postcard::take_from_bytes(&bytes).ok()?;
+        // Keep the postcard layout stable. Older readers ignore unknown trailers.
+        #[cfg(feature = "scan")]
+        let extra = if let Self::Scan(scan) = &mut page {
+            if matches!(extra.len(), 5 | 10 | 12) && extra[extra.len() - 5] == b'T' {
+                let (prefix, token) = extra.split_at(extra.len() - 5);
+                scan.video.turn = u32::from_le_bytes(token[1..].try_into().ok()?);
+                prefix
+            } else {
+                extra
+            }
+        } else {
+            extra
+        };
         // A short optional trailer keeps the original V2 postcard readable
         // by viewers that only understand instantaneous track selection.
-        #[cfg(feature="scan")]
-        if let (Self::Scan(scan),[kind @ (b'P'|b'S'),a,b,c,d])=(&mut page,extra){
-            scan.video.prime=*kind==b'S';
-            scan.video.prepare_id=Some(u32::from_le_bytes([*a,*b,*c,*d]));
+        #[cfg(feature = "scan")]
+        if let (Self::Scan(scan), [kind @ (b'P' | b'S'), a, b, c, d]) = (&mut page, extra) {
+            scan.video.prime = *kind == b'S';
+            scan.video.prepare_id = Some(u32::from_le_bytes([*a, *b, *c, *d]));
         }
-        #[cfg(feature="scan")]
-        if let (Self::Scan(scan),[b'F',lo,hi,d0,d1])=(&mut page,extra){
-            let duration=u16::from_le_bytes([*d0,*d1]);
+        #[cfg(feature = "scan")]
+        if let (Self::Scan(scan), [b'F', lo, hi, d0, d1]) = (&mut page, extra) {
+            let duration = u16::from_le_bytes([*d0, *d1]);
             if (2000..=3000).contains(&duration) {
-                scan.video.fade_ms=Some((u16::from_le_bytes([*lo,*hi]),duration));
+                scan.video.fade_ms = Some((u16::from_le_bytes([*lo, *hi]), duration));
             }
         }
-        #[cfg(all(feature="scan",feature="pd-timing"))]
-        if let (Self::Scan(scan), [b'C',a,b,c,d,lo,hi])=(&mut page,extra) {
-            scan.video.chirp=Some((u32::from_le_bytes([*a,*b,*c,*d]),u16::from_le_bytes([*lo,*hi])));
+        #[cfg(all(feature = "scan", feature = "pd-timing"))]
+        if let (Self::Scan(scan), [b'C', a, b, c, d, lo, hi]) = (&mut page, extra) {
+            scan.video.chirp = Some((
+                u32::from_le_bytes([*a, *b, *c, *d]),
+                u16::from_le_bytes([*lo, *hi]),
+            ));
         }
         Some(page)
     }
     #[cfg(not(target_family = "wasm"))]
     fn encode(&self) -> Option<String> {
         let mut data = postcard::to_allocvec(self).ok()?;
-        #[cfg(feature="scan")]
-        if let Self::Scan(scan)=self {
-            #[cfg(feature="pd-timing")]
-            if let Some((id,delay))=scan.video.chirp {
+        #[cfg(feature = "scan")]
+        if let Self::Scan(scan) = self {
+            #[cfg(feature = "pd-timing")]
+            if let Some((id, delay)) = scan.video.chirp {
                 data.push(b'C');
                 data.extend(id.to_le_bytes());
                 data.extend(delay.to_le_bytes());
                 return Some(format!("V2{}", STANDARD.encode(data)));
             }
-            if let Some(token)=scan.video.prepare_id {
-                data.push(if scan.video.prime {b'S'}else{b'P'});
+            if let Some(token) = scan.video.prepare_id {
+                data.push(if scan.video.prime { b'S' } else { b'P' });
                 data.extend(token.to_le_bytes());
-            } else if let Some((ms,duration))=scan.video.fade_ms {
+            } else if let Some((ms, duration)) = scan.video.fade_ms {
                 data.push(b'F');
                 data.extend(ms.to_le_bytes());
                 data.extend(duration.to_le_bytes());
+            }
+            if scan.video.turn != 0 {
+                data.push(b'T');
+                data.extend(scan.video.turn.to_le_bytes());
             }
         }
         Some(format!("V2{}", STANDARD.encode(data)))
@@ -222,13 +277,27 @@ impl Viewer {
 
     pub(super) fn poll_session_view(&mut self, cx: &mut Context<Self>) {
         let sample = self.music.session_clock();
-        self.poll_presentation(sample, cx);
+        let status = self.music.network_status();
+        #[cfg(not(target_family = "wasm"))]
+        let host = status.host;
+        #[cfg(target_family = "wasm")]
+        let host = false;
+        #[cfg(feature = "scan")]
+        if let Some(scan) = &self.scan {
+            scan.update(cx, |scan, cx| {
+                scan.set_video_follower(status.active && !host, cx)
+            });
+        }
+        self.poll_ble_alarm(status.active, host, sample.is_some());
+        self.poll_presentation(sample, status.active, host, cx);
         #[cfg(feature = "pd-editor")]
         {
             use gpui_pd::session_feed::{Cue, Sample};
-            if sample.is_none() {
-                #[cfg(target_family="wasm")]
-                if self.pd_cue.is_some(){gpui_pd::playback::detach_browser();}
+            if sample.is_none() && !status.active {
+                #[cfg(target_family = "wasm")]
+                if self.pd_cue.is_some() {
+                    gpui_pd::playback::detach_browser();
+                }
                 self.pd_cue = None;
                 self.pd_pending = None;
             }
@@ -237,32 +306,48 @@ impl Viewer {
                 offset_ms: clock.offset_ms,
                 rtt_ms: clock.rtt_ms,
                 cue: self.pd_cue.map(|cue| Cue {
-                    schema: cue.schema, value: cue.value, revision: cue.revision, at_ms: cue.at,
+                    schema: cue.schema,
+                    value: cue.value,
+                    revision: cue.revision,
+                    at_ms: cue.at,
                 }),
             });
             #[cfg(not(target_family = "wasm"))]
             if let Some(host) = &self.pd_native_host {
-                let status=self.music.network_status();
-                let rtt=sample.filter(|_|status.ready>0).map(|clock|clock.rtt_ms);
-                host.playback_role(sample.is_some() && status.host, sample.is_some(), rtt,status.control_delivery_ms);
-                let live=status.live;
-                if let Some(cue)=self.pd_cue {
+                let rtt = sample
+                    .filter(|_| status.ready > 0)
+                    .map(|clock| clock.rtt_ms);
+                host.playback_role(
+                    sample.is_some() && status.host,
+                    sample.is_some(),
+                    rtt,
+                    status.control_delivery_ms,
+                );
+                let live = status.live;
+                if let Some(cue) = self.pd_cue {
                     if status.host {
-                        host.control_sender(Some(Box::new(move |frame|{
-                            if let Ok(bytes)=postcard::to_allocvec(&frame){
-                                live.publish(cue.revision,format!("D1{}",STANDARD.encode(bytes)));
+                        host.control_sender(Some(Box::new(move |frame| {
+                            if let Ok(bytes) = postcard::to_allocvec(&frame) {
+                                live.publish(cue.revision, format!("D1{}", STANDARD.encode(bytes)));
                             }
                         })));
                     } else {
                         host.control_sender(None);
-                        if let Some(deliver)=host.control_receiver(){
-                            live.listen(cue.revision,std::sync::Arc::new(move |data,age|{
-                                if !data.starts_with("D1") || age>3000. {return false}
-                                decode_pd(data).is_some_and(|delta|deliver(delta,age))
-                            }));
+                        if let Some(deliver) = host.control_receiver() {
+                            live.listen(
+                                cue.revision,
+                                std::sync::Arc::new(move |data, age| {
+                                    if !data.starts_with("D1") || age > 3000. {
+                                        return false;
+                                    }
+                                    decode_pd(data).is_some_and(|delta| deliver(delta, age))
+                                }),
+                            );
                         }
                     }
-                }else{host.control_sender(None);}
+                } else {
+                    host.control_sender(None);
+                }
                 host.update_session(frame);
             }
             #[cfg(target_family = "wasm")]
@@ -270,41 +355,60 @@ impl Viewer {
         }
     }
 
-    #[cfg(feature="pd-editor")]
+    #[cfg(feature = "pd-editor")]
     pub(super) fn follow_pd(&self, frame: gpui_pd::playback::Playback, age: f64) {
-        #[cfg(not(target_family="wasm"))]
-        if let Some(host)=&self.pd_native_host {
-            if let Err(error)=host.follow_playback(frame,age) {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(host) = &self.pd_native_host {
+            if let Err(error) = host.follow_playback(frame, age) {
                 log::warn!("Pd playback sync: {error}");
             }
         }
-        #[cfg(target_family="wasm")]
-        gpui_pd::playback::follow_browser(frame,age);
+        #[cfg(target_family = "wasm")]
+        gpui_pd::playback::follow_browser(frame, age);
     }
 
-    #[cfg(all(feature="pd-editor",not(target_family="wasm")))]
-    fn publish_pd_controls(&mut self, revision:u64, clock:e_midi::session::SessionClock) {
+    #[cfg(all(feature = "pd-editor", not(target_family = "wasm")))]
+    fn publish_pd_controls(&mut self, revision: u64, clock: e_midi::session::SessionClock) {
         // Rate-limit continuous drags according to link speed. The first event
         // after an idle period always goes on the next poll.
-        let gap=(clock.rtt_ms*0.4).clamp(12.,45.);
-        if self.presentation_sync.last_control.is_some_and(|at|clock.host_ms-at<gap) {return}
-        let Some(delta)=self.pd_native_host.as_ref().and_then(|h|h.control_delta()) else{return};
-        if self.presentation_sync.pd_anchor.as_ref().is_none_or(|(generation,layout,_)|
-            (*generation,*layout)!=(delta.generation,delta.layout)){
+        let gap = (clock.rtt_ms * 0.4).clamp(12., 45.);
+        if self
+            .presentation_sync
+            .last_control
+            .is_some_and(|at| clock.host_ms - at < gap)
+        {
+            return;
+        }
+        let Some(delta) = self.pd_native_host.as_ref().and_then(|h| h.control_delta()) else {
+            return;
+        };
+        if self
+            .presentation_sync
+            .pd_anchor
+            .as_ref()
+            .is_none_or(|(generation, layout, _)| {
+                (*generation, *layout) != (delta.generation, delta.layout)
+            })
+        {
             // The patch changed between regular checkpoints. Its first control
             // must include the example identity and any retained slider values.
-            if let Some(frame)=self.pd_native_host.as_ref().and_then(|h|h.playback_snapshot()){
-                self.presentation_sync.pd_anchor=Some((frame.generation,frame.layout,frame.example.clone()));
-                if let Some(data)=combine_pd(None,Some(frame)){
-                    self.music.publish_snapshot(revision,data);
+            if let Some(frame) = self
+                .pd_native_host
+                .as_ref()
+                .and_then(|h| h.playback_snapshot())
+            {
+                self.presentation_sync.pd_anchor =
+                    Some((frame.generation, frame.layout, frame.example.clone()));
+                if let Some(data) = combine_pd(None, Some(frame)) {
+                    self.music.publish_snapshot(revision, data);
                 }
             }
             return;
         }
-        if let Ok(bytes)=postcard::to_allocvec(&delta) {
-            let data=format!("D1{}",STANDARD.encode(bytes));
-            if self.music.publish_snapshot(revision,data){
-                self.presentation_sync.last_control=Some(clock.host_ms);
+        if let Ok(bytes) = postcard::to_allocvec(&delta) {
+            let data = format!("D1{}", STANDARD.encode(bytes));
+            if self.music.publish_snapshot(revision, data) {
+                self.presentation_sync.last_control = Some(clock.host_ms);
             }
         }
     }
@@ -312,20 +416,26 @@ impl Viewer {
     fn take_session_cue(&mut self) -> Option<ApplicationCue> {
         let cue = self.music.take_application()?;
         #[cfg(feature = "pd-editor")]
-        { self.pd_cue = Some(cue); }
+        {
+            self.pd_cue = Some(cue);
+        }
         Some(cue)
     }
 
-    fn poll_presentation(&mut self, sample: Option<e_midi::session::SessionClock>, cx: &mut Context<Self>) {
+    fn poll_presentation(
+        &mut self,
+        sample: Option<e_midi::session::SessionClock>,
+        connected: bool,
+        host: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(clock) = sample else {
-            self.presentation_sync = Default::default();
-            self.pending_page = None;
+            self.presentation_sync.clock_unavailable(connected);
+            if !connected {
+                self.pending_page = None;
+            }
             return;
         };
-        #[cfg(not(target_family = "wasm"))]
-        let host = self.music.network_status().host;
-        #[cfg(target_family = "wasm")]
-        let host = false;
         #[cfg(not(target_family = "wasm"))]
         if host && self.music.current_application().is_none() {
             // A host can start while already showing the demo or a model.
@@ -361,12 +471,12 @@ impl Viewer {
         if host {
             // Publish prepare, commit and pause on the next UI poll. Do not
             // increase the steady-state BLE snapshot rate during playback.
-            #[cfg(all(feature="scan",not(target_family="wasm")))]
+            #[cfg(all(feature = "scan", not(target_family = "wasm")))]
             {
-                let key=self.scan.as_ref().map(|s|s.read(cx).video_transition(cx));
-                if key!=self.presentation_sync.video_transition {
-                    self.presentation_sync.video_transition=key;
-                    self.presentation_sync.last_sent=None;
+                let key = self.scan.as_ref().map(|s| s.read(cx).video_transition(cx));
+                if key != self.presentation_sync.video_transition {
+                    self.presentation_sync.video_transition = key;
+                    self.presentation_sync.last_sent = None;
                 }
             }
             #[cfg(not(target_family = "wasm"))]
@@ -377,17 +487,22 @@ impl Viewer {
             {
                 self.presentation_sync.last_sent = Some(clock.host_ms);
                 let data = self.capture_presentation(cx).and_then(|p| p.encode());
-                #[cfg(feature="pd-editor")]
+                #[cfg(feature = "pd-editor")]
                 let data = {
-                    let frame=self.pd_native_host.as_ref().and_then(|h|h.playback_snapshot());
-                    self.presentation_sync.pd_anchor=frame.as_ref().map(|p|(p.generation,p.layout,p.example.clone()));
-                    combine_pd(data,frame)
+                    let frame = self
+                        .pd_native_host
+                        .as_ref()
+                        .and_then(|h| h.playback_snapshot());
+                    self.presentation_sync.pd_anchor = frame
+                        .as_ref()
+                        .map(|p| (p.generation, p.layout, p.example.clone()));
+                    combine_pd(data, frame)
                 };
                 if let Some(data) = data {
                     self.music.publish_snapshot(cue.revision, data);
                 }
             } else {
-                #[cfg(feature="pd-editor")]
+                #[cfg(feature = "pd-editor")]
                 self.publish_pd_controls(cue.revision, clock);
             }
             return;
@@ -396,16 +511,18 @@ impl Viewer {
             if owner.revision == cue.revision && owner.schema == SCHEMA && owner.value == cue.value
             {
                 let visual = split_pd(&s.data);
-                #[cfg(feature="pd-editor")]
+                #[cfg(feature = "pd-editor")]
                 if let Some(frame) = self.presentation_sync.receive_pd(&s.data) {
-                    if s.data.starts_with("D1") && self.pd_pending.is_some(){return}
-                    let age = clock.host_ms-s.at;
+                    if s.data.starts_with("D1") && self.pd_pending.is_some() {
+                        return;
+                    }
+                    let age = clock.host_ms - s.at;
                     if age < 3000. {
                         if self.pd_workspace.is_none() {
-                            self.pd_pending=Some((frame,s.at));
+                            self.pd_pending = Some((frame, s.at));
                             cx.notify();
                         } else {
-                            self.follow_pd(frame,age);
+                            self.follow_pd(frame, age);
                         }
                     }
                 }
@@ -420,11 +537,14 @@ impl Viewer {
         if let Some((at, state)) = self.presentation_sync.pending.take() {
             let age = ((clock.host_ms - at) / 1000.).max(0.);
             if age < 3. {
-                #[cfg(all(feature="scan",not(target_family="wasm")))]
+                #[cfg(all(feature = "scan", not(target_family = "wasm")))]
                 {
                     self.presentation_sync.video_probe = match &state {
-                        Presentation::Scan(scan) if self.scan.is_some() && scan.video.prepare_id.is_some() =>
-                            Some((at, scan.video.clone())),
+                        Presentation::Scan(scan)
+                            if self.scan.is_some() && scan.video.prepare_id.is_some() =>
+                        {
+                            Some((at, scan.video.clone()))
+                        }
                         _ => None,
                     };
                     if self.presentation_sync.video_probe.is_none() {
@@ -437,7 +557,7 @@ impl Viewer {
         // Recheck as soon as the decoder catches up between 400 ms snapshots.
         // Send at most one positive response per target sample. Don't extrapolate
         // stale positions across a disconnection or an extended buffering stall.
-        #[cfg(all(feature="scan",not(target_family="wasm")))]
+        #[cfg(all(feature = "scan", not(target_family = "wasm")))]
         if let Some((at, video)) = &self.presentation_sync.video_probe {
             let age = ((clock.host_ms - at) / 1000.).max(0.);
             if age > 1. {
@@ -490,8 +610,11 @@ impl Viewer {
     fn capture_presentation(&self, _cx: &App) -> Option<Presentation> {
         #[cfg(feature = "scan")]
         if let Some(scan) = &self.scan {
-            let status=self.music.network_status();
-            return scan.read(_cx).snapshot(_cx,status.rtt_ms,status.application_ready).map(Presentation::Scan);
+            let status = self.music.network_status();
+            return scan
+                .read(_cx)
+                .snapshot(_cx, status.rtt_ms, status.application_ready)
+                .map(Presentation::Scan);
         }
         if self.music_mode || self.pd_mode || self.editor_mode || self.script_loading {
             return None;
@@ -674,38 +797,108 @@ impl Viewer {
 mod tests {
     use super::{Camera, Model, Presentation};
 
-    #[cfg(feature="pd-editor")]
+    #[test]
+    fn consumed_cue_survives_clock_gaps_but_not_disconnect() {
+        let cue = super::ApplicationCue {
+            schema: super::SCHEMA,
+            value: 1,
+            revision: 42,
+            at: 1234.,
+        };
+        let mut sync = super::PresentationSync {
+            cue: Some(cue),
+            last_sent: Some(2000.),
+            ..Default::default()
+        };
+        for _ in 0..600 {
+            sync.clock_unavailable(true);
+        }
+        assert_eq!(sync.cue.unwrap().revision, 42);
+        assert!(sync.last_sent.is_none());
+        sync.clock_unavailable(false);
+        assert!(sync.cue.is_none());
+    }
+
+    #[cfg(feature = "scan")]
+    #[test]
+    fn video_turn_round_trips_with_legacy_and_timed_snapshots() {
+        let mut scan:crate::scan::ScanSnapshot=serde_json::from_value(serde_json::json!({
+            "fracture":{"epoch":1,"active":{"seed":2,"pieces":8},"completed":0,"start":0,"recipes":[]},
+            "chamber":1,"position":0,"paused":false,"yaw":0,"pitch":0,"zoom":1,"cloud":false,"slices":null,
+            "video":{"enabled":true,"running":true,"active":0,"slots":[0,1],"scope":"All","positions":[23.0,null]}
+        })).unwrap();
+        for (turn, prepare, fade) in [
+            (0, None, None),
+            (1, None, None),
+            (2, Some(8), None),
+            (u32::MAX, None, Some((55, 2400))),
+        ] {
+            scan.video.turn = turn;
+            scan.video.prepare_id = prepare;
+            scan.video.fade_ms = fade;
+            let data = Presentation::Scan(scan).encode().unwrap();
+            let Presentation::Scan(restored) = Presentation::decode(&data).unwrap() else {
+                panic!("missing Scan")
+            };
+            assert_eq!(restored.video.turn, turn);
+            assert_eq!(restored.video.prepare_id, prepare);
+            assert_eq!(restored.video.fade_ms, fade);
+            scan = restored;
+        }
+    }
+
+    #[cfg(feature = "pd-editor")]
     #[test]
     fn pd_and_visual_snapshots_share_the_ble_budget() {
         use gpui_pd::playback::{Event, Playback};
-        let event=|i:u64|Event{seq:500000+i,ms:86400000+i,slot:20000+i as u32,value:Some(0.75)};
-        let frame=Playback{example:Some("p".repeat(128)),layout:u32::MAX,generation:42,
-            ms:86400100,running:true,baseline:(0..32).map(event).collect(),events:(32..64).map(event).collect()};
-        let visual=format!("V2{}", "A".repeat(1000));
-        for image in [None,Some(visual.clone())]{
-            let packet=super::combine_pd(image.clone(),Some(frame.clone())).unwrap();
-            assert!(packet.len()<=3000);
-            assert!(packet.bytes().all(|b|b.is_ascii_alphanumeric()||b"+/=_-".contains(&b)));
-            let restored=super::decode_pd(&packet).unwrap();
-            assert_eq!(restored.events[31].seq,500063);
-            assert_eq!(super::split_pd(&packet),image.as_deref().unwrap_or(""));
+        let event = |i: u64| Event {
+            seq: 500000 + i,
+            ms: 86400000 + i,
+            slot: 20000 + i as u32,
+            value: Some(0.75),
+        };
+        let frame = Playback {
+            example: Some("p".repeat(128)),
+            layout: u32::MAX,
+            generation: 42,
+            ms: 86400100,
+            running: true,
+            baseline: (0..32).map(event).collect(),
+            events: (32..64).map(event).collect(),
+        };
+        let visual = format!("V2{}", "A".repeat(1000));
+        for image in [None, Some(visual.clone())] {
+            let packet = super::combine_pd(image.clone(), Some(frame.clone())).unwrap();
+            assert!(packet.len() <= 3000);
+            assert!(packet
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+/=_-".contains(&b)));
+            let restored = super::decode_pd(&packet).unwrap();
+            assert_eq!(restored.events[31].seq, 500063);
+            assert_eq!(super::split_pd(&packet), image.as_deref().unwrap_or(""));
         }
         use base64::Engine;
-        let mut sync=super::PresentationSync::default();
-        let mut delta=frame.clone();
-        delta.example=None;
+        let mut sync = super::PresentationSync::default();
+        let mut delta = frame.clone();
+        delta.example = None;
         delta.baseline.clear();
         delta.events.drain(..26);
-        let encode=|f:&Playback|format!("D1{}",super::STANDARD.encode(postcard::to_allocvec(f).unwrap()));
-        let compact=encode(&delta);
-        assert!(compact.len()<160);
+        let encode = |f: &Playback| {
+            format!(
+                "D1{}",
+                super::STANDARD.encode(postcard::to_allocvec(f).unwrap())
+            )
+        };
+        let compact = encode(&delta);
+        assert!(compact.len() < 160);
         assert!(sync.receive_pd(&compact).is_none());
-        sync.receive_pd(&super::combine_pd(None,Some(frame.clone())).unwrap()).unwrap();
-        assert_eq!(sync.receive_pd(&compact).unwrap().example,frame.example);
-        delta.generation+=1;
+        sync.receive_pd(&super::combine_pd(None, Some(frame.clone())).unwrap())
+            .unwrap();
+        assert_eq!(sync.receive_pd(&compact).unwrap().example, frame.example);
+        delta.generation += 1;
         assert!(sync.receive_pd(&encode(&delta)).is_none());
         assert!(super::decode_pd("P1bad-").is_none());
-        assert_eq!(super::split_pd(&visual),visual);
+        assert_eq!(super::split_pd(&visual), visual);
     }
     #[test]
     fn bundled_demo_snapshots_fit_and_restore() {

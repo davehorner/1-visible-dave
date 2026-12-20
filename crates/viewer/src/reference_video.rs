@@ -1,4 +1,6 @@
 //! Two official YouTube players mixed and moved only inside Scan.
+#[path="video_rounds.rs"]
+mod video_rounds;
 use gpui::{prelude::*, *};
 use gpui_kit::component::{Disableable, Sizable, button::{Button, DropdownButton}, menu::PopupMenuItem};
 use std::{
@@ -21,6 +23,7 @@ pub(crate) fn audit_players()->[Option<serde_json::Value>;2] {
     TIMELINES.lock().unwrap().clone()
 }
 static AUDIO_READY: AtomicUsize = AtomicUsize::new(0);
+static ENDED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static USER_START: AtomicUsize = AtomicUsize::new(0);
 static STATUS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 static SCROLL: std::sync::Mutex<f32> = std::sync::Mutex::new(0.);
@@ -104,6 +107,8 @@ pub(crate) struct VideoSnapshot {
     pub(crate) fade_ms:Option<(u16,u16)>,
     #[serde(skip)]
     pub(crate) prime:bool,
+    #[serde(skip)]
+    pub(crate) turn:u32,
     #[cfg(feature="pd-timing")]
     #[serde(skip)]
     pub(crate) chirp: Option<(u32,u16)>,
@@ -169,8 +174,8 @@ fn committed_phase(duration:u16, acknowledged:bool)->f32 {
 }
 
 impl ReferenceVideo {
-    pub(crate) fn transition(&self)->(bool,usize,Option<u32>,bool) {
-        (self.running,self.active,self.waiting.map(|(id,_)|id),self.fade_start.is_some())
+    pub(crate) fn transition(&self)->(bool,usize,u32,Option<u32>,bool) {
+        (self.running,self.active,self.turn,self.waiting.map(|(id,_)|id),self.fade_start.is_some())
     }
     pub(crate) fn session_snapshot(&self,rtt:Option<f64>,ack:Option<u32>)->VideoSnapshot {
         self.last_snapshot.set(rtt.map(|rtt|(Instant::now(),fade_duration_ms(rtt),ack)));
@@ -197,19 +202,66 @@ impl ReferenceVideo {
     pub(crate) fn trim(&self) -> i16 { self.trim_ms }
     #[cfg(feature="pd-timing")]
     pub(crate) fn media_trim(&self) -> i16 { speaker_offset() }
-    pub(crate) fn next_track(&mut self,cx:&mut Context<Self>) {
-        self.enabled=true;
-        if self.running {
-            if self.pending.is_some(){return;}
-            self.pending=Some(self.active^1);
-        } else {self.active^=1;}
-        self.fade_start=None;
-        self.waiting=None;
-        self.next_turn=self.clock.elapsed().as_secs_f32()+24.;
+    pub(crate) fn following(&self) -> bool { self.following }
+
+    pub(crate) fn set_following(&mut self, following: bool, cx: &mut Context<Self>) {
+        self.following = following;
+        // Discard any local handoff already queued before joining, or a stale
+        // remote target when leaving. A missing clock sample changes neither.
+        self.pending = None;
+        self.waiting = None;
+        self.priming = false;
+        self.fade_start = None;
+        self.last_snapshot.set(None);
+        self.round = Default::default();
+        for player in &self.players {
+            player.update(cx, |p,_| p.session_time=None);
+        }
         self.configure(cx);
         cx.notify();
     }
-    // A start prepares the selected source. A track change prepares its sibling.
+    fn restricted(&self, cx:&App) -> bool {
+        self.players.iter().chain(&self.mirrors).any(|p|matches!(p.read(cx).status,1101|1150))
+    }
+    fn routes(&self, cx:&App) -> [Option<usize>;2] {
+        video_rounds::routes(
+            std::array::from_fn(|i|self.players[i].read(cx).failed),
+            std::array::from_fn(|i|self.mirrors[i].read(cx).failed),
+            self.scope.wall() && self.restricted(cx),
+        )
+    }
+    fn select_turn(&mut self, next:usize) {
+        self.active=next;
+        self.turn=self.turn.wrapping_add(1).max(1);
+        self.pending=None;
+        self.priming=false;
+        self.fade_start=None;
+        self.waiting=None;
+        self.turn_started=Instant::now();
+        self.first=(random(&mut self.rng)&1) as usize;
+    }
+    fn handoff(&mut self,next:usize,cx:&App) {
+        if self.running && !self.restricted(cx) && next!=self.active && !self.players[self.active].read(cx).failed {
+            self.pending=Some(next);
+            self.priming=false;
+            self.fade_start=None;
+            self.waiting=None;
+            self.prepare_since=Instant::now();
+        } else {
+            self.select_turn(next);
+        }
+    }
+    pub(crate) fn next_track(&mut self,cx:&mut Context<Self>) {
+        if self.following {return;}
+        self.enabled=true;
+        let available=self.routes(cx).map(|v|v.is_some());
+        if let Some(next)=self.round.finish(self.active,available,self.active^1) {
+            self.handoff(next,cx);
+        }
+        self.configure(cx);
+        cx.notify();
+    }
+    // Full playback primes both sources. Restricted playback primes one.
     fn begin_playback(&mut self) {
         self.fade_start=None;
         self.priming=self.running && self.scope.playback(true) &&
@@ -234,14 +286,15 @@ impl ReferenceVideo {
             }
         }
         self.begin_playback();
-        self.next_turn = self.clock.elapsed().as_secs_f32() + 24.;
         self.configure(cx);
         #[cfg(target_family = "wasm")]
-        web::gesture_start(self.active as u32, self.running);
+        if let Some(owner)=self.routes(cx)[self.active] {
+            web::gesture_start(owner as u32, self.running, self.turn,self.reduced);
+        }
         cx.notify();
     }
     pub(crate) fn snapshot(&self)->VideoSnapshot {
-        VideoSnapshot {enabled:self.enabled,running:self.running,active:self.active,slots:self.slots,
+        VideoSnapshot {turn:self.turn,enabled:self.enabled,running:self.running,active:self.active,slots:self.slots,
             #[cfg(feature="pd-timing")]
             chirp:self.chirp.and_then(|(id,at,remote)| {
                 let remaining = at.checked_duration_since(Instant::now())?.as_millis();
@@ -249,7 +302,11 @@ impl ReferenceVideo {
                     .then_some((id, (remaining as u16).saturating_add_signed(-self.trim_ms)))
             }),
             prime:self.priming,prepare_id:self.waiting.filter(|_|self.pending.is_some()).map(|(id,_)|id),
-            scope:self.scope,positions:std::array::from_fn(sampled_position),
+            scope:self.scope,positions:std::array::from_fn(|i| {
+                if i!=self.active && self.reduced {return None;}
+                if i==self.active && self.turn_started.elapsed()<Duration::from_millis(350) {return Some(0.);}
+                sampled_position(i)
+            }),
             fade_ms:self.fade_start.filter(|_|self.running).and_then(|(start,duration)|{
                 let elapsed=((self.clock.elapsed().as_secs_f32()-start)*1000.) as u16;
                 (elapsed<fade_window_ms(duration)).then_some((elapsed,duration))
@@ -268,6 +325,9 @@ impl ReferenceVideo {
         self.enabled=s.enabled;
         self.running=s.running;
         self.priming=s.prime;
+        self.following=true;
+        if s.turn!=0 {self.turn=s.turn;}
+        else if self.active!=s.active {self.turn=self.turn.wrapping_add(1).max(1);}
         self.active=s.active;
         self.waiting=None;
         self.fade_start=s.fade_ms.map(|(ms,duration)|(self.clock.elapsed().as_secs_f32()-ms as f32/1000.-age,duration));
@@ -276,7 +336,6 @@ impl ReferenceVideo {
         if self.slots!=s.slots {self.slots=s.slots;self.shuffle_revision+=1;}
         let now=self.clock.elapsed().as_secs_f32();
         self.next_move=now+16.;
-        self.next_turn=now+24.;
         for (i,player) in self.players.iter().enumerate(){
             player.update(cx,|p,_|{
                 p.session_time=s.positions[i].filter(|v|v.is_finite()&&*v>=0.).map(|t|
@@ -310,7 +369,14 @@ pub struct ReferenceVideo {
     rng: u64,
     clock: Instant,
     next_move: f32,
-    next_turn: f32,
+    turn: u32,
+    turn_started: Instant,
+    prepare_since: Instant,
+    first: usize,
+    reduced: bool,
+    round: video_rounds::Round,
+    following: bool,
+    routes: [Option<usize>;2],
 }
 impl ReferenceVideo {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -326,6 +392,17 @@ impl ReferenceVideo {
                 if this
                     .update(cx, |this, cx| {
                         let event = take_start();
+                        let ended = take_end();
+                        if this.following {
+                            // Drain local callbacks, including late callbacks from
+                            // the previous turn. Only the host picks a track or slot.
+                            let _ = take_prepared();
+                            if this.routes(cx)!=this.routes || this.restricted(cx)!=this.reduced {
+                                this.configure(cx);
+                                cx.notify();
+                            }
+                            return;
+                        }
                         let now = this.clock.elapsed().as_secs_f32();
                         let mut changed = false;
                         if event > 0 {
@@ -333,7 +410,6 @@ impl ReferenceVideo {
                             this.running = true;
                             this.active = (event - 1).min(1);
                             this.begin_playback();
-                            this.next_turn = now + 24.;
                             changed = true;
                         }
                         if this.enabled && this.running && now >= this.next_move {
@@ -343,7 +419,11 @@ impl ReferenceVideo {
                             changed = true;
                         }
                         if let Some(target)=this.pending {
-                            if this.players[target].read(cx).failed {
+                            if !this.priming && this.restricted(cx) {
+                                if this.routes(cx)[target].is_some() {this.select_turn(target);}
+                                else {this.pending=None;this.waiting=None;}
+                                changed=true;
+                            } else if this.routes(cx)[target].is_none() {
                                 this.pending=None;this.priming=false;this.waiting=None;changed=true;
                             } else if this.scope.playback(this.running) {
                                 let session=this.last_snapshot.get().filter(|(at,_,_)|at.elapsed()<Duration::from_secs(2));
@@ -353,24 +433,34 @@ impl ReferenceVideo {
                                 }
                                 let ack=session.and_then(|(_,_,ack)|ack);
                                 let commit=this.waiting.is_some_and(|(id,since)|(ack==Some(id)&&(!this.priming||source_playing(target)))||now-since>=3.);
-                                if commit || (prepared && session.is_none()) {
-                                    this.active=target;this.pending=None;this.priming=false;
+                                let switching=target!=this.active;
+                                if commit || (prepared && session.is_none()) || (switching && this.prepare_since.elapsed()>Duration::from_secs(3)) {
                                     let acknowledged=this.waiting.is_some_and(|(id,_)|ack==Some(id));
+                                    if switching {this.select_turn(target);}
+                                    this.pending=None;this.priming=false;
                                     // Freeze the duration for both players until the next handoff.
                                     this.fade_start=session.map(|(_,duration,_)|{
                                         (now-committed_phase(duration,acknowledged),duration)
-                                    });
+                                    }).or_else(||switching.then_some((now-1.6,2000)));
                                     this.waiting=None;
-                                    this.next_turn=now+24.;changed=true;
+                                    changed=true;
                                 }
                             }
                         }
-                        if this.enabled && this.scope.playback(this.running) && this.pending.is_none() && now >= this.next_turn {
-                            this.pending=Some(this.active^1);
-                            this.waiting=None;
-                            this.fade_start=None;
-                            this.next_turn = now + 22. + (random(&mut this.rng) % 14) as f32;
-                            changed = true;
+                        let routes=this.routes(cx);
+                        changed |= routes!=this.routes || this.reduced!=this.restricted(cx);
+                        if this.enabled && this.scope.playback(this.running)
+                            && this.pending.is_none() && (ended==this.turn || routes[this.active].is_none()) {
+                            let first=this.first;
+                            if let Some(next)=this.round.finish(this.active,routes.map(|r|r.is_some()),first) {
+                                this.handoff(next,cx);
+                            } else {
+                                this.running=false;
+                                this.pending=None;
+                                this.priming=false;
+                                this.waiting=None;
+                            }
+                            changed=true;
                         }
                         if changed {
                             this.configure(cx);
@@ -411,24 +501,42 @@ impl ReferenceVideo {
             rng: seed,
             clock: Instant::now(),
             next_move: 16.,
-            next_turn: 24.,
+            turn: (seed as u32).max(1),
+            turn_started: Instant::now(),
+            prepare_since: Instant::now(),
+            first: (seed>>12) as usize & 1,
+            reduced: false,
+            round: Default::default(),
+            following: false,
+            routes: [Some(0),Some(1)],
         }
     }
     pub fn wall_picture(&mut self, projections: [Option<[[f32; 4]; 3]>; 2], image_size: [u32; 2], mask: String, cx: &mut Context<Self>) {
-        for i in 0..2 { self.mirrors[i].update(cx, |p, _| { p.occlusion = mask.clone(); p.wall = true; p.projection = projections[i]; p.image_size = image_size; p.running=self.enabled&&self.scope.playback(self.running); p.selected=i==self.active; p.session_active=self.scope.wall(); }); }
+        for i in 0..2 { self.mirrors[i].update(cx, |p, _| { p.occlusion = mask.clone(); p.wall = true; p.projection = projections[i]; p.image_size = image_size; p.selected=i==self.active; p.session_active=self.scope.wall(); }); }
     }
     fn configure(&mut self, cx: &mut Context<Self>) {
         let fade=self.fade_start.map(|(start,duration)|(Instant::now(),self.clock.elapsed().as_secs_f32()-start,duration));
+        self.routes=self.routes(cx);
+        self.reduced=self.restricted(cx);
+        let next=self.round.clone().finish(self.active,self.routes.map(|r|r.is_some()),self.first);
+        let lead=if next==Some(self.active^1) {
+            self.last_snapshot.get().map_or(2.2,|(_,duration,_)|f32::from(duration)/1000.+0.9)
+        } else {0.};
         for i in 0..2 {
+            let owner=self.routes[i];
+            let playing=self.enabled && self.scope.playback(self.running);
             self.players[i].update(cx, |p, cx| {
-                p.running = self.enabled && self.scope.playback(self.running);
+                p.turn=self.turn;
+                p.following=self.following;
+                p.owner=owner==Some(i) && i==self.active;
+                p.reduced=self.reduced;
+                p.mix_lead=lead;
+                p.running = playing && (!self.reduced || p.owner);
                 p.session_active=self.scope!=Scope::Censored;
                 if !p.session_active {p.host.hide();}
-                p.audible = i == self.active;
+                p.audible = p.running && i==self.active;
                 p.preparing = !self.priming && self.pending==Some(i);
-                // Decode both sources in parallel. The start acknowledgement
-                // still waits only for the selected source.
-                p.priming=self.priming;
+                p.priming=self.priming && p.running;
                 #[cfg(feature="pd-timing")]
                 { p.chirp = self.chirp.filter(|_| i==0 && !self.running); }
                 p.fade=fade;
@@ -436,10 +544,23 @@ impl ReferenceVideo {
                 cx.notify();
             });
         }
-        for mirror in &self.mirrors {mirror.update(cx,|p,cx| {
-            p.session_active=self.scope.wall();p.running=self.enabled&&self.scope.playback(self.running)&&self.scope.wall();
-            if !p.session_active {p.host.hide();}cx.notify();
-        });}
+        for (i,mirror) in self.mirrors.iter().enumerate() {
+            let session_time=self.players[i].read(cx).session_time;
+            mirror.update(cx,|p,cx| {
+                p.session_active=self.scope.wall();
+                p.turn=self.turn;
+                p.following=self.following;
+                p.owner=self.routes[i]==Some(i+2) && i==self.active;
+                p.reduced=self.reduced;
+                p.running=(!self.reduced || p.owner) && self.enabled && self.scope.playback(self.running) && self.scope.wall();
+                p.audible=self.reduced && p.running;
+                p.priming=self.priming && p.running;
+                p.session_time=session_time;
+                p.fade=fade;
+                if !p.session_active {p.host.hide();}
+                cx.notify();
+            });
+        }
     }
     fn reshuffle(&mut self, cx: &mut Context<Self>) {
         self.enabled=true;
@@ -566,17 +687,20 @@ impl Render for ReferenceVideo {
                         .on_click(cx.listener(|_,_,_,cx|{set_speaker_offset(speaker_offset()+5);cx.notify();})))
                     .child(
                         Button::new("reference-next")
-                            .label("Next track")
+                            .label(if self.following {"Host selects track"} else {"Next track"})
+                            .disabled(self.following)
                             .small()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.next_track(cx);
                             })),
                     ),
             )
-            .child(div().text_color(rgb(0x9db5c0)).child(if self.is_censored() {"Censored pictures · playback paused".into()}else if self.running && self.players[self.active].read(cx).failed {
+            .child(div().text_color(rgb(0x9db5c0)).child(if self.is_censored() {"Censored pictures · playback paused".into()}else if self.running && self.routes[self.active].is_none() {
                 format!("Video {} unavailable on this device", self.active + 1)
             } else if cfg!(target_os="android") && self.running && !source_playing(self.active) {
                 format!("Waiting for video {} on this device", self.active + 1)
+            } else if self.running && self.routes[self.active]==Some(self.active+2) {
+                format!("Video {} · wall playback",self.active+1)
             } else if self.running {
                 format!(
                     "Video {} audible · other muted",
@@ -587,12 +711,12 @@ impl Render for ReferenceVideo {
             }))
             .child(div().text_color(rgb(0xffad78)).children((0..2).filter_map(|i| {
                 let status=self.players[i].read(cx).status;
-                matches!(status,1101|1150).then(||format!("Video {}: YouTube blocks embedded playback in this browser ({}).",i+1,status-1000))
+                (self.routes[i].is_none() && matches!(status,1101|1150)).then(||format!("Video {}: YouTube declined embedded playback ({}).",i+1,status-1000))
             })))
             .child(
                 div().flex().gap_1().children(
                     (0..2)
-                        .filter(|&i| self.players[i].read(cx).failed)
+                        .filter(|&i| self.routes[i].is_none())
                         .map(|i| {
                             Button::new(SharedString::from(format!("reference-open-{i}")))
                                 .label(format!("Open {} in YouTube ↗", i + 1))
@@ -614,6 +738,11 @@ pub struct VideoSurface {
     chirp: Option<(u32,Instant,bool)>,
     session_time:Option<(Instant,f64)>,
     index: usize,
+    turn: u32,
+    owner: bool,
+    following: bool,
+    reduced: bool,
+    mix_lead: f32,
     parked: bool,
     wall: bool,
     projection: Option<[[f32; 4]; 3]>,
@@ -670,7 +799,7 @@ impl VideoSurface {
             index,
             #[cfg(feature="pd-timing")]
             chirp:None,
-            session_time:None,parked: false,
+            session_time:None,parked: false,turn:0,owner:false,following:false,reduced:false,mix_lead:0.,
             fade:None,
             wall: false, projection: None, image_size: [0,0],
             session_active: true,
@@ -701,7 +830,10 @@ impl Render for VideoSurface {
                     if this.failed {this.host.hide();return;}
                     let clip=window.content_mask().bounds;
                     let fits=overlay_fits(b,clip,window.viewport_size().height);
-                    let present=this.running&&this.status==1&&fits&&!this.parked&&(!this.wall||this.projection.is_some());
+                    // If the active wall rotates out of sight, keep its one player in a visible inset.
+                    let inset=this.reduced && this.wall && this.owner && this.running && this.projection.is_none();
+                    let present=this.running && this.status==1
+                        && fits && !this.parked && (!this.wall || this.projection.is_some() || inset);
                     #[cfg(any(windows,target_os="macos"))]
                     if this.host.view.is_none()&&!this.creating&&this.error.is_none(){
                         use wry::raw_window_handle::HasWindowHandle;
@@ -722,6 +854,15 @@ impl Render for VideoSurface {
                                 state["chirp"]=serde_json::json!([id,(now+delay).as_millis() as u64,remote]);
                             }
                         }
+                        if this.reduced {
+                            state["turn"]=serde_json::json!(this.turn);
+                        } else {
+                            state["mixTurn"]=serde_json::json!(this.turn);
+                            state["mixLead"]=serde_json::json!(this.mix_lead);
+                        }
+                        state["owner"]=serde_json::json!(this.owner);
+                        state["following"]=serde_json::json!(this.following);
+                        if inset {state["wallInset"]=serde_json::json!(true);}
                         let mut local_offset=0;
                         if let Some((stamp,t))=this.session_time {
                             let elapsed=stamp.elapsed().as_secs_f64();
@@ -773,6 +914,15 @@ fn take_prepared() -> usize {
         env.call_static_method(&c,jni::jni_str!("takeReferencePrepared"),jni::jni_sig!("()I"),&[]).and_then(|v|v.i()).map_err(|e|e.to_string())
     }).unwrap_or(0) as usize;}
     #[cfg(not(any(target_family="wasm",target_os="android")))] {AUDIO_READY.swap(0,Ordering::Relaxed)}
+}
+fn take_end() -> u32 {
+    #[cfg(target_family="wasm")] {return web::take_end();}
+    #[cfg(target_os="android")] {return gpui_mobile::android::jni::with_env(|env| {
+        let c=gpui_mobile::android::jni::find_app_class(env,"org.visibledave.brain.MainActivity")?;
+        env.call_static_method(&c,jni::jni_str!("takeReferenceEnd"),jni::jni_sig!("()I"),&[])
+            .and_then(|v|v.i()).map_err(|e|e.to_string())
+    }).unwrap_or(0) as u32;}
+    #[cfg(not(any(target_family="wasm",target_os="android")))] {ENDED.swap(0,Ordering::Relaxed)}
 }
 fn take_start() -> usize {
     #[cfg(target_family = "wasm")]
@@ -995,6 +1145,9 @@ fn create_native(b: Bounds<Pixels>, parent: &Parent, index: usize) -> Result<wry
         .with_ipc_handler(|request| {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(request.body()) {
                 if let Some(i) = v["index"].as_u64().filter(|&i| i < 4) {
+                    if v["type"]=="scan-reference-ended" {
+                        if let Some(turn)=v["turn"].as_u64(){ENDED.store(turn as u32,Ordering::Relaxed);}
+                    }
                     if i<2 && v["type"] == "scan-reference-audio-ready" {AUDIO_READY.store(i as usize+1,Ordering::Relaxed);}
                     if i<2 && v["type"] == "scan-reference-time" {TIMELINES.lock().unwrap()[i as usize]=Some(v["source"].clone());}
                     if v["type"] == "scan-reference-scroll" {
@@ -1050,11 +1203,12 @@ fn native_opacity(view: &wry::WebView, alpha: u8) -> Result<(), String> {
 mod web {
     use wasm_bindgen::prelude::*;
     #[wasm_bindgen(inline_js = r#"
- const frames=new Map();const statuses=[0,0,0,0];let pending=0,audioReady=0,scrollDelta=0;
+ const frames=new Map();const statuses=[0,0,0,0];let pending=0,audioReady=0,scrollDelta=0,ended=0;
  export function referenceScroll(){const delta=scrollDelta;scrollDelta=0;return delta;}
- window.addEventListener('message',e=>{if(e.origin!==location.origin)return;const i=e.data?.index;if((!Number.isInteger(i)||i<0||i>3)||frames.get(i)?.contentWindow!==e.source)return;if(e.data.type==='scan-reference-start')pending=i+1;if(e.data.type==='scan-reference-audio-ready')audioReady=i+1;if(e.data.type==='scan-reference-status')statuses[i]=e.data.status;});
+ window.addEventListener('message',e=>{if(e.origin!==location.origin)return;const i=e.data?.index;if((!Number.isInteger(i)||i<0||i>3)||frames.get(i)?.contentWindow!==e.source)return;if(e.data.type==='scan-reference-ended')ended=e.data.turn;if(e.data.type==='scan-reference-start')pending=i%2+1;if(e.data.type==='scan-reference-audio-ready')audioReady=i+1;if(e.data.type==='scan-reference-status')statuses[i]=e.data.status;});
  export function referenceStatus(i){return statuses[i]||0;}
  export function referencePrepared(){const i=audioReady;audioReady=0;return i;}
+ export function referenceEnd(){const turn=ended;ended=0;return turn;}
  export function referenceStart(){const i=pending;pending=0;return i;}
  export function showReference(i,x,y,w,h,json,ready){
   let frame=frames.get(i);if(!frame){frame=document.createElement('iframe');frame.title='Reference video '+(i+1);frame.tabIndex=-1;frame.src=new URL('reference-player.html?index='+i,document.baseURI).href;
@@ -1072,7 +1226,7 @@ mod web {
  }
  export function concealReference(i,json){const f=frames.get(i);if(!f)return;f.scrollHost.style.opacity='0';f.contentWindow.postMessage({type:'scan-reference-command',state:JSON.parse(json)},location.origin);}
  export function hideReference(i,remove){const f=frames.get(i);if(!f)return;f.contentWindow.postMessage({type:'scan-reference-command',state:{running:false,audible:false,suspend:true}},location.origin);f.scrollHost.style.display='none';if(remove){f.scrollHost.remove();frames.delete(i);}}
- export function startReferenceGesture(active,running){for(const [i,f]of frames){try{f.contentWindow.referenceCommand?.({running,audible:i===active,suspend:false});}catch(_){}}}
+ export function startReferenceGesture(active,running,turn,reduced){for(const [i,f]of frames){try{const play=running&&(!reduced||i===active);f.contentWindow.referenceCommand?.({...JSON.parse(f.command),turn:reduced?turn:0,mixTurn:reduced?0:turn,owner:i===active,running:play,audible:i===active,suspend:!play});}catch(_){}}}
  document.addEventListener('visibilitychange',()=>{if(document.hidden)for(const i of frames.keys())hideReference(i,false);});
  "#)]
     extern "C" {
@@ -1086,12 +1240,14 @@ mod web {
         pub fn take_scroll() -> f32;
         #[wasm_bindgen(js_name=referenceStatus)]
         pub fn status(i: u32) -> u32;
+        #[wasm_bindgen(js_name=referenceEnd)]
+        pub fn take_end() -> u32;
         #[wasm_bindgen(js_name=referenceStart)]
         pub fn take_start() -> u32;
         #[wasm_bindgen(js_name = referencePrepared)]
         pub fn prepared() -> u32;
         #[wasm_bindgen(js_name=startReferenceGesture)]
-        pub fn gesture_start(active: u32, running: bool);
+        pub fn gesture_start(active: u32, running: bool,turn:u32,reduced:bool);
     }
 }
 #[cfg(target_os = "android")]

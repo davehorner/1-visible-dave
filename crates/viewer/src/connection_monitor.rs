@@ -19,9 +19,13 @@ pub(super) struct Monitor {
     disconnected_ble: bool,
     was_active: bool,
     had_clock: bool,
+    sounds: LinkSounds,
+    #[cfg(not(target_family = "wasm"))]
+    effect: Option<e_midi::audio::Player>,
 }
 impl Viewer {
     pub(super) fn disconnect_session(&mut self) {
+        self.connection_monitor.sounds = LinkSounds::default();
         #[cfg(all(
             feature = "ble",
             not(any(target_family = "wasm", target_os = "android"))
@@ -47,7 +51,10 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Div {
         let s = self.music.network_status();
-        #[cfg(all(feature="ble", not(any(target_family="wasm",target_os="android"))))]
+        #[cfg(all(
+            feature = "ble",
+            not(any(target_family = "wasm", target_os = "android"))
+        ))]
         let s = {
             let mut status = s;
             if !status.active && crate::ble_native::status().starts_with("BLE:") {
@@ -230,6 +237,7 @@ impl Viewer {
                     self.button("session-reconnect", "Reconnect", true)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.connection_monitor.had_clock = false;
+                            warm_alarm();
                             this.music.join_ble();
                             cx.notify();
                         })),
@@ -271,5 +279,160 @@ impl Viewer {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.connection_monitor.drag = None),
             )
+    }
+}
+
+#[derive(Default)]
+struct LinkSounds {
+    peers: usize,
+    recovering: bool,
+}
+impl LinkSounds {
+    fn update(
+        &mut self,
+        ble: bool,
+        host: bool,
+        synced: bool,
+        bound: usize,
+    ) -> Option<&'static str> {
+        if ble && !host && !synced {
+            self.recovering = self.peers > 0;
+            return None;
+        }
+        let peers = if !ble {
+            0
+        } else if host {
+            bound
+        } else {
+            1
+        };
+        let lost = peers < self.peers;
+        self.peers = peers;
+        let recovered = std::mem::take(&mut self.recovering);
+        if lost {
+            Some("panic.mid")
+        } else if recovered && !host {
+            Some("confirm.mid")
+        } else {
+            None
+        }
+    }
+}
+
+impl Viewer {
+    pub(super) fn poll_ble_alarm(&mut self, active: bool, host: bool, synced: bool) {
+        #[cfg(target_family = "wasm")]
+        let (ble, bound) = (self.music.network_status().transport == "BLE", 0);
+        #[cfg(target_os = "android")]
+        let (ble, bound) = (crate::ble_clock::enabled(), crate::ble_clock::bound_peers());
+        #[cfg(all(
+            feature = "ble",
+            not(any(target_os = "android", target_family = "wasm"))
+        ))]
+        let (ble, bound) = (
+            crate::ble_native::enabled(),
+            crate::ble_native::bound_peers(),
+        );
+        #[cfg(all(
+            not(feature = "ble"),
+            not(any(target_os = "android", target_family = "wasm"))
+        ))]
+        let (ble, bound) = (false, 0);
+        let Some(name) = self
+            .connection_monitor
+            .sounds
+            .update(active && ble, host, synced, bound)
+        else {
+            return;
+        };
+        if self.music.muted || self.music.volume == 0 {
+            return;
+        }
+        let songs = e_midi::portable::SONGS;
+        let Some(index) = songs.iter().position(|s| s.filename == name) else {
+            return;
+        };
+        // A separate player keeps notifications out of the shared transport.
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let player = self
+                .connection_monitor
+                .effect
+                .get_or_insert_with(Default::default);
+            player.change_volume(i16::from(self.music.volume) - i16::from(player.volume));
+            player.select(index);
+        }
+        #[cfg(target_family = "wasm")]
+        if let Ok(timeline) = e_midi::portable::parse_midi(songs[index].bytes) {
+            let notes: Vec<f32> = timeline
+                .notes
+                .iter()
+                .flat_map(|n| [n.start, n.duration, n.key as f32, n.velocity as f32])
+                .collect();
+            play_effect(&notes, self.music.volume);
+        }
+    }
+}
+
+#[cfg(target_family = "wasm")]
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
+let ctx;
+export function warm_alarm(){
+  try {
+    ctx ??= new (globalThis.AudioContext || globalThis.webkitAudioContext)();
+    void ctx.resume().catch(()=>{});
+  } catch {}
+}
+export function play_effect(notes,volume){
+  if(ctx?.state!=='running')return;
+  const base=ctx.currentTime;
+  for(let i=0;i<notes.length;i+=4){
+    const start=base+notes[i],end=start+notes[i+1];
+    const osc=ctx.createOscillator(),gain=ctx.createGain();
+    osc.frequency.value=440*2**((notes[i+2]-69)/12);
+    gain.gain.setValueAtTime(0,start);
+    gain.gain.linearRampToValueAtTime(0.1*volume/100*notes[i+3]/127,Math.min(start+0.005,end));
+    gain.gain.linearRampToValueAtTime(0,end+0.03);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(start);
+    osc.stop(end+0.03);
+  }
+}
+"#)]
+extern "C" {
+    pub(super) fn warm_alarm();
+    fn play_effect(notes: &[f32], volume: u8);
+}
+
+#[cfg(test)]
+mod sound_tests {
+    use super::LinkSounds;
+    #[test]
+    fn ble_notifications_are_edge_triggered() {
+        let mut s = LinkSounds::default();
+        for (active, sync, expected) in [
+            (true, false, None),
+            (true, true, None),
+            (true, false, None),
+            (true, true, Some("confirm.mid")),
+            (true, true, None),
+            (true, false, None),
+            (false, false, Some("panic.mid")),
+            (false, false, None),
+        ] {
+            assert_eq!(s.update(active, false, sync, 0), expected);
+        }
+        assert_eq!(s.update(true, true, true, 2), None);
+        assert_eq!(s.update(true, true, true, 1), Some("panic.mid"));
+        for name in ["panic.mid", "confirm.mid"] {
+            let song = e_midi::portable::SONGS
+                .iter()
+                .find(|s| s.filename == name)
+                .unwrap();
+            assert!(!e_midi::portable::parse_midi(song.bytes)
+                .unwrap()
+                .notes
+                .is_empty());
+        }
     }
 }

@@ -237,6 +237,9 @@ pub extern "system" fn Java_org_visibledave_brain_MainActivity_bleClientDisconne
     *FOLLOWER.lock().unwrap() = None;
 }
 static STATUS: Mutex<String> = Mutex::new(String::new());
+pub fn bound_peers() -> usize {
+    HOST_PEERS.lock().unwrap().len()
+}
 pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }

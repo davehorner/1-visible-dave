@@ -231,7 +231,12 @@ impl Chamber {
         if action != 239 {cx.notify();}
         result
     }
-    pub(crate) fn video_transition(&self,cx:&App)->(bool,usize,Option<u32>,bool) {
+    pub(crate) fn set_video_follower(&self, following: bool, cx: &mut App) {
+        if self.reference.read(cx).following() != following {
+            self.reference.update(cx, |video,cx| video.set_following(following,cx));
+        }
+    }
+    pub(crate) fn video_transition(&self,cx:&App)->(bool,usize,u32,Option<u32>,bool) {
         self.reference.read(cx).transition()
     }
     pub(crate) fn snapshot(&self,cx:&App,rtt:Option<f64>,ack:Option<u32>)->Option<ScanSnapshot> {

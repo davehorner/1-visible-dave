@@ -568,3 +568,86 @@ test('simulated delayed and early decoders converge through preparation and cros
   assert.equal(f.player.volume,100);assert.ok(maxAudibleError<=.12,maxAudibleError);
  }
 });
+
+test('one full turn starts at zero, resumes in place and reports its end only once',()=>{
+ const f=fixture(0,84);
+ const play={turn:10,owner:true,running:true,audible:true,suspend:false};
+ f.context.referenceCommand(play);
+ assert.equal(f.player.time,0);
+ f.player.time=65;f.advance(30000);
+ assert.equal(f.player.playState,1);
+ f.context.referenceCommand({...play,running:false,suspend:true});
+ assert.equal(f.player.playState,2);
+ f.context.referenceCommand(play);
+ assert.equal(f.player.time,65);
+ f.player.time=300;f.player.playState=0;
+ f.player.events.onStateChange({data:0});
+ f.player.events.onStateChange({data:0});
+ f.context.referenceCommand(play);
+ assert.equal(f.player.playState,0);
+ assert.deepEqual(f.messages.filter(m=>m.type==='scan-reference-ended').map(m=>m.turn),[10]);
+ f.context.referenceCommand({...play,turn:11});
+ assert.equal(f.player.time,0);
+ assert.equal(f.player.playState,1);
+});
+test('standby stays paused and a working wall takes over the logical track',()=>{
+ const primary=fixture(0),wall=fixture(2);
+ const play={turn:14,owner:true,running:true,audible:true,suspend:false};
+ wall.context.referenceCommand({...play,owner:false,running:false,suspend:true});
+ wall.advance(1000);
+ assert.notEqual(wall.player.playState,1);
+ primary.context.referenceCommand(play);
+ primary.player.time=73;primary.advance(1000);
+ primary.player.events.onError({data:150});
+ for(const [k,v] of primary.storage)wall.storage.set(k,v);
+ wall.context.referenceCommand(play);
+ wall.advance(500);
+ assert.equal(wall.player.time,73);
+ assert.equal(wall.player.muted,false);
+ assert.ok(wall.messages.some(m=>m.type==='scan-reference-time'&&m.index===0&&m.source.running));
+ wall.player.events.onStateChange({data:0});
+ assert.equal(wall.messages.at(-1).turn,14);
+});
+test('late wall follower uses the shared position and ignores inactive ends',()=>{
+ const f=fixture(3);
+ f.context.referenceCommand({turn:16,owner:true,running:true,audible:true,sessionTime:101});
+ assert.equal(f.player.time,101);
+ f.context.referenceCommand({turn:17,owner:false,running:false,suspend:true});
+ f.player.events.onStateChange({data:0});
+ assert.ok(!f.messages.some(m=>m.type==='scan-reference-ended'));
+});
+
+test('healthy full turns keep a preview and two wall mirrors, then overlap gains near the end',()=>{
+ const [a,b,wa,wb]=[0,1,2,3].map(i=>fixture(i));
+ const play={mixTurn:21,mixLead:2.2,running:true,suspend:false};
+ a.context.referenceCommand({...play,audible:true,owner:true});
+ b.context.referenceCommand({...play,audible:false,owner:false});
+ for(const wall of [wa,wb])wall.context.referenceCommand({...play,audible:false,source:{stamp:Date.now(),running:true,time:1}});
+ for(const f of [a,b,wa,wb]){f.advance(1000);assert.equal(f.player.playState,1);}
+ assert.equal(b.player.muted,true);
+ a.player.time=298;a.advance(500);
+ assert.equal(a.messages.filter(m=>m.type==='scan-reference-ended'&&m.turn===21).length,1);
+ b.player.time=200;
+ b.context.referenceCommand({...play,audible:false,prepare:true});
+ b.advance(100);
+ assert.equal(b.player.time,0);
+ const swap={...play,mixTurn:22,fadeMs:1600,fadeLeadMs:1600,fadeDurationMs:2000};
+ a.context.referenceCommand({...swap,audible:false});
+ b.context.referenceCommand({...swap,audible:true});
+ a.advance(1000);b.advance(1000);
+ assert.equal(a.player.volume,50);assert.equal(b.player.volume,50);
+ assert.equal(a.player.muted,false);assert.equal(b.player.muted,false);
+});
+
+for(const mode of [{turn:12},{mixTurn:12,mixLead:2}]){
+ test('followers wait for the host after local end in '+Object.keys(mode)[0],()=>{
+  const f=fixture();
+  f.context.referenceCommand({...mode,following:true,owner:true,running:true,audible:true,suspend:false});
+  f.advance(1000);
+  f.player.time=300;
+  f.player.playState=0;
+  f.player.events.onStateChange({data:0});
+  f.advance(30000);
+  assert.deepEqual(f.messages.filter(m=>['scan-reference-ended','scan-reference-start'].includes(m.type)),[]);
+ });
+}
