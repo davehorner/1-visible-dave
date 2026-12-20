@@ -104,6 +104,7 @@ public final class MainActivity extends android.app.NativeActivity {
             && intent != null && intent.hasExtra("emidi-test")) {
             int action=intent.getIntExtra("emidi-test",0);
             intent.removeExtra("emidi-test");
+            if(action==247 && referenceHost!=null){referenceHost.loadUrl("about:blank");return;}
             if(action==246 && bleClient!=null){bleClient.testClockLoss();return;}
             networkTestCommand(action);
         }
@@ -121,6 +122,46 @@ public final class MainActivity extends android.app.NativeActivity {
     private boolean referenceResumed, referenceHostReady, referenceEvaluating;
     private volatile String referenceTemplate;
     private String referenceEvaluated;
+    private int referenceGeneration;
+    private static final String REFERENCE_URL="https://org.visibledave.brain/reference-host.html";
+    private final android.os.Handler referenceHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable referenceWatchdog=this::checkReferencePage;
+    private boolean referenceCheckPending;
+    private long lastReferenceAck;
+    private void checkReferencePage(){
+        referenceCheckPending=false;
+        if(referenceHost==null||!referenceResumed)return;
+        boolean wanted=false;
+        for(boolean visible:referenceVisible)wanted|=visible;
+        if(!wanted)return;
+        long silence=android.os.SystemClock.elapsedRealtime()-lastReferenceAck;
+        if(referenceHostReady && silence<6000){
+            armReferenceWatchdog(6000-silence);
+            return;
+        }
+        if(!referenceHostReady||referenceEvaluating){
+            android.util.Log.w("VisibleDaveVideo","Player page stalled; reloading local host");
+            loadReferencePage();
+            return;
+        }
+        // A discarded document can be blank even if the last command was acknowledged.
+        referenceEvaluated=null;
+        pumpReferenceCommands();
+    }
+    private void armReferenceWatchdog(long millis){
+        if(referenceCheckPending)return;
+        referenceCheckPending=true;
+        referenceHandler.postDelayed(referenceWatchdog,millis);
+    }
+    private void loadReferencePage(){
+        referenceGeneration++;
+        referenceHostReady=false;referenceEvaluating=false;referenceEvaluated=null;
+        referenceHandler.removeCallbacks(referenceWatchdog);referenceCheckPending=false;
+        for(int i=0;i<4;i++)referenceStatuses.set(i,0);
+        synchronized(MainActivity.class){java.util.Arrays.fill(videoAt,0);}
+        referenceHost.loadUrl(REFERENCE_URL);
+        armReferenceWatchdog(6000);
+    }
     private final int[][] referenceRects=new int[4][4];
     private final boolean[] referenceVisible=new boolean[4];
     private final String[] referenceCommands=new String[4];
@@ -190,6 +231,10 @@ public final class MainActivity extends android.app.NativeActivity {
             referenceHost.setWebViewClient(new android.webkit.WebViewClient(){
                 @Override public android.webkit.WebResourceResponse shouldInterceptRequest(android.webkit.WebView view,android.webkit.WebResourceRequest request){
                     android.net.Uri uri=request.getUrl();
+                    if(REFERENCE_URL.equals(uri.toString())){
+                        try{return new android.webkit.WebResourceResponse("text/html","utf-8",getAssets().open("reference-host.html"));}
+                        catch(java.io.IOException error){throw new IllegalStateException("Missing reference player host",error);}
+                    }
                     if("org.visibledave.brain".equals(uri.getHost())&&"/reference-player.html".equals(uri.getPath())){
                         return new android.webkit.WebResourceResponse("text/html","utf-8",new java.io.ByteArrayInputStream(referenceTemplate.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
                     }
@@ -211,16 +256,18 @@ public final class MainActivity extends android.app.NativeActivity {
                 }
                 @Override public void onPageFinished(android.webkit.WebView view,String url){
                     if(view!=referenceHost)return;
+                    if(!REFERENCE_URL.equals(url)){
+                        referenceHostReady=false;
+                        armReferenceWatchdog(1500);
+                        return;
+                    }
                     referenceHostReady=true;referenceEvaluated=null;pumpReferenceCommands();
                 }
             });
             referenceWindow=new android.widget.PopupWindow(referenceHost,1,1,false);
             referenceWindow.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
             referenceWindow.setOutsideTouchable(false);referenceWindow.setClippingEnabled(true);referenceWindow.setTouchable(false);
-            try(java.io.BufferedReader reader=new java.io.BufferedReader(new java.io.InputStreamReader(getAssets().open("reference-host.html"),java.nio.charset.StandardCharsets.UTF_8))){
-                StringBuilder page=new StringBuilder();String line;while((line=reader.readLine())!=null)page.append(line).append('\n');
-                referenceHost.loadDataWithBaseURL("https://org.visibledave.brain/reference-host.html",page.toString(),"text/html","utf-8",null);
-            }catch(java.io.IOException error){throw new IllegalStateException("Missing reference player host",error);}
+            loadReferencePage();
         }
         showReferenceWindow();pumpReferenceCommands();
     }
@@ -231,7 +278,9 @@ public final class MainActivity extends android.app.NativeActivity {
         else {referenceWindow.setWidth(metrics.widthPixels);referenceWindow.setHeight(metrics.heightPixels);referenceWindow.showAtLocation(findViewById(android.R.id.content),android.view.Gravity.TOP|android.view.Gravity.LEFT,0,0);}
     }
     private void pumpReferenceCommands(){
-        if(referenceHost==null||!referenceHostReady||referenceEvaluating||!referenceResumed)return;
+        if(referenceHost==null||!referenceResumed)return;
+        armReferenceWatchdog(6000);
+        if(!referenceHostReady||referenceEvaluating)return;
         org.json.JSONArray updates=new org.json.JSONArray();float density=getResources().getDisplayMetrics().density;
         int[] hostOrigin=new int[2];referenceHost.getLocationOnScreen(hostOrigin);
         try{for(int i=0;i<4;i++){if(referenceCommands[i]==null)continue;
@@ -241,9 +290,17 @@ public final class MainActivity extends android.app.NativeActivity {
         }}catch(org.json.JSONException error){return;}
         String command=updates.toString();if(command.equals(referenceEvaluated))return;
         referenceEvaluating=true;android.webkit.WebView current=referenceHost;
-        current.evaluateJavascript("window.referenceUpdate&&window.referenceUpdate("+command+")",result->{
-            if(current!=referenceHost)return;
-            referenceEvaluating=false;referenceEvaluated=command;pumpReferenceCommands();
+        int generation=referenceGeneration;
+        current.evaluateJavascript("typeof window.referenceUpdate==='function' && (window.referenceUpdate("+command+"),true)",result->{
+            if(current!=referenceHost||generation!=referenceGeneration)return;
+            referenceEvaluating=false;
+            if(!"true".equals(result)){
+                referenceHostReady=false;
+                android.util.Log.w("VisibleDaveVideo","Player document did not accept update");
+                return;
+            }
+            lastReferenceAck=android.os.SystemClock.elapsedRealtime();
+            referenceEvaluated=command;pumpReferenceCommands();
         });
     }
     private void pauseReferencePlayers(){
@@ -253,7 +310,8 @@ public final class MainActivity extends android.app.NativeActivity {
     }
     private void removeReferencePlayer(){
         if(referenceWindow!=null)referenceWindow.dismiss();
-        if(referenceHost!=null){referenceHost.loadUrl("about:blank");referenceHost.destroy();referenceHost=null;}
+        referenceHandler.removeCallbacks(referenceWatchdog);referenceCheckPending=false;
+        if(referenceHost!=null){referenceHost.destroy();referenceHost=null;}
         referenceHostReady=false;referenceEvaluating=false;referenceEvaluated=null;
     }
     @Override protected void onResume(){super.onResume();referenceResumed=true;showReferenceWindow();pumpReferenceCommands();}

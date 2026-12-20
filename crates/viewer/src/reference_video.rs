@@ -221,6 +221,18 @@ impl ReferenceVideo {
     pub(crate) fn toggle_playback(&mut self, cx: &mut Context<Self>) {
         self.enabled = true;
         self.running = !self.running;
+        #[cfg(target_os="android")]
+        if self.running {
+            // Retry a timed-out local page on explicit Play, keeping YouTube errors intact.
+            for player in self.players.iter().chain(self.mirrors.iter()) {
+                player.update(cx, |p,_| {
+                    if p.status==0 && p.error.is_none() {
+                        p.failed=false;
+                        p.loading_since=None;
+                    }
+                });
+            }
+        }
         self.begin_playback();
         self.next_turn = self.clock.elapsed().as_secs_f32() + 24.;
         self.configure(cx);
@@ -561,7 +573,11 @@ impl Render for ReferenceVideo {
                             })),
                     ),
             )
-            .child(div().text_color(rgb(0x9db5c0)).child(if self.is_censored() {"Censored pictures · playback paused".into()}else if self.running {
+            .child(div().text_color(rgb(0x9db5c0)).child(if self.is_censored() {"Censored pictures · playback paused".into()}else if self.running && self.players[self.active].read(cx).failed {
+                format!("Video {} unavailable on this device", self.active + 1)
+            } else if cfg!(target_os="android") && self.running && !source_playing(self.active) {
+                format!("Waiting for video {} on this device", self.active + 1)
+            } else if self.running {
                 format!(
                     "Video {} audible · other muted",
                     self.active + 1
