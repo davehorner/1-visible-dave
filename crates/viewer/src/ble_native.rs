@@ -90,6 +90,12 @@ fn channel_frame(kind: u8, channel: u32) -> Vec<u8> {
 fn channel(frame: &[u8]) -> Option<u32> {
     (frame.len() >= 5).then(|| u32::from_le_bytes(frame[1..5].try_into().unwrap()))
 }
+// MaxNotificationSize already excludes ATT overhead. Reserve our kind and channel.
+#[cfg(any(target_os="windows",test))]
+fn notification_payload(limit: u16) -> usize {
+    usize::from(limit.clamp(20, 512)) - 5
+}
+
 fn frames(channel: u32, text: &str, payload:usize) -> Vec<Vec<u8>> {
     let mut bytes = text.as_bytes().to_vec();
     bytes.push(b'\n');
@@ -271,6 +277,7 @@ struct HostPeer {
     clocks: std::collections::VecDeque<(u16, f64)>,
     seen: std::time::Instant,
     bound: bool,
+    payload: usize,
 }
 impl HostPeer {
     fn new(owner: String, host: &e_midi::peer_transport::PeerHost) -> Self {
@@ -282,6 +289,7 @@ impl HostPeer {
             clocks: Default::default(),
             seen: std::time::Instant::now(),
             bound: false,
+            payload: 15,
         }
     }
 }
@@ -344,6 +352,10 @@ pub fn host(host: e_midi::peer_transport::PeerHost) {
         let mut peers:HashMap<u32,HostPeer>=HashMap::new();
         let mut order=VecDeque::new();
         let mut shown=usize::MAX;
+        #[cfg(target_os="windows")]
+        let mut sending=std::collections::HashSet::new();
+        #[cfg(target_os="windows")]
+        let mut notifications=futures_util::stream::FuturesUnordered::new();
         // Leave time for centrals with small notification queues to drain each burst.
         #[cfg(target_os = "macos")]
         let mut next_notification = std::time::Instant::now();
@@ -373,6 +385,7 @@ pub fn host(host: e_midi::peer_transport::PeerHost) {
                                         9 if compact && peer.bound => {
                                             let flags = value[5];
                                             let rtt = u16::from_le_bytes(value[6..8].try_into().unwrap());
+                                            log::debug!("BLE channel {id} ready RTT {} ms",f64::from(rtt)/100.);
                                             let delivery = u16::from_le_bytes(value[8..10].try_into().unwrap());
                                             let offset = f32::from_le_bytes(value[10..14].try_into().unwrap());
                                             let token = u32::from_le_bytes(value[14..18].try_into().unwrap());
@@ -412,6 +425,28 @@ pub fn host(host: e_midi::peer_transport::PeerHost) {
                 },
                 _=tokio::time::sleep(std::time::Duration::from_millis(2))=>{},
             }
+            // Keep servicing writes while Windows completes a notification. Limit
+            // each subscriber to one outstanding fragment to preserve ordering.
+            #[cfg(target_os="windows")]
+            {
+                use futures_util::{FutureExt, StreamExt};
+                while let Some(Some((id,result)))=notifications.next().now_or_never() {
+                    sending.remove(&id);
+                    match result {
+                        Ok(limit) => if let Some(peer)=peers.get_mut(&id) {
+                            let payload=notification_payload(limit);
+                            if peer.payload!=payload {
+                                log::info!("BLE channel {id} payload {payload} bytes");
+                                peer.payload=payload;
+                            }
+                        },
+                        Err(error) => {
+                            log::warn!("BLE notification failed on channel {id}: {error}");
+                            peers.remove(&id);
+                        }
+                    }
+                }
+            }
             peers.retain(|_,peer|peer.seen.elapsed()<std::time::Duration::from_secs(10));
             order.retain(|id|peers.contains_key(id));
             BOUND_PEERS.store(peers.values().filter(|peer|peer.bound).count(),Ordering::Relaxed);
@@ -424,15 +459,17 @@ pub fn host(host: e_midi::peer_transport::PeerHost) {
                     break;
                 }
                 let Some(id)=order.pop_front() else{break;};order.push_back(id);
+                #[cfg(target_os="windows")]
+                if sending.contains(&id){continue;}
                 let Some(peer)=peers.get_mut(&id) else{continue;};
-                if peer.output.len()<32 {
+                if peer.output.is_empty() {
                     if let Ok(text)=peer.transport.try_receive() {
                         let packet:serde_json::Value=serde_json::from_str(&text).map_err(|e|e.to_string())?;
                         let kind=packet["type"].as_str().unwrap_or("");
                         let skip=kind=="announce"&&peer.bound;
                         if !skip {
                             log::debug!("BLE sending {kind} ({} bytes)",text.len());
-                            peer.output.extend(frames(id,&text,15));
+                            peer.output.extend(frames(id,&text,peer.payload));
                         }
                     }
                 }
@@ -462,7 +499,21 @@ pub fn host(host: e_midi::peer_transport::PeerHost) {
                             break;
                         }
                     }
-                    #[cfg(not(target_os = "macos"))]
+                    #[cfg(target_os="windows")]
+                    {
+                        let owner=peer.owner.clone();
+                        let server=&*peripheral;
+                        sending.insert(id);
+                        notifications.push(async move {
+                            let result=tokio::time::timeout(
+                                std::time::Duration::from_secs(2),
+                                server.notify_client(TX,&owner,frame),
+                            ).await.map_err(|_|"notification timeout".to_owned())
+                                .and_then(|r|r.map_err(|e|e.to_string()));
+                            (id,result)
+                        });
+                    }
+                    #[cfg(not(any(target_os = "macos",target_os="windows")))]
                     if let Err(error) = tokio::time::timeout(
                         std::time::Duration::from_secs(2),
                         peripheral.update_characteristic(TX, frame),
@@ -490,4 +541,19 @@ pub fn host(host: e_midi::peer_transport::PeerHost) {
         result
     })
     });
+}
+
+#[cfg(test)]
+mod ble_frame_tests {
+    #[test]
+    fn negotiated_frames_preserve_channel_and_line() {
+        let message = "v".repeat(316);
+        for (limit, count) in [(20, 22), (185, 2), (512, 1)] {
+            let frames = super::frames(7, &message, super::notification_payload(limit));
+            assert_eq!(frames.len(), count);
+            assert!(frames.iter().all(|f| super::channel(f)==Some(7) && f.len()<=limit as usize));
+            let data: Vec<_> = frames.iter().flat_map(|f| f[5..].iter().copied()).collect();
+            assert_eq!(data, format!("{message}\n").into_bytes());
+        }
+    }
 }

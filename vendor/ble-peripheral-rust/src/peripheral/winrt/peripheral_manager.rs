@@ -196,6 +196,32 @@ impl PeripheralManager {
         Ok(())
     }
 
+    pub async fn notify_client(
+        &self,
+        characteristic: Uuid,
+        owner: &str,
+        value: Vec<u8>,
+    ) -> Result<u16, Error> {
+        use windows::Devices::Bluetooth::GenericAttributeProfile::GattCommunicationStatus;
+        let characteristic = self.services.values()
+            .find_map(|s| s.characteristics.get(&characteristic))
+            .ok_or_else(|| Error::new(HRESULT(0x80070057u32 as i32), "Unknown BLE characteristic"))?;
+        for client in characteristic.obj.SubscribedClients()? {
+            // An unrelated subscriber can disappear while the list is being read.
+            let Ok(session) = client.Session() else { continue };
+            if !owner.is_empty() && super::win_utils::device_id_from_session(session) == owner {
+                let result = characteristic.obj.NotifyValueForSubscribedClientAsync(
+                    &vec_to_buffer(value), &client,
+                )?.await?;
+                if result.Status()? == GattCommunicationStatus::Success {
+                    return Ok(client.MaxNotificationSize().unwrap_or(20));
+                }
+                break;
+            }
+        }
+        Err(Error::new(HRESULT(0x8007048Fu32 as i32), "BLE subscriber unavailable"))
+    }
+
     pub async fn update_characteristic(
         &mut self,
         characteristic: Uuid,

@@ -17,6 +17,17 @@ pub struct Peripheral {
     peripheral_manager: PeripheralManager,
 }
 
+impl Peripheral {
+    pub async fn notify_client(
+        &self,
+        characteristic: Uuid,
+        owner: &str,
+        value: Vec<u8>,
+    ) -> Result<u16, Error> {
+        Ok(self.peripheral_manager.notify_client(characteristic, owner, value).await?)
+    }
+}
+
 #[async_trait]
 impl PeripheralImpl for Peripheral {
     type Peripheral = Self;
