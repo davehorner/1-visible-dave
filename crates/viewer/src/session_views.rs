@@ -48,14 +48,20 @@ fn decode_pd(data: &str) -> Option<gpui_pd::playback::Playback> {
 
 #[derive(Default)]
 pub(super) struct PresentationSync {
-    cue: Option<ApplicationCue>,
-    last_sent: Option<f64>,
+    pub(super) cue: Option<ApplicationCue>,
+    pub(super) last_sent: Option<f64>,
     #[cfg(all(feature = "scan", not(target_family = "wasm")))]
     video_transition: Option<(bool, usize, u32, Option<u32>, bool)>,
     #[cfg(all(feature = "pd-editor", not(target_family = "wasm")))]
     last_control: Option<f64>,
+    #[cfg(all(feature = "pd-editor", not(target_family = "wasm")))]
+    last_document_check: Option<f64>,
     #[cfg(feature = "pd-editor")]
-    pd_anchor: Option<(u64, u32, Option<String>)>,
+    pub(super) live: live_pd::Live,
+    #[cfg(feature = "pd-editor")]
+    pub(super) play: pd_play::Play,
+    #[cfg(feature="pd-editor")]
+    pub(super) pd_anchor: Option<(u64, u32, Option<String>)>,
     pub(super) phase: [Option<(web_time::Instant, f32, usize)>; 3],
     pending: Option<(f64, Presentation)>,
     #[cfg(all(feature = "scan", not(target_family = "wasm")))]
@@ -276,6 +282,34 @@ impl Viewer {
     }
 
     pub(super) fn poll_session_view(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "android")]
+        match crate::ble_clock::poll_named_join() {
+            Ok(true) => {
+                self.ble_dialog = false;
+                cx.notify();
+            }
+            Err(error) => {
+                log::warn!("BLE named join failed: {error}");
+                self.music.status = error;
+                cx.notify();
+            }
+            Ok(false) => {}
+        }
+        // A catalog selection can activate a different editor and audio engine.
+        // Switch before publishing either a document checkpoint or fast controls.
+        #[cfg(all(feature = "pd-editor", not(target_family = "wasm")))]
+        if let Some(active) = self.pd_workspace.as_ref().and_then(|w|w.read(cx).active_native_playback()) {
+            if self.pd_native_host.as_ref().is_none_or(|old| !std::rc::Rc::ptr_eq(old,&active)) {
+                if let Some(previous) = self.pd_native_host.replace(active) {
+                    previous.control_sender(None);
+                    previous.playback_role(false,false,None,None);
+                }
+                self.presentation_sync.pd_anchor = None;
+                self.presentation_sync.last_sent = None;
+                self.presentation_sync.last_control = None;
+                self.presentation_sync.live.reset_sender();
+            }
+        }
         let sample = self.music.session_clock();
         let status = self.music.network_status();
         #[cfg(not(target_family = "wasm"))]
@@ -290,6 +324,8 @@ impl Viewer {
         }
         self.poll_ble_alarm(status.active, host, sample.is_some());
         self.poll_presentation(sample, status.active, host, cx);
+        #[cfg(feature="pd-editor")]
+        self.poll_players(host,status.active,sample.is_some(),cx);
         #[cfg(feature = "pd-editor")]
         {
             use gpui_pd::session_feed::{Cue, Sample};
@@ -407,7 +443,7 @@ impl Viewer {
         }
         if let Ok(bytes) = postcard::to_allocvec(&delta) {
             let data = format!("D1{}", STANDARD.encode(bytes));
-            if self.music.publish_snapshot(revision, data) {
+            if self.music.publish_snapshot(revision, self.presentation_sync.play.wrap(data)) {
                 self.presentation_sync.last_control = Some(clock.host_ms);
             }
         }
@@ -479,6 +515,18 @@ impl Viewer {
                     self.presentation_sync.last_sent = None;
                 }
             }
+            // Coalesce editor mutations. An idle editor retains the 400 ms
+            // checkpoint rate and controls keep their independent fast path.
+            #[cfg(all(feature = "pd-editor", not(target_family = "wasm")))]
+            if self.pd_mode && cue.value == Page::Pd as u32
+                && self.presentation_sync.last_document_check.is_none_or(|at|clock.host_ms-at>=80.) {
+                self.presentation_sync.last_document_check=Some(clock.host_ms);
+                if self.pd_workspace.as_ref()
+                    .and_then(|w|w.read(cx).session_document(cx).ok().flatten())
+                    .is_some_and(|doc|self.presentation_sync.live.changed(&doc)){
+                    self.presentation_sync.last_sent=None;
+                }
+            }
             #[cfg(not(target_family = "wasm"))]
             if self
                 .presentation_sync
@@ -496,9 +544,30 @@ impl Viewer {
                     self.presentation_sync.pd_anchor = frame
                         .as_ref()
                         .map(|p| (p.generation, p.layout, p.example.clone()));
-                    combine_pd(data, frame)
+                    self.presentation_sync.live.status=None;
+                    let document = if self.pd_mode && cue.value == Page::Pd as u32 {
+                        self.pd_workspace.as_ref().and_then(|w| match w.read(cx).session_document(cx) {
+                            Ok(doc) => doc,
+                            Err(error) => {
+                                self.presentation_sync.live.status=Some(format!("PD paused · {error}"));
+                                None
+                            }
+                        })
+                    } else { None };
+                    if let Some(doc) = document {
+                        let packet=self.presentation_sync.live.send(&doc,frame.filter(|p|p.example.is_none()));
+                        self.presentation_sync.live.status=Some(if packet.is_some(){
+                            format!("Sharing PD · {} objects · {} wires",doc.nodes.len(),doc.wires.len())
+                        }else{"PD paused · document too large".into()});
+                        packet
+                    } else {
+                        self.presentation_sync.live.reset_sender();
+                        combine_pd(data, frame)
+                    }
                 };
                 if let Some(data) = data {
+                    #[cfg(feature="pd-editor")]
+                    let data=if cue.value==Page::Pd as u32{self.presentation_sync.play.checkpoint(data)}else{data};
                     self.music.publish_snapshot(cue.revision, data);
                 }
             } else {
@@ -507,12 +576,35 @@ impl Viewer {
             }
             return;
         }
-        if let Some((owner, s)) = self.music.take_snapshot() {
+        if let Some((owner, mut s)) = self.music.take_snapshot() {
             if owner.revision == cue.revision && owner.schema == SCHEMA && owner.value == cue.value
             {
+                #[cfg(feature = "pd-editor")]
+                if cue.value==Page::Pd as u32 && clock.host_ms-s.at<3000. {
+                    self.presentation_sync.play.unwrap(&mut s.data);
+                }
+                #[cfg(feature="pd-editor")]
+                if s.data.starts_with("L1") && cue.value == Page::Pd as u32 {
+                    if clock.host_ms - s.at < 3000. {
+                        let frame = self.presentation_sync.live.receive(&s.data);
+                        if let Some(frame)=frame {
+                            self.presentation_sync.pd_anchor=Some((frame.generation,frame.layout,None));
+                            self.pd_pending=Some((frame,s.at));
+                        }
+                        if self.presentation_sync.live.pending.is_some() || self.pd_pending.is_some(){
+                            cx.notify();
+                        }
+                    }
+                    return;
+                }
                 let visual = split_pd(&s.data);
                 #[cfg(feature = "pd-editor")]
                 if let Some(frame) = self.presentation_sync.receive_pd(&s.data) {
+                    if frame.example.is_some() && !s.data.starts_with("D1") {
+                        self.presentation_sync.live.status=None;
+                        self.presentation_sync.live.pending=None;
+                        self.pd_pending=None;
+                    }
                     if s.data.starts_with("D1") && self.pd_pending.is_some() {
                         return;
                     }

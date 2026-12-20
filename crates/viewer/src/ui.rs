@@ -4,6 +4,12 @@ mod script_editor;
 mod music_page;
 #[path="session_views.rs"]
 mod session_views;
+#[cfg(feature="pd-editor")]
+#[path="live_pd.rs"]
+mod live_pd;
+#[cfg(feature="pd-editor")]
+#[path="pd_play.rs"]
+mod pd_play;
 #[path="connection_monitor.rs"]
 mod connection_monitor;
 use session_views::Page;
@@ -2784,6 +2790,16 @@ impl Render for Viewer {
             self.apply_page(page, window, cx);
             // A late join packet can carry the page and its state together.
             self.poll_session_view(cx);
+        }
+        #[cfg(feature="pd-editor")]
+        if self.presentation_sync.live.pending.is_some() {
+            self.ensure_pd_workspace(window,cx);
+            if let (Some(workspace),Some(doc))=(&self.pd_workspace,self.presentation_sync.live.pending.take()){
+                if let Err(error)=workspace.update(cx,|w,cx|w.follow_document(&doc,cx)) {
+                    log::warn!("Pd document sync: {error}");
+                    self.pd_pending=None;
+                }
+            }
         }
         #[cfg(feature="pd-editor")]
         if self.pd_pending.is_some() {

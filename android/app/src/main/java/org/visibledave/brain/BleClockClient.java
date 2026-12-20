@@ -23,6 +23,7 @@ final class BleClockClient {
     private boolean busy,ready;
     private long busySince;
     private int writes, lastType;
+    private int writePayload=15;
     private volatile int notifications;
     private String node,host;
     private int sequence;
@@ -91,7 +92,11 @@ final class BleClockClient {
             }
         });}
         @Override public void onMtuChanged(BluetoothGatt connection,int mtu,int status){
-            handler.post(()->discover(connection));
+            handler.post(()->{
+                // ATT write overhead is 3 bytes, then our 5-byte channel header.
+                if(status==BluetoothGatt.GATT_SUCCESS)writePayload=Math.max(15,Math.min(507,mtu-8));
+                discover(connection);
+            });
         }
         @Override public void onServicesDiscovered(BluetoothGatt connection,int result){handler.post(()->{try{
             if(stopped)return;if(result!=BluetoothGatt.GATT_SUCCESS)throw new IllegalStateException("BLE service discovery failed");
@@ -186,7 +191,7 @@ final class BleClockClient {
         }}catch(Exception e){fail("Invalid outgoing session packet");return;}
         byte[] bytes=(text+"\n").getBytes(StandardCharsets.UTF_8);
         if(bytes.length>4097||frames.size()>256){fail("BLE output queue exceeded limit");return;}
-        for(int start=0;start<bytes.length;start+=15){int n=Math.min(15,bytes.length-start);byte[] frame=ByteBuffer.allocate(n+5).order(ByteOrder.LITTLE_ENDIAN).put((byte)4).putInt(channel).array();System.arraycopy(bytes,start,frame,5,n);frames.add(frame);}pump();
+        for(int start=0;start<bytes.length;start+=writePayload){int n=Math.min(writePayload,bytes.length-start);byte[] frame=ByteBuffer.allocate(n+5).order(ByteOrder.LITTLE_ENDIAN).put((byte)4).putInt(channel).array();System.arraycopy(bytes,start,frame,5,n);frames.add(frame);}pump();
     });}
     private void pump(){try{
         if(stopped||busy||(!ready&&!opening)||frames.isEmpty())return;

@@ -153,10 +153,65 @@ pub unsafe extern "system" fn Java_org_visibledave_brain_MainActivity_blePeerPol
 }
 static FOLLOWER: Mutex<Option<e_midi::follower_transport::FollowerTransport>> = Mutex::new(None);
 static DEVICES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+// Debug intent requests can arrive before the native viewer exists. Start
+// discovery on the UI tick so the regular Join and Disconnect paths own it.
+static NAMED_JOIN: Mutex<Option<(String, Option<std::time::Instant>)>> = Mutex::new(None);
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_visibledave_brain_MainActivity_bleJoinNamed(
+    _: *mut c_void,
+    _: *mut c_void,
+    name: *mut c_void,
+) {
+    unsafe {
+        peer_key(name, |name| {
+            if !name.is_empty() {
+                *NAMED_JOIN.lock().unwrap() = Some((name, None));
+            }
+        });
+    }
+}
+
+pub fn poll_named_join() -> Result<bool, String> {
+    let Some((name, started)) = NAMED_JOIN.lock().unwrap().take() else {
+        return Ok(false);
+    };
+    let Some(started) = started else {
+        join()?;
+        let mut pending = NAMED_JOIN.lock().unwrap();
+        pending.get_or_insert((name, Some(std::time::Instant::now())));
+        return Ok(false);
+    };
+    if !enabled() {
+        return Err(status());
+    }
+    let elapsed = started.elapsed();
+    if elapsed.as_millis() >= 900 {
+        let found = devices();
+        let mut matches = found.iter().filter(|(_, n)| n.eq_ignore_ascii_case(&name));
+        if let Some((address, _)) = matches.next() {
+            if matches.next().is_some() {
+                stop()?;
+                return Err(format!("Multiple BLE hosts named {name}"));
+            }
+            select(address)?;
+            log::info!("BLE named join selected {name}");
+            return Ok(true);
+        }
+    }
+    if elapsed.as_secs() >= 15 {
+        stop()?;
+        return Err(format!("BLE host {name} not found"));
+    }
+    NAMED_JOIN.lock().unwrap().get_or_insert((name, Some(started)));
+    Ok(false)
+}
+
 pub fn devices() -> Vec<(String, String)> {
     DEVICES.lock().unwrap().clone()
 }
 pub fn join() -> Result<(), String> {
+    NAMED_JOIN.lock().unwrap().take();
     DEVICES.lock().unwrap().clear();
     gpui_mobile::android::jni::with_env(|env| {
         let class =
@@ -178,6 +233,7 @@ pub fn join() -> Result<(), String> {
     Ok(())
 }
 pub fn select(address: &str) -> Result<(), String> {
+    NAMED_JOIN.lock().unwrap().take();
     DEVICES.lock().unwrap().clear();
     gpui_mobile::android::jni::with_env(|env| {
         let class =
@@ -253,6 +309,7 @@ pub fn stop() -> Result<(), String> {
     set_enabled(false)
 }
 fn set_enabled(enabled: bool) -> Result<(), String> {
+    NAMED_JOIN.lock().unwrap().take();
     if enabled {
         let mut player = crate::music::android_player().lock().unwrap();
         let status = player.network_status();

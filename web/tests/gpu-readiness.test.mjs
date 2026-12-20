@@ -45,7 +45,7 @@ test('graphics readiness waits for usable work and stops after bounded failures'
         setAdapter(async () => { attempts++; return null; });
         assert.equal(await waitForGpuReady(), false);
         assert.equal(attempts, 5);
-        assert.match(notice.message.textContent, /not provided a working graphics connection/);
+        assert.match(notice.message.textContent, /WebGPU adapter failed after several attempts/);
 
         destroyed = 0;
         setAdapter(async () => adapter(() => Promise.reject(new Error('Device lost'))));

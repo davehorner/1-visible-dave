@@ -20,10 +20,34 @@
     <div><p id="visible-dave-loading-message">Loading viewer…</p><button id="visible-dave-loading-retry" hidden onclick="location.reload()">Reload viewer</button></div>
   </div>
   <script>
+    const diagnostics = new URLSearchParams(location.search).has('diagnostics');
+    const secure = window.isSecureContext;
+    const worklet = secure && typeof AudioWorkletNode === 'function' &&
+      typeof AudioContext === 'function' && 'audioWorklet' in AudioContext.prototype;
+    const checks = {
+      context: secure ? 'Secure context' : 'Insecure context. Open over HTTPS or localhost.',
+      graphics: !secure ? 'WebGPU needs a secure context' : navigator.gpu ? 'Checking WebGPU' : 'WebGPU unavailable in this browser',
+      audio: worklet ? 'AudioWorklet available' : 'AudioWorklet unavailable. PD audio needs HTTPS and a compatible browser.'
+    };
+    const badge = document.createElement('div');
+    badge.id = 'visible-dave-diagnostics';
+    badge.style.cssText = 'position:fixed;bottom:8px;left:8px;right:8px;z-index:2147483647;color:#bcffe4;background:#101827ee;padding:8px;font:13px system-ui;pointer-events:none';
+    document.body.append(badge);
+    window.visibleDaveCheck = (key, message) => {
+      checks[key] = message;
+      badge.textContent = Object.values(checks).join(' · ');
+      badge.hidden = !diagnostics && secure && !!navigator.gpu && worklet && !checks.audio.startsWith('Audio error');
+    };
+    window.visibleDaveCheck('audio',checks.audio);
+    if (diagnostics) setInterval(() => {
+      const levels = window.pdHost?.levels?.();
+      if (levels) window.visibleDaveCheck('pd', levels[1] ? 'PD muted' : !levels[0] ? 'PD stopped or waiting for a click' :
+        'PD output ' + Math.round(Math.max(levels[2],levels[3])) + ' dB');
+    }, 500);
     function visibleDaveStartupError() {
       const message = document.getElementById('visible-dave-loading-message');
       if (!message) return;
-      message.textContent = 'The viewer could not start. Please reload.';
+      message.textContent = 'Viewer startup failed. ' + Object.values(checks).join(' · ');
       document.getElementById('visible-dave-loading-retry').hidden = false;
     }
     addEventListener('error', visibleDaveStartupError, true);

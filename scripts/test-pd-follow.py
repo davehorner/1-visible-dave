@@ -25,21 +25,34 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
  const state=()=>{try{return [JSON.parse(pdHost.documentContext()).currentExample?.id,wasmBindings.pd_editor_command('title',''),Array.from(pdHost.levels()).slice(0,4)]}catch(e){return String(e)}};
  for(let i=0;i<100&&state()[0]!=='editor-demo';i++)await wait(100);
  if(state()[0]!=='editor-demo')throw Error('Bundled starter not recognized: '+JSON.stringify(state()));
- let generation=0;
- for(const example of ['fuego-salsa','shepard','analog-sequencer','fuego-salsa']){
+ let generation=0,layout=0;
+ for(const example of ['fuego-salsa','test-javascript-creation','shepard','analog-sequencer','fuego-salsa']){
   generation++;
+  const creation=example==='test-javascript-creation';
+  const checkpoint=(layout,ms)=>pdHost.dispatch('session-playback',JSON.stringify({age:10,frame:{example,generation,running:true,ms,layout,events:[],baseline:[]}}));
+  // A late joiner receives the completed host layout before its local loadbang.
+  if(creation)checkpoint(2123379116,0);
   for(let i=0;i<14;i++){
-    let layout=0;
+    layout=0;
     if(state()[0]===example){
       const doc=wasmBindings.pd_editor_command('live-document','');
+      if(creation){
+        const {nodes,wires}=JSON.parse(doc);
+        const button=nodes.find(n=>n.text.includes('gpui-js-created-trigger')&&n.text.startsWith('bng '));
+        const action=nodes.find(n=>n.text==='js onbang');
+        if(!button||!action||!wires.some(w=>w.from===button.id&&w.to===action.id)){
+          await wait(200);
+          continue;
+        }
+      }
       layout=JSON.parse(wasmBindings.pd_editor_command('session-playback-layout',doc))[0];
     }
-    pdHost.dispatch('session-playback',JSON.stringify({age:10,frame:{example,generation,running:true,ms:i*400,layout,events:[],baseline:[]}}));
+    if(!creation)checkpoint(layout,i*400);
     await wait(400);
-    if(i>2&&dispatched===generation)break;
+    if(i>2&&layout&&dispatched===generation)break;
   }
-  if(state()[0]!==example||dispatched!==generation)throw Error('Failed '+example+': '+JSON.stringify(state()));
-  await log(example+' worklet='+dispatched+' => '+JSON.stringify(state()));
+  if(state()[0]!==example||!layout||dispatched!==generation)throw Error('Failed '+example+': '+JSON.stringify(state()));
+  await log(example+' layout='+layout+' worklet='+dispatched+' => '+JSON.stringify(state()));
  }
  await log('PASS');
 })().catch(e=>log('FAIL '+e));

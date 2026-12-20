@@ -51,7 +51,7 @@ jobs:
           trunk build --release --locked
           --public-url "/${{ github.event.repository.name }}/"
       - name: Test GPU readiness retries
-        run: node --test web/tests/gpu-readiness.test.mjs
+        run: node --test web/tests/gpu-readiness.test.mjs scripts/test-startup-diagnostics.mjs
       - name: Verify bundled UI icons
         run: python scripts/update-ui-icons.py --check
       - name: Test reference video loading and overlays

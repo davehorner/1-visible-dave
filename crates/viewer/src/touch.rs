@@ -142,6 +142,12 @@ pub fn install(handle: AnyWindowHandle, viewer: Entity<crate::ui::Viewer>, cx: &
         window.on_touch(move |t| {
             let pos = [t.x / scale, t.y / scale];
             if t.action == 0 {
+                // Android PD has a single mouse pointer. A second contact
+                // must not send moves or a release into the first drag.
+                #[cfg(feature="pd-editor")]
+                if gpui_pd::control_hit(pos) && active.values().any(|&(_,v)|v==Some(OVERLAY_CONTACT)) {
+                    return;
+                }
                 next += 1;
                 // Capture the complete gesture at its starting target. GPUI's
                 // touch recognizer otherwise turns a drag into scrolling and

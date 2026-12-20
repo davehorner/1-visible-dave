@@ -33,11 +33,66 @@ impl Viewer{
             if let Some(path)=output {let _=std::fs::write(path,value.to_string());}
             return;
         }
-        if (200..=216).contains(&action)||action==227{self.stop_cinema();self.editor_mode=false;self.requested_view=None;}
+        if (200..=217).contains(&action)||action==227{self.stop_cinema();self.editor_mode=false;self.requested_view=None;}
         self.ensure_pd_workspace(window,cx);
         self.vu_visible=true;
         let mut error=None;
         match action{
+            #[cfg(all(not(target_os="android"),any(debug_assertions,feature="pd-timing")))]
+            257|258|259|260|261=>{
+                if let Some(h)=self.pd_native_host.as_ref().filter(|h|h.example_id().as_deref()==Some("editor-demo")){
+                    error=match action{
+                        257=>h.probe_control(2,None),
+                        260|261=>h.probe_control(3,Some((action-260) as f32)),
+                        258=>h.probe_control(4,Some(660.)),
+                        _=>(0..400).try_for_each(|i|h.probe_control(4,Some(200.+i as f32))),
+                    }.err();
+                }
+            }
+            #[cfg(not(target_os="android"))]
+            255|256=>{self.presentation_sync.play.enabled=action==255;}
+            #[cfg(all(feature="pd-timing",not(target_os="android")))]
+            218 | 220=>{
+                self.choose_page(Page::Pd,window,cx);
+                if let Some(w)=self.pd_workspace.clone(){
+                    error=w.update(cx,|w,cx| -> Result<(),String>{
+                        if action==218 {
+                            w.editor_command("new","",cx)?;
+                            w.editor_command("add",r#"{"kind":"text","text":"Live session","x":50,"y":40}"#,cx)?;
+                        } else {
+                            let doc=w.session_document(cx)?.ok_or("Create a test tab first")?;
+                            if doc.nodes.len()!=1||doc.nodes[0].1.text!="Live session" {return Err("Expected untouched test tab".into());}
+                            for (y,text) in [(90,"osc~ 330"),(145,"*~ 0.015"),(200,"dac~")] {
+                                w.editor_command("add",&serde_json::json!({"kind":"obj","text":text,"x":50,"y":y}).to_string(),cx)?;
+                            }
+                            for (from,to,inlet) in [(1,2,0),(2,3,0),(2,3,1)]{
+                                w.editor_command("connect",&serde_json::json!({"from":from,"to":to,"outlet":0,"inlet":inlet}).to_string(),cx)?;
+                            }
+                        }
+                        Ok(())
+                    }).err();
+                }
+            }
+            #[cfg(all(feature="pd-timing",not(target_os="android")))]
+            253|254|262|263=>{
+                if let Some(w)=self.pd_workspace.clone(){
+                    error=w.update(cx,|w,cx|w.select_probe_example(match action{262=>"fuego-salsa",263=>"risset-bell",_=>"brisa-bachata"},action!=254,cx)).err();
+                }
+            }
+            #[cfg(all(feature="pd-timing",not(target_os="android")))]
+            251=>{
+                if let Some(host)=&self.pd_native_host {
+                    if host.example_id().as_deref()==Some("test-javascript-creation"){
+                        error=host.probe_control(6,None).err();
+                    }else{error=Some("Select the JavaScript creation example first".into());}
+                }
+            }
+            217=>{
+                self.pd_mode=true;self.music_mode=false;
+                if let Some(host)=&self.pd_native_host {
+                    error=gpui_pd::EditorHost::dispatch(host.as_ref(),"example","test-javascript-creation").err();
+                }
+            }
             200..=216=>{
                 self.pd_mode=true;self.music_mode=false;
                 if let Some(example)=gpui_pd::library::examples().get((action-200) as usize){if let Some(host)=&self.pd_native_host{if let Err(e)=gpui_pd::EditorHost::dispatch(host.as_ref(),"example",&example.id){error=Some(e);}}}
@@ -56,7 +111,24 @@ impl Viewer{
         }
         self.poll_vu(cx);self.refresh_pd_view_menu(cx);cx.notify();
         let host=self.pd_native_host.as_ref().unwrap();let data=host.levels();
-        let value=serde_json::json!({"token":token,"action":action,"id":host.example_id(),"running":data[0]>0.,"muted":data[1]>0.,"rms":[data[2],data[3]],"peak":[data[4],data[5]],"volume":data[6],"monitorPd":self.vu_monitor.read(cx).source_pd,"monitorVisible":self.vu_visible,"pdMode":self.pd_mode,"error":error});
+        let layout=if action==252{
+            self.pd_native_host.as_ref().and_then(|h|h.playback_snapshot()).map(|p|
+                serde_json::json!({"example":p.example,"generation":p.generation,"layout":p.layout,"events":p.events.len(),"last":p.events.last(),"play":self.presentation_sync.play.enabled,"marks":self.presentation_sync.play.marks}))
+        }else if action==219{
+            self.pd_workspace.clone().and_then(|w|w.update(cx,|w,cx|{
+                let source=w.editor_command("live-document","",cx).ok()?;
+                let doc:serde_json::Value=serde_json::from_str(&source).ok()?;
+                let wave=doc["nodes"].as_array()?.iter().find(|n|n["kind"]=="array")
+                    .and_then(|n|n["data"].as_array()).map(|v|v.iter().fold(2166136261u32,|h,n|(h^(n.as_f64().unwrap_or(0.)as f32).to_bits()).wrapping_mul(16777619)));
+                let canvas=w.editor_command("canvas-view","",cx).ok().and_then(|s|serde_json::from_str::<serde_json::Value>(&s).ok());
+                Some(serde_json::json!({"canvas":canvas,"wave":wave,"nodes":doc["nodes"].as_array()?.len(),"wires":doc["wires"].as_array()?.len(),"title":w.editor_command("title","",cx).ok()}))
+            }))
+        }else{None};
+        #[cfg(any(debug_assertions,feature="pd-timing"))]
+        let rendered=host.rendered_control();
+        #[cfg(not(any(debug_assertions,feature="pd-timing")))]
+        let rendered=();
+        let value=serde_json::json!({"token":token,"action":action,"rendered":rendered,"document":layout,"id":host.example_id(),"running":data[0]>0.,"muted":data[1]>0.,"rms":[data[2],data[3]],"peak":[data[4],data[5]],"volume":data[6],"monitorPd":self.vu_monitor.read(cx).source_pd,"monitorVisible":self.vu_visible,"pdMode":self.pd_mode,"error":error});
         log::info!("PD_EDITOR_TEST {value}");
         if let Some(output)=output{let _=std::fs::write(output,value.to_string());}
     }

@@ -112,6 +112,9 @@ impl Player {
     pub fn publish_application(&self, schema: u32, value: u32, lead_ms: u32) -> anyhow::Result<e_midi::session::ApplicationCue> {
         android_player().lock().unwrap().publish_application(schema, value, lead_ms)
     }
+    pub fn send_application_input(&self, data: String) {
+        android_player().lock().unwrap().send_application_input(data)
+    }
     pub fn network_status(&self) -> e_midi::network::Status {
         android_player().lock().unwrap().network_status()
     }

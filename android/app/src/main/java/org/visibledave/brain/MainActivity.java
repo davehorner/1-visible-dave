@@ -91,7 +91,19 @@ public final class MainActivity extends android.app.NativeActivity {
     @Override protected void onNewIntent(android.content.Intent intent) {
         super.onNewIntent(intent); setIntent(intent); testAction(intent);
     }
+    private static native void bleJoinNamed(String name);
     private void testAction(android.content.Intent intent) {
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+            && intent != null && intent.hasExtra("ble-join")) {
+            String name=intent.getStringExtra("ble-join");
+            intent.removeExtra("ble-join");
+            if(name!=null && !name.trim().isEmpty() && name.length()<=248) {
+                bleJoinNamed(name.trim());
+            } else {
+                android.util.Log.w("VisibleDaveBLE","Expected a nonempty BLE host name");
+            }
+            return;
+        }
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
             && intent != null && intent.getBooleanExtra("video-renderer-crash-test",false)) {
             intent.removeExtra("video-renderer-crash-test");

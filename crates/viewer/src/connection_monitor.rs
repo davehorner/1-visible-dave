@@ -137,6 +137,10 @@ impl Viewer {
                 format!("RTT {:.0} ms · offset {:+.0} ms", c.rtt_ms, c.offset_ms)
             }
         });
+        #[cfg(feature = "pd-editor")]
+        let detail = self.presentation_sync.live.status.clone().unwrap_or(s.message);
+        #[cfg(not(feature = "pd-editor"))]
+        let detail = s.message;
         let compact = monitor.compact;
         let safe = monitor_safe_area();
         let size = window.viewport_size();
@@ -231,6 +235,19 @@ impl Viewer {
                     cx.notify();
                 })),
             );
+            #[cfg(feature="pd-editor")]
+            let buttons=buttons.when(self.pd_mode, |b|{
+                let enabled=self.presentation_sync.play.enabled;
+                if host{
+                    b.child(self.button("pd-play-mode",if enabled{"Play ✓"}else{"Watch"},enabled)
+                      .on_click(cx.listener(|this,_,_,cx|{
+                        let play=&mut this.presentation_sync.play;
+                        play.enabled=!play.enabled;
+                        play.marks.clear();
+                        cx.notify();
+                      })))
+                }else{b.child(if enabled{"Play"}else{"Watch"})}
+            });
             #[cfg(target_family = "wasm")]
             let buttons = buttons.when(ble, |b| {
                 b.child(
@@ -253,7 +270,7 @@ impl Viewer {
                             .flex_1()
                             .overflow_hidden()
                             .text_color(rgb(0xbccde0))
-                            .child(s.message),
+                            .child(detail),
                     )
                     .child(buttons);
         }

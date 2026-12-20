@@ -44,35 +44,47 @@ async function bounded(promise, milliseconds) {
     } finally { clearTimeout(timer); }
 }
 export async function waitForGpuReady() {
+    if (globalThis.isSecureContext === false || !navigator.gpu) {
+        graphicsNotice(globalThis.isSecureContext === false
+            ? 'This page needs HTTPS or localhost for WebGPU and PD audio. Open the secure viewer link.'
+            : 'WebGPU is unavailable. Check browser support and graphics acceleration.');
+        return false;
+    }
+    let stage = 'WebGPU adapter';
     const delays = [0, 1000, 2000, 4000, 8000];
     for (let attempt = 0; attempt < delays.length; attempt++) {
         if (delays[attempt]) await new Promise(resolve => setTimeout(resolve, delays[attempt]));
         let device;
         let buffer;
         try {
-            if (!navigator.gpu) break;
+            stage = 'WebGPU adapter';
+            globalThis.visibleDaveCheck?.('graphics', 'Checking ' + stage);
             const adapter = await bounded(navigator.gpu.requestAdapter(), 3000);
             if (!adapter) throw new Error('Browser has not restored GPU adapter access');
             // A returned adapter alone does not establish that Android's GPU
             // process can accept work. Exercise a small disposable device first.
+            stage = 'WebGPU device';
             const request = adapter.requestDevice();
             let abandoned = false;
             request.then(lateDevice => { if (abandoned) lateDevice.destroy(); }).catch(() => {});
             try { device = await bounded(request, 3000); }
             catch (error) { abandoned = true; throw error; }
+            stage = 'WebGPU queue';
             buffer = device.createBuffer({size: 4, usage: GPUBufferUsage.COPY_DST});
             device.queue.writeBuffer(buffer, 0, new Uint32Array([1]));
             await bounded(device.queue.onSubmittedWorkDone(), 3000);
             document.getElementById('visible-dave-graphics-startup')?.remove();
+            globalThis.visibleDaveCheck?.('graphics', 'WebGPU ready');
             console.info('Visible Dave graphics readiness passed', attempt + 1);
             startupTimer = setTimeout(() => recover({reason: 'startup-timeout', message: 'Graphics startup did not produce a viewer frame'}), 30000);
             return true;
         } catch (error) {
             console.warn('Visible Dave waiting for browser graphics', attempt + 1, String(error));
-            graphicsNotice('Waiting for Chrome to restore the graphics connection…');
+            globalThis.visibleDaveCheck?.('graphics', stage + ' failed');
+            graphicsNotice(stage + ' failed. Retrying graphics initialization…');
         } finally { buffer?.destroy(); device?.destroy(); }
     }
-    graphicsNotice('Chrome has not provided a working graphics connection. Wait and retry, or close and reopen this tab.');
+    graphicsNotice(stage + ' failed after several attempts. Retry or check graphics acceleration.');
     return false;
 }
 export function setViewerView(mode) {
