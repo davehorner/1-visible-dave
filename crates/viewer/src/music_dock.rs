@@ -94,10 +94,13 @@ impl Viewer{
                 let native=native.with_file_dialog(android_pd_document);
                 let native=std::rc::Rc::new(native);self.pd_native_host=Some(native.clone());native
             };
-            self.pd_workspace=Some(gpui_pd::embedded_workspace_with_examples(host,examples,window,cx));
-            self.refresh_pd_view_menu(cx);
+            // Workspace construction immediately dispatches the bundled editor-demo
+            // assets. Queue them before its startup patch can be mistaken for a
+            // custom document, which is intentionally protected from remote loads.
             #[cfg(target_family="wasm")]
             gpui_pd::prepare_browser_host_with_library("[]",e_midi::pd::EDITOR_MANIFEST,e_midi::pd::EDITOR_ASSETS);
+            self.pd_workspace=Some(gpui_pd::embedded_workspace_with_examples(host,examples,window,cx));
+            self.refresh_pd_view_menu(cx);
         }
     }
     pub(super) fn refresh_pd_view_menu(&self,cx:&mut Context<Self>){
