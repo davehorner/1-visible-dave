@@ -66,13 +66,7 @@ impl Render for VuMonitor{
                     .child(Button::new("vu-close").label("×").xsmall().on_click(cx.listener(|_,_,_,cx|cx.emit(Event::Close)))))))
     }
 }
-fn monitor_safe_area()->(f32,f32,f32,f32){
-    #[cfg(target_os="android")]
-    if let Some(window)=gpui_mobile::android::jni::platform().and_then(|platform|platform.primary_window()){
-        let safe=window.safe_area_insets_logical();return (safe.top,safe.right,safe.bottom,safe.left);
-    }
-    (0.,0.,0.,0.)
-}
+use super::connection_monitor::monitor_safe_area;
 impl Viewer{
     pub(super) fn with_vu_overlay(&mut self,content:Div,window:&mut Window,cx:&mut Context<Self>)->Div{
         let (position,width)=self.vu_monitor.read(cx).geometry(window.viewport_size());

@@ -4,6 +4,8 @@ mod script_editor;
 mod music_page;
 #[path="session_views.rs"]
 mod session_views;
+#[path="connection_monitor.rs"]
+mod connection_monitor;
 use session_views::Page;
 #[cfg(feature="pd-editor")]
 #[path="music_dock.rs"]
@@ -69,6 +71,7 @@ pub struct Viewer {
     model: Model,
     qr: Entity<crate::qr_ui::QrUi>,
     ble_dialog:bool,
+    connection_monitor:connection_monitor::Monitor,
     music_mode:bool,
     pd_mode:bool,
     #[cfg(feature="pd-editor")]
@@ -276,6 +279,7 @@ impl Viewer {
             model: initial_model,
             qr,
             ble_dialog:false,
+            connection_monitor:Default::default(),
             music_mode,pd_mode,
             #[cfg(feature="pd-editor")]
             pd_workspace:None,
@@ -2792,6 +2796,7 @@ impl Render for Viewer {
         let content=div().relative().size_full().child(content).when(self.ble_dialog,|view|view.child(self.ble_dialog(cx)));
         #[cfg(feature="pd-editor")]
         let content=self.with_vu_overlay(content,window,cx);
+        let content=self.with_connection_monitor(content,window,cx);
         // Apply system bars to every view, including Music/Pd's early returns.
         // Layout supplies absolute hit-test bounds, so touch coordinates stay in
         // window space and must not have the insets subtracted a second time.

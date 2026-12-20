@@ -217,7 +217,7 @@ Native Android continues music in the background with exempt media Play/Pause
 notification controls that remain available while paused. Its process-wide player and single-mesh cache preserve playback
 and the loaded surface when the viewer activity is recreated.
 
-Cargo pins e_midi to Git revision `514507c` for session cues. Default features are disabled. WASM enables `web-network`, desktop enables `audio-ipc`
+Cargo pins e_midi `0.5.0` from crates.io for session cues and BLE reconnect. Default features are disabled. WASM enables `web-network`, desktop enables `audio-ipc`
 and `network` (optional Bonjour discovery), and Android enables `zeroconf-discovery`. The catalog
 contains three Joplin pieces, twelve short effects, and five Pd arrangements
 when the optional `pd` feature is enabled. Parsing, synthesis and

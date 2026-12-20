@@ -422,7 +422,17 @@ pub fn host(host: e_midi::peer_transport::PeerHost) {
                         }
                     }
                     #[cfg(not(target_os = "macos"))]
-                    peripheral.update_characteristic(TX, frame).await.map_err(|e| e.to_string())?;
+                    if let Err(error) = tokio::time::timeout(
+                        std::time::Duration::from_secs(2),
+                        peripheral.update_characteristic(TX, frame),
+                    ).await.map_err(|_| "notification timeout".to_owned())
+                        .and_then(|result|result.map_err(|e|e.to_string())) {
+                        // A subscriber can vanish while a notification is in flight.
+                        // Retire its incomplete stream, keeping the advertiser alive.
+                        log::warn!("BLE notification failed on channel {id}: {error}");
+                        peers.remove(&id);
+                        break;
+                    }
                     if clock_reply.is_some() {
                         peer.clocks.pop_front();
                     } else {

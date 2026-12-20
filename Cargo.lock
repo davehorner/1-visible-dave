@@ -3131,8 +3131,9 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "e_midi"
-version = "0.4.0"
-source = "git+https://github.com/davehorner/e_midi.git?rev=514507c368fe06644cb904e920e3a4e21ffcf4d3#514507c368fe06644cb904e920e3a4e21ffcf4d3"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6cf0e78fe593cc5481464b39a9e4384ebac0c47765dd1d271bfd258d642daf64"
 dependencies = [
  "anyhow",
  "cpal",
@@ -3156,7 +3157,8 @@ dependencies = [
 [[package]]
 name = "e_midi_shared"
 version = "0.2.0"
-source = "git+https://github.com/davehorner/e_midi.git?rev=514507c368fe06644cb904e920e3a4e21ffcf4d3#514507c368fe06644cb904e920e3a4e21ffcf4d3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a393cd657c430de9e37e07bc5245cbec07ce4561bf523ff9fbcaece13612cbae"
 dependencies = [
  "iceoryx2",
  "midly",

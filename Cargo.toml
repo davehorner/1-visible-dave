@@ -5,7 +5,6 @@ exclude = ["vendor/gpui-shell", "vendor/gpui-mobile", "vendor/zeroconf", "vendor
 resolver = "3"
 
 [patch.crates-io]
-e_midi = { git = "https://github.com/davehorner/e_midi.git", rev = "514507c368fe06644cb904e920e3a4e21ffcf4d3" }
 gpui-shell = { path = "vendor/gpui-shell" }
 gpui-pd = { path = "../gpui-pd" }
 pd-runtime = { path = "../gpui-pd/crates/pd-runtime" }

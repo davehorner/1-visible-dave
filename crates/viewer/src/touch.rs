@@ -26,13 +26,18 @@ pub fn set_scene_input_enabled(enabled:bool) {
     if was_enabled && !enabled {QUEUE.lock().unwrap().clear();}
 }
 static BOUNDS: Mutex<[[f32; 4]; 3]> = Mutex::new([[0.; 4]; 3]);
+static CONNECTION_PANEL:Mutex<Option<[f32;4]>>=Mutex::new(None);
+pub fn set_connection_panel(bounds:Option<[f32;4]>){*CONNECTION_PANEL.lock().unwrap()=bounds;}
+fn connection_hit(p:[f32;2])->bool{
+    CONNECTION_PANEL.lock().unwrap().is_some_and(|b|p[0]>=b[0]&&p[1]>=b[1]&&p[0]<b[0]+b[2]&&p[1]<b[1]+b[3])
+}
 static FLOATING_OVERLAY:Mutex<Option<[f32;4]>>=Mutex::new(None);
 pub fn set_floating_overlay(bounds:Option<[f32;4]>){*FLOATING_OVERLAY.lock().unwrap()=bounds;}
 const OVERLAY_CONTACT:usize=usize::MAX;
 fn overlay_hit(p:[f32;2])->bool{
     #[cfg(feature="pd-editor")]
     if gpui_pd::control_hit(p){return true;}
-    FLOATING_OVERLAY.lock().unwrap().is_some_and(|b|p[0]>=b[0]&&p[1]>=b[1]&&p[0]<b[0]+b[2]&&p[1]<b[1]+b[3])
+    connection_hit(p)||FLOATING_OVERLAY.lock().unwrap().is_some_and(|b|p[0]>=b[0]&&p[1]>=b[1]&&p[0]<b[0]+b[2]&&p[1]<b[1]+b[3])
 }
 pub fn bounds(view: usize, b: gpui::Bounds<gpui::Pixels>) {
     BOUNDS.lock().unwrap()[view] = [
@@ -45,7 +50,7 @@ pub fn bounds(view: usize, b: gpui::Bounds<gpui::Pixels>) {
 #[cfg(any(target_os = "android", target_family = "wasm", test))]
 fn hit(p: [f32; 2]) -> Option<usize> {
     if !scene_input_allowed() {return None;}
-    if FLOATING_OVERLAY.lock().unwrap().is_some_and(|b|p[0]>=b[0]&&p[1]>=b[1]&&p[0]<b[0]+b[2]&&p[1]<b[1]+b[3]){return None;}
+    if connection_hit(p)||FLOATING_OVERLAY.lock().unwrap().is_some_and(|b|p[0]>=b[0]&&p[1]>=b[1]&&p[0]<b[0]+b[2]&&p[1]<b[1]+b[3]){return None;}
     BOUNDS.lock().unwrap().iter().position(|b| {
         b[2] > 0. && p[0] >= b[0] && p[1] >= b[1] && p[0] < b[0] + b[2] && p[1] < b[1] + b[3]
     })
@@ -176,10 +181,13 @@ pub fn install(handle: AnyWindowHandle, viewer: Entity<crate::ui::Viewer>, cx: &
             }
             for event in events {
                 #[cfg(feature="scan")]
-                match cx.update_window(handle, |_, _, cx| viewer.update(cx, |view,cx| view.scan_touch(event,cx))) {
-                    Ok(true) => continue,
-                    Err(_) => return,
-                    Ok(false) => {}
+                // A gesture captured by a floating control belongs to it until release.
+                if event.view != Some(OVERLAY_CONTACT) {
+                    match cx.update_window(handle, |_, _, cx| viewer.update(cx, |view,cx| view.scan_touch(event,cx))) {
+                        Ok(true) => continue,
+                        Err(_) => return,
+                        Ok(false) => {}
+                    }
                 }
                 let result = if event.view==Some(OVERLAY_CONTACT) {
                     cx.update_window(handle, |_,window,cx| {
@@ -310,6 +318,14 @@ mod tests {
     fn editor_and_controls_disable_scene_capture_and_clear_stale_contacts() {
         BOUNDS.lock().unwrap()[0]=[0.,0.,100.,100.];
         set_scene_input_enabled(true);
+        assert_eq!(hit([50.,50.]),Some(0));
+        set_floating_overlay(Some([0.,0.,20.,20.]));
+        set_connection_panel(Some([40.,40.,20.,20.]));
+        assert_eq!(hit([10.,10.]),None);
+        assert_eq!(hit([50.,50.]),None);
+        assert_eq!(hit([80.,80.]),Some(0));
+        set_connection_panel(None);
+        set_floating_overlay(None);
         assert_eq!(hit([50.,50.]),Some(0));
         set_popup_open(true);
         assert_eq!(hit([50.,50.]),None); // Menu taps over the scene go to GPUI.
