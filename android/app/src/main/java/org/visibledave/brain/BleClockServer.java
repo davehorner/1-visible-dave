@@ -4,7 +4,6 @@ import android.bluetooth.*;
 import android.bluetooth.le.*;
 import android.os.*;
 import java.nio.*;
-import java.nio.charset.StandardCharsets;
 import java.io.ByteArrayOutputStream;
 import java.util.*;
 
@@ -36,7 +35,7 @@ final class BleClockServer {
         final ArrayDeque<Probe> clocks=new ArrayDeque<>();
         long seen=SystemClock.elapsedRealtime(),progress;
         boolean bound;
-        String waitingSnapshot;
+        byte[] waitingSnapshot;
         Peer(BluetoothDevice device,int channel){this.device=device;this.channel=channel;key=key(device,channel);}
     }
     private static String key(BluetoothDevice device,int channel){return device.getAddress()+":"+Integer.toUnsignedString(channel);}
@@ -115,31 +114,36 @@ final class BleClockServer {
                 try{
                     if(!valid)throw new IllegalArgumentException("Invalid BLE channel frame");
                     Peer peer=peers.get(peerKey);
-                    if(bytes[0]==7&&bytes.length==5&&peer==null){
-                        if(peers.size()>=64||!MainActivity.blePeerOpen(peerKey))throw new IllegalStateException("BLE client limit reached");
+                    if(bytes[0]==13&&bytes.length==5&&peer==null){
+                        if(peers.size()>=64)throw new IllegalStateException("BLE client limit reached");
+                        if(!MainActivity.blePeerOpen(peerKey))throw new IllegalStateException("BLE host session unavailable");
                         peer=new Peer(device,channel);peers.put(peerKey,peer);order.add(peerKey);trace("Opened channel "+Integer.toUnsignedString(channel));status();
                     }
                     if(peer==null)throw new IllegalArgumentException("Unknown BLE channel");
                     peer.seen=SystemClock.elapsedRealtime();
                     if(bytes[0]==8&&bytes.length==5){remove(peerKey);}
-                    else if(bytes[0]==7&&bytes.length==5){}
+                    else if(bytes[0]==13&&bytes.length==5){}
                     else if(bytes[0]==5&&bytes.length==7){
                         if(peer.clocks.size()>=4||!Double.isFinite(received))throw new IllegalArgumentException("Clock probe unavailable");
                         int sequence=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getShort(5)&65535;
                         peer.clocks.add(new Probe(sequence,received));MainActivity.blePeerHeartbeat(peerKey);
-                    }else if(bytes[0]==4){
-                        for(int i=5;i<bytes.length;i++){
-                            if(bytes[i]==10){
-                                String text=new String(peer.input.toByteArray(),StandardCharsets.UTF_8);peer.input.reset();
-                                if(!MainActivity.blePeerWrite(peerKey,text))throw new IllegalArgumentException("Invalid session packet");
-                                if(!peer.bound)trace("Bound channel "+Integer.toUnsignedString(channel));peer.bound=true;
-                            }else{peer.input.write(bytes[i]);if(peer.input.size()>4096)throw new IllegalArgumentException("Session packet exceeds limit");}
+                    }else if((bytes[0]==14||bytes[0]==15)&&bytes.length>7){
+                        int start=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getShort(5)&65535;
+                        if(start==0)peer.input.reset();
+                        if(start!=peer.input.size()||start+bytes.length-7>4100)throw new IllegalArgumentException("Invalid BLE offset");
+                        peer.input.write(bytes,7,bytes.length-7);
+                        if(bytes[0]==15){
+                            byte[] packet=peer.input.toByteArray();peer.input.reset();
+                            if(!MainActivity.blePeerWrite(peerKey,packet))throw new IllegalArgumentException("Invalid Postcard packet");
+                            if(!peer.bound)trace("Bound channel "+Integer.toUnsignedString(channel));peer.bound=true;
                         }
                     }else throw new IllegalArgumentException("Unknown BLE channel frame");
                 }catch(Exception error){
                     valid=false;remove(peerKey);android.util.Log.w("VisibleDaveBLE","Closing one BLE channel: "+error.getMessage());
                 }
-                if(response&&server!=null)server.sendResponse(device,request,valid?BluetoothGatt.GATT_SUCCESS:BluetoothGatt.GATT_FAILURE,0,null);
+                // GATT_FAILURE (0x101) truncates to ATT Invalid Handle (0x01).
+                // The handle is valid here. Report an ATT application error.
+                if(response&&server!=null)server.sendResponse(device,request,valid?BluetoothGatt.GATT_SUCCESS:0x80,0,null);
                 pump();
             });
         }
@@ -157,9 +161,9 @@ final class BleClockServer {
         for(int i=0;i<Math.min(4,order.size());i++){
             String key=order.removeFirst();order.addLast(key);Peer peer=peers.get(key);
             if(peer!=null&&peer.output.isEmpty()&&peer.waitingSnapshot!=null){
-                String waiting=peer.waitingSnapshot;
+                byte[] waiting=peer.waitingSnapshot;
                 peer.waitingSnapshot=null;
-                packet(key,waiting);
+                packet(key,waiting,true);
             }
             if(peer!=null&&peer.output.size()<32)MainActivity.blePeerPoll(key);
         }
@@ -169,30 +173,27 @@ final class BleClockServer {
         }
         pump();handler.postDelayed(this,10);
     }};
-    void packet(String key,String text){
+    void packet(String key,byte[] bytes,boolean snapshot){
         Peer peer=peers.get(key);if(stopped||peer==null)return;
         try{
-            org.json.JSONObject packet=new org.json.JSONObject(text);
-            String type=packet.optString("type");
+            int type=bytes[0]; // e_midi BlePacket v1 discriminant
             // Keep only the newest complete checkpoint behind in-flight fragments.
             // A new page selection invalidates a pending checkpoint for the old page.
-            if("application".equals(type)){
+            if(type==0){
                 peer.waitingSnapshot=null;
-                if(packet.has("snapshot")&&!peer.output.isEmpty()){
-                    peer.waitingSnapshot=text;
+                if(snapshot&&!peer.output.isEmpty()){
+                    peer.waitingSnapshot=bytes;
                     return;
                 }
             }
-            if("announce".equals(type)&&!peer.bound)trace("Announce channel "+Integer.toUnsignedString(peer.channel));
-            if("pong".equals(type)||("announce".equals(type)&&peer.bound))return;
-            if("progress".equals(type)){long now=SystemClock.elapsedRealtime();if(now-peer.progress<1000)return;peer.progress=now;}
-            byte[] bytes=(text+"\n").getBytes(StandardCharsets.UTF_8);
-            if(bytes.length>4097)throw new IllegalArgumentException("Session packet exceeds limit");
-            Link link=links.get(peer.device);int size=Math.min((link==null?23:link.mtu)-8,176);
+            if(type==4&&!peer.bound)trace("Announce channel "+Integer.toUnsignedString(peer.channel));
+            if(type==6||(type==4&&peer.bound))return;
+            if(type==10){long now=SystemClock.elapsedRealtime();if(now-peer.progress<1000)return;peer.progress=now;}
+            Link link=links.get(peer.device);int size=Math.min((link==null?23:link.mtu)-10,174);
             for(int offset=0;offset<bytes.length;offset+=size){
                 int n=Math.min(size,bytes.length-offset);
-                byte[] frame=ByteBuffer.allocate(n+5).order(ByteOrder.LITTLE_ENDIAN).put((byte)4).putInt(peer.channel).array();
-                System.arraycopy(bytes,offset,frame,5,n);peer.output.add(frame);
+                byte[] frame=ByteBuffer.allocate(n+7).order(ByteOrder.LITTLE_ENDIAN).put((byte)(offset+n==bytes.length?15:14)).putInt(peer.channel).putShort((short)offset).array();
+                System.arraycopy(bytes,offset,frame,7,n);peer.output.add(frame);
             }
             if(peer.output.size()>1024)throw new IllegalStateException("BLE client output queue is full");
             pump();

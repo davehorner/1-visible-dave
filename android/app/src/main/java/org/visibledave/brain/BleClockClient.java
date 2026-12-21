@@ -5,10 +5,8 @@ import android.bluetooth.le.*;
 import android.os.*;
 import java.util.*;
 import java.io.ByteArrayOutputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import org.json.JSONObject;
 
 /** Android central: discovers music hosts and carries e_midi session messages. */
 final class BleClockClient {
@@ -25,7 +23,7 @@ final class BleClockClient {
     private int writes, lastType;
     private int writePayload=15;
     private volatile int notifications;
-    private String node,host;
+    private volatile byte[] identity;
     private int sequence;
     private volatile long ignoreClockUntil;
     void testClockLoss(){
@@ -120,7 +118,7 @@ final class BleClockClient {
             }
             connection.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH);
             opening=true;
-            frames.add(ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN).put((byte)7).putInt(channel).array());pump();
+            frames.add(ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN).put((byte)13).putInt(channel).array());pump();
             handler.removeCallbacks(poll);
             handler.post(poll);
         });}
@@ -154,44 +152,45 @@ final class BleClockClient {
         if(ByteBuffer.wrap(value).order(ByteOrder.LITTLE_ENDIAN).getInt(1)!=channel)return;
         if(value.length==19&&value[0]==6){
             ByteBuffer packet=ByteBuffer.wrap(value).order(ByteOrder.LITTLE_ENDIAN);int seq=packet.getShort(5)&65535;
-            Double t0=probes.remove(seq);if(t0==null||node==null||SystemClock.elapsedRealtime()<ignoreClockUntil)return;
+            Double t0=probes.remove(seq);if(t0==null||identity==null||SystemClock.elapsedRealtime()<ignoreClockUntil)return;
             double t1=packet.getDouble(7),t2=t1+(packet.getInt(15)&0xffffffffL)/1000.;
-            JSONObject pong=new JSONObject().put("type","pong").put("node",node).put("host",host).put("t0",t0).put("t1",t1).put("t2",t2);
-            if(!MainActivity.bleWriteSession(pong.toString()))throw new IllegalStateException("Clock reply rejected");return;
+            if(!MainActivity.blePong(identity,t0,t1,t2))throw new IllegalStateException("Clock reply rejected");return;
         }
-        if(value[0]!=4)throw new IllegalStateException("Invalid BLE frame");
-        for(int i=5;i<value.length;i++){
-            if(value[i]==10){String text=new String(input.toByteArray(),StandardCharsets.UTF_8);input.reset();if("pong".equals(new JSONObject(text).optString("type")))continue;if(!MainActivity.bleWriteSession(text))throw new IllegalStateException("Host session packet rejected");}
-            else{input.write(value[i]);if(input.size()>4096)throw new IllegalStateException("Host packet exceeds limit");}
+        if((value[0]!=14&&value[0]!=15)||value.length<=7)throw new IllegalStateException("Invalid BLE frame");
+        int offset=ByteBuffer.wrap(value).order(ByteOrder.LITTLE_ENDIAN).getShort(5)&65535;
+        if(offset==0)input.reset();
+        if(offset!=input.size()||offset+value.length-7>4100){input.reset();return;}
+        input.write(value,7,value.length-7);
+        if(value[0]==15){
+            byte[] bytes=input.toByteArray();input.reset();
+            if(!MainActivity.bleWriteSession(bytes))android.util.Log.w("VisibleDaveBLE","Rejected BLE packet");
         }
     }catch(Exception e){handler.post(()->fail(e.getMessage()));}}
-    void packet(String text){handler.post(()->{
+    void packet(byte[] bytes,byte[] compact){handler.post(()->{
         if(stopped||!ready)return;
-        try{JSONObject packet=new JSONObject(text);
-        // This optional characteristic also signals support for single-write readiness.
-        // Keep the original fragmented JSON path for older peripherals.
-        if(readyRx!=null && node!=null && "ready".equals(packet.optString("type"))){
-            int flags=packet.getInt("group") | (packet.has("application_ready")?128:0);
-            int delivery=packet.has("delivery_ms")?(int)Math.round(10*packet.getDouble("delivery_ms")):65535;
+        if(readyRx!=null && identity!=null && compact.length==13){
             byte[] report=ByteBuffer.allocate(18).order(ByteOrder.LITTLE_ENDIAN)
-                .put((byte)9).putInt(channel).put((byte)flags)
-                .putShort((short)Math.round(100*packet.getDouble("rtt"))).putShort((short)delivery)
-                .putFloat((float)packet.getDouble("offset")).putInt((int)packet.optLong("application_ready",0)).array();
+                .put((byte)9).putInt(channel).put(compact).array();
             frames.removeIf(frame -> frame[0]==9);
             frames.addFirst(report);
             pump();return;
         }
-        if("ping".equals(packet.optString("type"))){
-            if(node==null){node=packet.getString("node");host=packet.getString("host");}
+        if(bytes[0]==5){
+            if(identity==null){identity=bytes;}
             else {
                 // Finish the fragmented identity packet before probing. Never queue
                 // stale probes behind a slow ATT write or starve session data.
                 if(busy || !frames.isEmpty())return;
                 int seq=++sequence&65535;frames.add(ByteBuffer.allocate(7).order(ByteOrder.LITTLE_ENDIAN).put((byte)5).putInt(channel).putShort((short)seq).array());pump();return;}
-        }}catch(Exception e){fail("Invalid outgoing session packet");return;}
-        byte[] bytes=(text+"\n").getBytes(StandardCharsets.UTF_8);
-        if(bytes.length>4097||frames.size()>256){fail("BLE output queue exceeded limit");return;}
-        for(int start=0;start<bytes.length;start+=writePayload){int n=Math.min(writePayload,bytes.length-start);byte[] frame=ByteBuffer.allocate(n+5).order(ByteOrder.LITTLE_ENDIAN).put((byte)4).putInt(channel).array();System.arraycopy(bytes,start,frame,5,n);frames.add(frame);}pump();
+        }
+        if(frames.size()>256){fail("BLE output queue exceeded limit");return;}
+        int size=writePayload-2;
+        for(int start=0;start<bytes.length;start+=size){
+            int n=Math.min(size,bytes.length-start);
+            frames.add(ByteBuffer.allocate(n+7).order(ByteOrder.LITTLE_ENDIAN)
+                .put((byte)(start+n==bytes.length?15:14)).putInt(channel).putShort((short)start).put(bytes,start,n).array());
+        }
+        pump();
     });}
     private void pump(){try{
         if(stopped||busy||(!ready&&!opening)||frames.isEmpty())return;

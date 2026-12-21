@@ -12,14 +12,15 @@ public final class MainActivity extends android.app.NativeActivity {
     public static native void blePeerClose(String key);
     public static native double blePeerNow(String key);
     public static native void blePeerHeartbeat(String key);
-    public static native boolean blePeerWrite(String key,String packet);
+    public static native boolean blePeerWrite(String key,byte[] packet);
     public static native void blePeerPoll(String key);
-    public static void deliverBlePeerPacket(android.app.Activity activity,String key,String packet){MainActivity main=(MainActivity)activity;if(main.bleServer!=null)main.bleServer.packet(key,packet);}
+    public static void deliverBlePeerPacket(android.app.Activity activity,String key,byte[] packet,boolean snapshot){MainActivity main=(MainActivity)activity;if(main.bleServer!=null)main.bleServer.packet(key,packet,snapshot);}
     public static native void bleDisconnected();
     public static native double bleClockNow();
     public static native void bleClockHeartbeat();
     public static native void blePollSession();
-    public static native boolean bleWriteSession(String packet);
+    public static native boolean bleWriteSession(byte[] packet);
+    public static native boolean blePong(byte[] identity,double t0,double t1,double t2);
     public static native void bleStatus(String message);
     private BleClockServer bleServer;
     private BleClockClient bleClient;
@@ -64,9 +65,9 @@ public final class MainActivity extends android.app.NativeActivity {
             if(allowed)startBleClock();else{bleRequested=false;bleStatus("BLE: Nearby devices permission was denied");}
         }
     }
-    public static void deliverBlePacket(android.app.Activity activity,String packet){
+    public static void deliverBlePacket(android.app.Activity activity,byte[] packet,byte[] compact){
         MainActivity main=(MainActivity)activity;
-        if(main.bleClient!=null)main.bleClient.packet(packet);
+        if(main.bleClient!=null)main.bleClient.packet(packet,compact);
     }
 
     @Override public void onCreate(android.os.Bundle state) {
@@ -116,6 +117,14 @@ public final class MainActivity extends android.app.NativeActivity {
             && intent != null && intent.hasExtra("emidi-test")) {
             int action=intent.getIntExtra("emidi-test",0);
             intent.removeExtra("emidi-test");
+            // Repeated activity launches call onPause and interrupt the very
+            // decoders being measured. Sample in place for a bounded run.
+            if(action==249){
+                referenceHandler.removeCallbacks(scanSampler);
+                remainingSamples=90;
+                referenceHandler.postDelayed(scanSampler,500);
+                return;
+            }
             if(action==247 && referenceHost!=null){referenceHost.loadUrl("about:blank");return;}
             if(action==246 && bleClient!=null){bleClient.testClockLoss();return;}
             networkTestCommand(action);
@@ -137,6 +146,14 @@ public final class MainActivity extends android.app.NativeActivity {
     private int referenceGeneration;
     private static final String REFERENCE_URL="https://org.visibledave.brain/reference-host.html";
     private final android.os.Handler referenceHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+    private int remainingSamples;
+    private final Runnable scanSampler=new Runnable(){
+        @Override public void run(){
+            if(!referenceResumed || remainingSamples<=0)return;
+            networkTestCommand(239);
+            if(--remainingSamples>0)referenceHandler.postDelayed(this,500);
+        }
+    };
     private final Runnable referenceWatchdog=this::checkReferencePage;
     private boolean referenceCheckPending;
     private long lastReferenceAck;
@@ -202,6 +219,10 @@ public final class MainActivity extends android.app.NativeActivity {
         return age>2000 ? -1 : videoSeconds[index]+(videoPlaying[index]?age/1000.0:0);
     }
     public final class ReferenceBridge {
+        @android.webkit.JavascriptInterface public void aligned(int index,double errorMs) {
+            if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+                android.util.Log.i("ScanVideo","unmute player="+index+" error_ms="+errorMs);
+        }
         @android.webkit.JavascriptInterface public void position(int index,double seconds,boolean playing) {
             if(index<0 || index>=2 || !Double.isFinite(seconds) || seconds<0)return;
             synchronized(MainActivity.class){
@@ -463,6 +484,7 @@ public final class MainActivity extends android.app.NativeActivity {
     @Override public void onBackPressed() { moveTaskToBack(true); }
 
     @Override protected void onPause() {
+        referenceHandler.removeCallbacks(scanSampler);
         pauseReferencePlayers();
         if (hasMusicSession()) {
             android.content.Intent service = new android.content.Intent(this, MusicService.class);

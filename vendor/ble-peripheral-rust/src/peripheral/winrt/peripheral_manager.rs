@@ -20,12 +20,14 @@ use windows::Foundation::EventRegistrationToken;
 
 pub(crate) struct PeripheralManager {
     event_handler: WinEventHandler,
+    radios: Vec<(Radio, EventRegistrationToken)>,
     services: HashMap<Uuid, GattServiceProviderObject>,
 }
 
 impl PeripheralManager {
     pub(crate) async fn new(sender_tx: Sender<PeripheralEvent>) -> Self {
-        let manager = Self {
+        let mut manager = Self {
+            radios: Vec::new(),
             event_handler: WinEventHandler::new(sender_tx.clone()),
             services: HashMap::new(),
         };
@@ -35,11 +37,12 @@ impl PeripheralManager {
         return manager;
     }
 
-    async fn set_radio_listener(&self) -> windows::core::Result<()> {
+    async fn set_radio_listener(&mut self) -> windows::core::Result<()> {
         let radios = Radio::GetRadiosAsync()?.await?;
         for radio in radios {
             if radio.Kind()? == RadioKind::Bluetooth {
-                radio.StateChanged(&self.event_handler.create_radio_listener())?;
+                let token = radio.StateChanged(&self.event_handler.create_radio_listener())?;
+                self.radios.push((radio, token));
             }
         }
         return Ok(());
@@ -116,7 +119,7 @@ impl PeripheralManager {
             parameters.SetWriteProtectionLevel(write_protection_level)?;
             parameters.SetReadProtectionLevel(read_protection_level)?;
             if let Some(value) = &characteristic.value {
-                parameters.SetStaticValue(&vec_to_buffer(value.clone()))?;
+                parameters.SetStaticValue(&vec_to_buffer(value.clone())?)?;
             }
 
             // Add characteristic to Service provider
@@ -142,7 +145,7 @@ impl PeripheralManager {
                 parameters.SetReadProtectionLevel(read_protection_level)?;
 
                 if let Some(value) = &descriptor.value {
-                    parameters.SetStaticValue(&vec_to_buffer(value.clone()))?;
+                    parameters.SetStaticValue(&vec_to_buffer(value.clone())?)?;
                 }
 
                 let descriptor_result = win_characteristic
@@ -211,7 +214,7 @@ impl PeripheralManager {
             let Ok(session) = client.Session() else { continue };
             if !owner.is_empty() && super::win_utils::device_id_from_session(session) == owner {
                 let result = characteristic.obj.NotifyValueForSubscribedClientAsync(
-                    &vec_to_buffer(value), &client,
+                    &vec_to_buffer(value)?, &client,
                 )?.await?;
                 if result.Status()? == GattCommunicationStatus::Success {
                     return Ok(client.MaxNotificationSize().unwrap_or(20));
@@ -232,7 +235,7 @@ impl PeripheralManager {
             .values()
             .find_map(|service| service.characteristics.get(&characteristic).map(|c| &c.obj))
             .expect("Characteristic not found");
-        let notify_async = char.NotifyValueAsync(&vec_to_buffer(value))?;
+        let notify_async = char.NotifyValueAsync(&vec_to_buffer(value)?)?;
         notify_async.await?;
         return Ok(());
     }
@@ -245,5 +248,14 @@ impl PeripheralManager {
             }
         }
         return Ok(true);
+    }
+}
+
+// The system can keep Radio objects alive across successive host sessions.
+impl Drop for PeripheralManager {
+    fn drop(&mut self) {
+        for (radio, token) in self.radios.drain(..) {
+            let _ = radio.RemoveStateChanged(token);
+        }
     }
 }

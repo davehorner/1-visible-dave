@@ -96,32 +96,45 @@ fn notification_payload(limit: u16) -> usize {
     usize::from(limit.clamp(20, 512)) - 5
 }
 
-fn frames(channel: u32, text: &str, payload:usize) -> Vec<Vec<u8>> {
-    let mut bytes = text.as_bytes().to_vec();
-    bytes.push(b'\n');
-    bytes
-        .chunks(payload)
-        .map(|c| {
-            let mut v = channel_frame(4, channel);
-            v.extend(c);
-            v
-        })
-        .collect()
+use e_midi::ble_codec::BlePacket;
+
+// A distinct open opcode prevents older hosts from accepting binary traffic.
+const OPEN_POSTCARD: u8 = 13;
+const PART: u8 = 14;
+const LAST: u8 = 15;
+
+fn frames(channel: u32, bytes: &[u8], payload: usize) -> Vec<Vec<u8>> {
+    let size = payload - 2;
+    bytes.chunks(size).enumerate().map(|(i, chunk)| {
+        let offset = i * size;
+        let kind = if offset + chunk.len() == bytes.len() { LAST } else { PART };
+        let mut frame = channel_frame(kind, channel);
+        frame.extend((offset as u16).to_le_bytes());
+        frame.extend(chunk);
+        frame
+    }).collect()
 }
-fn receive(buffer: &mut Vec<u8>, frame: &[u8]) -> Result<Vec<String>, String> {
-    if frame.len() < 5 || frame.first() != Some(&4) {
-        return Err("Invalid BLE session frame".into());
+
+fn receive(buffer: &mut Vec<u8>, frame: &[u8]) -> Result<Option<BlePacket>, &'static str> {
+    if frame.len() <= 7 || !matches!(frame[0], PART | LAST) {
+        buffer.clear();
+        return Err("Invalid BLE fragment");
     }
-    buffer.extend_from_slice(&frame[5..]);
-    if buffer.len() > 4097 {
-        return Err("BLE packet exceeds limit".into());
+    let offset = u16::from_le_bytes([frame[5], frame[6]]) as usize;
+    if offset == 0 {
+        buffer.clear();
     }
-    let mut messages = vec![];
-    while let Some(n) = buffer.iter().position(|b| *b == b'\n') {
-        let line: Vec<_> = buffer.drain(..=n).collect();
-        messages.push(String::from_utf8(line[..n].to_vec()).map_err(|e| e.to_string())?);
+    if offset != buffer.len() || offset + frame.len() - 7 > 4100 {
+        buffer.clear();
+        return Err("Missing or oversized BLE fragment");
     }
-    Ok(messages)
+    buffer.extend_from_slice(&frame[7..]);
+    if frame[0] == PART {
+        return Ok(None);
+    }
+    let packet = BlePacket::decode(buffer);
+    buffer.clear();
+    packet.map(Some)
 }
 // WinRT shares CCCD state across handles. Bluest starts an asynchronous
 // unsubscribe on stream drop, so a replacement must wait for its completion.
@@ -189,7 +202,8 @@ pub fn scan(transport: e_midi::follower_transport::FollowerTransport) {
         let mut inbox = inbox;
         let mut buffer = Vec::new();
         if stop.load(Ordering::Relaxed) { return Ok(()); }
-        rx.write(&channel_frame(7,channel_id)).await.map_err(|e|format!("Opening clock channel: {e}"))?;
+        rx.write(&channel_frame(OPEN_POSTCARD,channel_id)).await
+            .map_err(|e|format!("Opening BLE Postcard v1 channel (update both peers): {e}"))?;
         let bridge=if cfg!(target_os="windows") {
             match e_midi::ble_bridge::BleBridge::start(device.name().unwrap_or_else(|_|"Desktop BLE link".into()),channel_id,&[]){Ok(bridge)=>Some(bridge),Err(error)=>{log::warn!("BLE loopback bridge unavailable: {error}");None}}
         }else{None};
@@ -210,40 +224,28 @@ pub fn scan(transport: e_midi::follower_transport::FollowerTransport) {
                         let seq=u16::from_le_bytes(frame[5..7].try_into().unwrap());
                         if let (Some(t0),Some((node,host)))=(probes.remove(&seq),identity.as_ref()){
                             let t1=f64::from_le_bytes(frame[7..15].try_into().unwrap());let t2=t1+u32::from_le_bytes(frame[15..19].try_into().unwrap()) as f64/1000.;
-                            transport.send(&serde_json::json!({"type":"pong","node":node,"host":host,"t0":t0,"t1":t1,"t2":t2}).to_string()).map_err(|e|e.to_string())?;
+                            transport.send_ble(BlePacket::Pong{node:node.clone(),host:host.clone(),t0,t1,t2}).map_err(|e|e.to_string())?;
                         }
                     } else {
-                        for text in receive(&mut buffer, &frame)? {
-                            match serde_json::from_str::<serde_json::Value>(&text) {
-                                Ok(packet) if packet["type"] != "pong" => {
-                                    if let Err(error) = transport.send(&text) {
-                                        if error.downcast_ref::<serde_json::Error>().is_none() {
-                                            return Err(error.to_string());
-                                        }
-                                        log::warn!("Discarding malformed BLE message: {error}");
-                                    }
-                                }
-                                Ok(_) => {}
-                                // The newline has already been consumed, so the next
-                                // message can be decoded without dropping the connection.
-                                Err(error) => log::warn!("Discarding malformed BLE message: {error}"),
-                            }
+                        match receive(&mut buffer, &frame) {
+                            Ok(None | Some(BlePacket::Pong { .. })) => {}
+                            Ok(Some(packet)) => transport.send_ble(packet).map_err(|e|e.to_string())?,
+                            Err(error) => log::warn!("Discarding BLE packet: {error}"),
                         }
                     }}
                 }
                 _=tokio::time::sleep(std::time::Duration::from_millis(2))=>{}
             }
             if let Some(bridge)=&bridge{if let Some(write)=bridge.try_write(){let result=rx.write(&write.bytes).await.map_err(|e|e.to_string());write.complete(result);}}
-            if native_active {if let Ok(text)=transport.try_receive(){
-                let packet:serde_json::Value=serde_json::from_str(&text).map_err(|e|e.to_string())?;
-                if packet["type"]=="ping"{
+            if native_active {if let Ok(packet)=transport.try_receive_ble(){
+                if let BlePacket::Ping {node,host,..}=&packet {
                     if identity.is_some(){sequence=sequence.wrapping_add(1);if probes.len()>=16{probes.clear();}probes.insert(sequence,transport.clock_now());let mut frame=channel_frame(5,channel_id);frame.extend(sequence.to_le_bytes());rx.write(&frame).await.map_err(|e|e.to_string())?;continue;}
-                    identity=Some((packet["node"].as_str().ok_or("Missing BLE node")?.into(),packet["host"].as_str().ok_or("Missing BLE host")?.into()));
+                    identity=Some((node.clone(),host.clone()));
                 }
                 // Use the negotiated GATT payload for timing reports. Serial
                 // 15-byte writes can otherwise delay controls for many intervals.
                 let payload=rx.max_write_len_async().await.unwrap_or(20).clamp(20,512)-5;
-                for frame in frames(channel_id,&text,payload){rx.write(&frame).await.map_err(|e|e.to_string())?;}
+                for frame in frames(channel_id,&packet.encode()?,payload){rx.write(&frame).await.map_err(|e|e.to_string())?;}
             }}
         }
         Ok(())
@@ -370,7 +372,7 @@ pub fn host(host: e_midi::peer_transport::PeerHost) {
                         let mut valid = offset == 0 && (compact ||
                             (request.characteristic == RX && value.len() <= 512 && value.first() != Some(&9)));
                         if let Some(id)=channel(&value).filter(|_|valid) {
-                            if value[0]==7&&value.len()==5 {
+                            if value[0]==OPEN_POSTCARD&&value.len()==5 {
                                 if !peers.contains_key(&id)&&peers.len()<64 {
                                     peers.insert(id,HostPeer::new(request.client.clone(),&host));order.push_back(id);
                                 }
@@ -381,7 +383,7 @@ pub fn host(host: e_midi::peer_transport::PeerHost) {
                                 else if let Some(peer)=peers.get_mut(&id) {
                                     peer.seen=std::time::Instant::now();
                                     match value[0] {
-                                        7 if value.len()==5=>{},
+                                        OPEN_POSTCARD if value.len()==5=>{},
                                         9 if compact && peer.bound => {
                                             let flags = value[5];
                                             let rtt = u16::from_le_bytes(value[6..8].try_into().unwrap());
@@ -401,14 +403,13 @@ pub fn host(host: e_midi::peer_transport::PeerHost) {
                                                 let _=peer.transport.clock_heartbeat();
                                             }else{valid=false;}
                                         }
-                                        4=>match receive(&mut peer.input,&value) {
-                                            Ok(messages)=>for text in messages {
-                                                match peer.transport.send(&text) {
-                                                    Ok(())=>peer.bound=true,
-                                                    Err(error)=>{valid=false;log::warn!("Rejected BLE channel packet: {error}");}
-                                                }
+                                        PART | LAST=>match receive(&mut peer.input,&value) {
+                                            Ok(None)=>{},
+                                            Ok(Some(packet))=>match peer.transport.send_ble(packet) {
+                                                Ok(())=>peer.bound=true,
+                                                Err(error)=>{valid=false;log::warn!("Rejected BLE channel packet: {error}");}
                                             },
-                                            Err(_)=>{peer.input.clear();valid=false;}
+                                            Err(error)=>{valid=false;log::warn!("Rejected BLE fragment: {error}");}
                                         },
                                         _=>valid=false,
                                     }
@@ -463,13 +464,12 @@ pub fn host(host: e_midi::peer_transport::PeerHost) {
                 if sending.contains(&id){continue;}
                 let Some(peer)=peers.get_mut(&id) else{continue;};
                 if peer.output.is_empty() {
-                    if let Ok(text)=peer.transport.try_receive() {
-                        let packet:serde_json::Value=serde_json::from_str(&text).map_err(|e|e.to_string())?;
-                        let kind=packet["type"].as_str().unwrap_or("");
-                        let skip=kind=="announce"&&peer.bound;
-                        if !skip {
-                            log::debug!("BLE sending {kind} ({} bytes)",text.len());
-                            peer.output.extend(frames(id,&text,peer.payload));
+                    if let Ok(packet)=peer.transport.try_receive_ble() {
+                        if !(peer.bound && matches!(packet,BlePacket::Announce{..})) {
+                            match packet.encode() {
+                                Ok(bytes)=>peer.output.extend(frames(id,&bytes,peer.payload)),
+                                Err(error)=>log::warn!("Skipping BLE packet: {error}"),
+                            }
                         }
                     }
                 }
@@ -545,15 +545,31 @@ pub fn host(host: e_midi::peer_transport::PeerHost) {
 
 #[cfg(test)]
 mod ble_frame_tests {
+    use super::*;
+
     #[test]
-    fn negotiated_frames_preserve_channel_and_line() {
-        let message = "v".repeat(316);
-        for (limit, count) in [(20, 22), (185, 2), (512, 1)] {
-            let frames = super::frames(7, &message, super::notification_payload(limit));
-            assert_eq!(frames.len(), count);
-            assert!(frames.iter().all(|f| super::channel(f)==Some(7) && f.len()<=limit as usize));
-            let data: Vec<_> = frames.iter().flat_map(|f| f[5..].iter().copied()).collect();
-            assert_eq!(data, format!("{message}\n").into_bytes());
+    fn postcard_recovers_after_loss_and_corruption() {
+        let packet = BlePacket::Announce { host: "音楽 🎹".into(), catalog: "a".repeat(316) };
+        let bytes = packet.encode().unwrap();
+        for limit in [20, 185, 512] {
+            let parts = frames(7, &bytes, notification_payload(limit));
+            assert!(parts.iter().all(|f| channel(f) == Some(7) && f.len() <= limit as usize));
+            let mut input = vec![];
+            if parts.len() > 2 {
+                assert!(receive(&mut input, &parts[0]).unwrap().is_none());
+                assert!(receive(&mut input, &parts[2]).is_err());
+            }
+            let mut damaged = parts.clone();
+            *damaged.last_mut().unwrap().last_mut().unwrap() ^= 1;
+            for frame in &damaged[..damaged.len()-1] {
+                assert!(receive(&mut input, frame).unwrap().is_none());
+            }
+            assert!(receive(&mut input, damaged.last().unwrap()).is_err());
+            for frame in &parts[..parts.len()-1] {
+                assert!(receive(&mut input, frame).unwrap().is_none());
+            }
+            let decoded = receive(&mut input, parts.last().unwrap()).unwrap().unwrap();
+            assert_eq!(decoded.encode().unwrap(), bytes);
         }
     }
 }

@@ -1,5 +1,16 @@
 //! Android GATT bridge to e_midi's shared monotonic session clock.
-use jni::objects::{JObject, JValue};
+use e_midi::ble_codec::BlePacket;
+use jni::objects::{JByteArray, JObject, JValue};
+
+unsafe fn read_packet(raw: *mut c_void) -> Option<BlePacket> {
+    gpui_mobile::android::jni::with_env(|env| {
+        let array = unsafe { JByteArray::from_raw(env, raw as jni::sys::jbyteArray) };
+        let bytes = env.convert_byte_array(&array).map_err(|e| e.to_string())?;
+        BlePacket::decode(&bytes).map_err(str::to_owned)
+    })
+    .ok()
+}
+
 use std::{
     ffi::c_void,
     sync::{
@@ -47,7 +58,10 @@ pub unsafe extern "system" fn Java_org_visibledave_brain_MainActivity_blePeerOpe
                     peers.insert(key, peer);
                     1
                 }
-                Err(_) => 0,
+                Err(error) => {
+                    log::warn!("Could not open BLE host peer: {error}");
+                    0
+                }
             }
         })
     }
@@ -101,14 +115,16 @@ pub unsafe extern "system" fn Java_org_visibledave_brain_MainActivity_blePeerWri
     key: *mut c_void,
     text: *mut c_void,
 ) -> u8 {
-    let text = unsafe { peer_key(text, |text| text) };
+    let Some(packet) = (unsafe { read_packet(text) }) else {
+        return 0;
+    };
     unsafe {
         peer_key(key, |key| {
             HOST_PEERS
                 .lock()
                 .unwrap()
                 .get(&key)
-                .is_some_and(|peer| peer.send(&text).is_ok()) as u8
+                .is_some_and(|peer| peer.send_ble(packet).is_ok()) as u8
         })
     }
 }
@@ -119,12 +135,15 @@ pub unsafe extern "system" fn Java_org_visibledave_brain_MainActivity_blePeerPol
     key: *mut c_void,
 ) {
     let key = unsafe { peer_key(key, |key| key) };
-    let text = HOST_PEERS
+    let packet = HOST_PEERS
         .lock()
         .unwrap()
         .get(&key)
-        .and_then(|peer| peer.try_receive().ok());
-    if let Some(text) = text {
+        .and_then(|peer| peer.try_receive_ble().ok());
+    if let Some(packet) = packet {
+        let Ok(bytes) = packet.encode() else {
+            return;
+        };
         let _ = gpui_mobile::android::jni::with_env(|env| {
             let class = gpui_mobile::android::jni::find_app_class(
                 env,
@@ -132,15 +151,24 @@ pub unsafe extern "system" fn Java_org_visibledave_brain_MainActivity_blePeerPol
             )?;
             let activity = gpui_mobile::android::jni::activity(env)?;
             let key = env.new_string(key).map_err(|e| e.to_string())?;
-            let text = env.new_string(text).map_err(|e| e.to_string())?;
+            let data = env
+                .byte_array_from_slice(&bytes)
+                .map_err(|e| e.to_string())?;
             env.call_static_method(
                 &class,
                 jni::jni_str!("deliverBlePeerPacket"),
-                jni::jni_sig!("(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;)V"),
+                jni::jni_sig!("(Landroid/app/Activity;Ljava/lang/String;[BZ)V"),
                 &[
                     JValue::Object(&activity),
                     JValue::Object(&key),
-                    JValue::Object(&text),
+                    JValue::Object(&data),
+                    JValue::Bool(matches!(
+                        packet,
+                        BlePacket::Application {
+                            snapshot: Some(_),
+                            ..
+                        }
+                    )),
                 ],
             )
             .map_err(|e| {
@@ -203,7 +231,10 @@ pub fn poll_named_join() -> Result<bool, String> {
         stop()?;
         return Err(format!("BLE host {name} not found"));
     }
-    NAMED_JOIN.lock().unwrap().get_or_insert((name, Some(started)));
+    NAMED_JOIN
+        .lock()
+        .unwrap()
+        .get_or_insert((name, Some(started)));
     Ok(false)
 }
 
@@ -312,12 +343,8 @@ fn set_enabled(enabled: bool) -> Result<(), String> {
     NAMED_JOIN.lock().unwrap().take();
     if enabled {
         let mut player = crate::music::android_player().lock().unwrap();
-        let status = player.network_status();
-        if !status.active || !status.host {
-            let mut options = e_midi::network::Options::host();
-            options.advertise = false;
-            player.start_network(options);
-        }
+        crate::music::ensure_ble_host(&mut player);
+        player.peer_host().map_err(|e| e.to_string())?;
     }
     gpui_mobile::android::jni::with_env(|env| {
         let class =
@@ -391,24 +418,45 @@ pub unsafe extern "system" fn Java_org_visibledave_brain_MainActivity_bleWriteSe
     _: *mut c_void,
     text: *mut c_void,
 ) -> u8 {
-    gpui_mobile::android::jni::with_env(|env| {
-        let object = unsafe { JObject::from_raw(env, text as jni::sys::jobject) };
-        let text = gpui_mobile::android::jni::get_string(env, &object);
-        let result = if let Some(follower) = FOLLOWER.lock().unwrap().as_ref() {
-            follower.send(&text).map_err(|e| e.to_string())
-        } else {
-            PEER.lock()
-                .unwrap()
-                .as_ref()
-                .ok_or_else(|| "No BLE peer".to_string())
-                .and_then(|p| p.send(&text).map_err(|e| e.to_string()))
-        };
-        if let Err(error) = &result {
-            log::warn!("BLE session packet rejected: {error}");
-        }
-        Ok(result.is_ok() as u8)
+    let Some(packet) = (unsafe { read_packet(text) }) else {
+        return 0;
+    };
+    match packet {
+        BlePacket::Pong { .. } => 1,
+        packet => deliver_session(packet),
+    }
+}
+
+fn deliver_session(packet: BlePacket) -> u8 {
+    if let Some(follower) = FOLLOWER.lock().unwrap().as_ref() {
+        follower.send_ble(packet).is_ok() as u8
+    } else {
+        PEER.lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|p| p.send_ble(packet).is_ok()) as u8
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_visibledave_brain_MainActivity_blePong(
+    _: *mut c_void,
+    _: *mut c_void,
+    identity: *mut c_void,
+    t0: f64,
+    t1: f64,
+    t2: f64,
+) -> u8 {
+    let Some(BlePacket::Ping { node, host, .. }) = (unsafe { read_packet(identity) }) else {
+        return 0;
+    };
+    deliver_session(BlePacket::Pong {
+        node,
+        host,
+        t0,
+        t1,
+        t2,
     })
-    .unwrap_or(0)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_visibledave_brain_MainActivity_bleStatus(
@@ -431,30 +479,62 @@ pub extern "system" fn Java_org_visibledave_brain_MainActivity_blePollSession(
     _: *mut c_void,
     _: *mut c_void,
 ) {
-    let text = FOLLOWER
+    let packet = FOLLOWER
         .lock()
         .unwrap()
         .as_ref()
-        .and_then(|p| p.try_receive().ok())
+        .and_then(|p| p.try_receive_ble().ok())
         .or_else(|| {
             PEER.lock()
                 .unwrap()
                 .as_ref()
-                .and_then(|p| p.try_receive().ok())
+                .and_then(|p| p.try_receive_ble().ok())
         });
-    if let Some(text) = text {
+    if let Some(packet) = packet {
+        let Ok(bytes) = packet.encode() else {
+            return;
+        };
         let _ = gpui_mobile::android::jni::with_env(|env| {
             let class = gpui_mobile::android::jni::find_app_class(
                 env,
                 "org.visibledave.brain.MainActivity",
             )?;
             let activity = gpui_mobile::android::jni::activity(env)?;
-            let text = env.new_string(text).map_err(|e| e.to_string())?;
+            let data = env
+                .byte_array_from_slice(&bytes)
+                .map_err(|e| e.to_string())?;
+            let mut compact = Vec::new();
+            if let BlePacket::Ready {
+                group,
+                rtt,
+                delivery_ms,
+                offset,
+                application_ready,
+                ..
+            } = packet
+            {
+                compact.push(group | if application_ready.is_some() { 128 } else { 0 });
+                compact.extend(((100. * rtt).round() as u16).to_le_bytes());
+                compact.extend(
+                    delivery_ms
+                        .map_or(u16::MAX, |ms| (10. * ms).round() as u16)
+                        .to_le_bytes(),
+                );
+                compact.extend((offset as f32).to_le_bytes());
+                compact.extend(application_ready.unwrap_or_default().to_le_bytes());
+            }
+            let report = env
+                .byte_array_from_slice(&compact)
+                .map_err(|e| e.to_string())?;
             env.call_static_method(
                 &class,
                 jni::jni_str!("deliverBlePacket"),
-                jni::jni_sig!("(Landroid/app/Activity;Ljava/lang/String;)V"),
-                &[JValue::Object(&activity), JValue::Object(&text)],
+                jni::jni_sig!("(Landroid/app/Activity;[B[B)V"),
+                &[
+                    JValue::Object(&activity),
+                    JValue::Object(&data),
+                    JValue::Object(&report),
+                ],
             )
             .map_err(|e| {
                 env.exception_clear();

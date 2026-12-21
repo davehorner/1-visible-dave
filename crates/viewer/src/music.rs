@@ -3,6 +3,37 @@ pub use e_midi::audio::Player;
 #[cfg(target_family = "wasm")]
 pub use e_midi::browser::Player;
 
+#[cfg(all(not(target_family = "wasm"), any(feature = "ble", target_os = "android")))]
+pub(crate) fn ensure_ble_host(player: &mut e_midi::audio::Player) {
+    let status = player.network_status();
+    if status.active && status.host {
+        return;
+    }
+    // start_network(host) on an external follower requests a LAN relay.
+    // A GATT server needs its own host clock and must accept peer transports.
+    player.leave_network();
+    let mut options = e_midi::network::Options::host();
+    options.advertise = false;
+    player.start_network(options);
+}
+
+#[cfg(all(test, feature = "ble", not(target_family = "wasm")))]
+#[test]
+fn ble_follower_can_become_host_with_or_without_disconnect() {
+    let mut player = e_midi::audio::Player::default();
+    for disconnect in [true, false] {
+        let mut follower = Some(player.join_ble_transport());
+        if disconnect {
+            drop(follower.take());
+        }
+        ensure_ble_host(&mut player);
+        let status = player.network_status();
+        assert!(status.host && !status.relay);
+        assert!(player.peer_host().is_ok());
+        assert!(player.peer_transport().is_ok());
+    }
+}
+
 pub fn player() -> Player {
     #[allow(unused_mut)]
     let mut player = Player::default();
@@ -100,7 +131,7 @@ impl Player {
     pub fn current_application(&self) -> Option<e_midi::session::ApplicationCue> {
         android_player().lock().unwrap().current_application()
     }
-    pub fn publish_snapshot(&self, revision: u64, data: String) -> bool {
+    pub fn publish_snapshot(&self, revision: u64, data: Vec<u8>) -> bool {
         android_player().lock().unwrap().publish_snapshot(revision, data)
     }
     pub fn take_snapshot(&self) -> Option<(e_midi::session::ApplicationCue, e_midi::session::ApplicationSnapshot)> {
@@ -112,7 +143,7 @@ impl Player {
     pub fn publish_application(&self, schema: u32, value: u32, lead_ms: u32) -> anyhow::Result<e_midi::session::ApplicationCue> {
         android_player().lock().unwrap().publish_application(schema, value, lead_ms)
     }
-    pub fn send_application_input(&self, data: String) {
+    pub fn send_application_input(&self, data: Vec<u8>) {
         android_player().lock().unwrap().send_application_input(data)
     }
     pub fn network_status(&self) -> e_midi::network::Status {

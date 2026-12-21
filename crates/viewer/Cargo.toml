@@ -22,7 +22,7 @@ path = "src/main.rs"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-gpui-pd = { version = "=0.1.8", optional = true }
+gpui-pd = { version = "=0.1.9", optional = true }
 gpui-nightshade = { path = "../../../gpui-nightshade/crates/gpui-nightshade", optional = true }
 nightshade-render = { path = "../../../gpui-nightshade/upstream/nightshade/crates/plugins/describe/nightshade-render", optional = true }
 nalgebra-glm = { version = "0.21", optional = true }
@@ -30,7 +30,6 @@ pollster = "1.0"
 serde_json = "1"
 miniz_oxide = { version = "0.8.9", optional = true }
 postcard = { version = "1", default-features = false, features = ["alloc"] }
-base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
 earcutr = { version = "0.5", optional = true }
@@ -50,7 +49,7 @@ libm = { version = "0.2", optional = true }
 rapier3d = { version = "0.30", features = ["enhanced-determinism"], optional = true }
 
 [build-dependencies]
-e_midi = { version = "=0.5.2", default-features = false, features = ["pd-web-assets"], optional = true }
+e_midi = { version = "=0.5.3", default-features = false, features = ["pd-web-assets"], optional = true }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 gpui_platform = { package = "gpui_platform", version = "=0.3.0", default-features = false, features = ["font-kit", "x11", "wayland"] }
@@ -69,13 +68,13 @@ wry = "0.58.2"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
-e_midi = { version = "=0.5.2", default-features = false, features = ["audio-ipc", "network"] }
+e_midi = { version = "=0.5.3", default-features = false, features = ["audio-ipc", "network"] }
 
 [target.'cfg(not(any(target_os = "windows", target_os = "android", target_family = "wasm")))'.dependencies]
-e_midi = { version = "=0.5.2", default-features = false, features = ["audio-ipc", "zeroconf-discovery"] }
+e_midi = { version = "=0.5.3", default-features = false, features = ["audio-ipc", "zeroconf-discovery"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-e_midi = { version = "=0.5.2", default-features = false, features = ["web-network"] }
+e_midi = { version = "=0.5.3", default-features = false, features = ["web-network"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 bytemuck = "1"
@@ -84,7 +83,7 @@ web-sys = { version = "0.3", features = ["Window","Document","HtmlElement","Html
 
 [target.'cfg(target_os = "android")'.dependencies]
 zeroconf = "=0.18.0"
-e_midi = { version = "=0.5.2", default-features = false, features = ["zeroconf-discovery"] }
+e_midi = { version = "=0.5.3", default-features = false, features = ["zeroconf-discovery"] }
 gpui-mobile = { path = "../../vendor/gpui-mobile", default-features = false }
 android-activity = { version = "0.6", features = ["native-activity"] }
 android_logger = "0.15"
@@ -94,5 +93,5 @@ jni = "0.22"
 nokhwa = { version = "0.10.11", features = ["input-native"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-gpui-pd = { version = "=0.1.8", optional = true, features = ["native-host"] }
+gpui-pd = { version = "=0.1.9", optional = true, features = ["native-host"] }
 if-addrs = "0.16"

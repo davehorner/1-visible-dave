@@ -33,6 +33,15 @@ use gpui::{App, AppContext, TaskExt, WindowOptions};
 use gpui::{Bounds, WindowBounds, px, size};
 
 pub fn open_window(cx: &mut App) {
+    #[cfg(all(windows, any(debug_assertions, feature="pd-timing")))]
+    if std::env::var_os("VISIBLE_DAVE_PD_TEST_DIR").is_some() {
+        record_lifecycle("opening viewer");
+        cx.on_window_closed(|_, _| record_lifecycle("window closed")).detach();
+        cx.on_app_quit(|_| {
+            record_lifecycle("application quit");
+            async {}
+        }).detach();
+    }
     // Inputs are also constructed outside paint, where GPUI uses its default
     // system-font stack. Bundle a matching fallback for the web backend.
     let _ = cx.text_system().add_fonts(vec![
@@ -173,6 +182,19 @@ mod scan_selector_tests {
 pub fn run() {
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,e_midi=info,zeroconf=info")).try_init();
     gpui_platform::application().with_assets(gpui_kit::assets::Assets::new("")).run(open_window);
+    #[cfg(all(windows, any(debug_assertions, feature="pd-timing")))]
+    record_lifecycle("event loop returned");
+}
+
+#[cfg(all(windows, any(debug_assertions, feature="pd-timing")))]
+fn record_lifecycle(event: &str) {
+    use std::io::Write;
+    if let Some(dir) = std::env::var_os("VISIBLE_DAVE_PD_TEST_DIR") {
+        let path = std::path::PathBuf::from(dir).join("lifecycle.log");
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(file, "{:?} pid={} {event}", std::time::SystemTime::now(), std::process::id());
+        }
+    }
 }
 
 #[cfg(target_family = "wasm")]

@@ -217,15 +217,16 @@ Native Android continues music in the background with exempt media Play/Pause
 notification controls that remain available while paused. Its process-wide player and single-mesh cache preserve playback
 and the loaded surface when the viewer activity is recreated.
 
-Cargo pins e_midi `0.5.2` from crates.io for session cues and BLE reconnect. Default features are disabled. WASM enables `web-network`, desktop enables `audio-ipc`
+The viewer uses e_midi `0.5.3` from crates.io with the Postcard session codec.
+Update LAN, browser and BLE participants together. Default features are disabled. WASM enables `web-network`, desktop enables `audio-ipc`
 and `network` (optional Bonjour discovery), and Android enables `zeroconf-discovery`. The catalog
 contains three Joplin pieces, twelve short effects, and five Pd arrangements
 when the optional `pd` feature is enabled. Parsing, synthesis and
 network playback live in e_midi, with at most 32 PCM/Web Audio voices and no
 SoundFont download.
 
-Music and PD are enabled alongside Scan by default. Cargo resolves `gpui-pd` 0.1.8,
-`pd-runtime` 0.1.5 and `pd-engine-sys` 0.1.5 from crates.io.
+Music and PD are enabled alongside Scan by default. Cargo resolves `gpui-pd` 0.1.9,
+`pd-runtime` 0.1.6 and `pd-engine-sys` 0.1.5 from crates.io.
 Help catalogs load only when opening
 Help or using its search control; download errors stay in the editor console
 and the next help request retries. Help patch/media packs load on opening an item.
@@ -430,7 +431,7 @@ In WASM, loss of either the scene or GPUI display GPU device shows a recovery no
 
 The build script compresses DICOM bytes only; it does not calculate masks or meshes. Decoding, masking, marching cubes and STL serialization execute at runtime on desktop, Android or in the browser. Native reconstruction runs on GPUI's background executor. Masking uses a 2 mm in-plane working grid; tissue meshing samples the native 256 × 256 × 124 MRI pixels at 1 × 1 × 1.5 mm. The largest connected surface is retained and coincident generated vertices are welded using a 0.0001 mm grid and neighboring-cell checks to avoid numerical cracks. The embedded series is uncompressed, implicit-VR little-endian, single-channel 16-bit MRI; this is not a general DICOM import application.
 
-GPUI is pinned to official `gpui` 0.3.0 with GPUI Kit/Shell 1.0.0; the local mobile backend uses the same GPUI types. The renderer uses wgpu 31.0.1 and nalgebra-glm 0.21. GPUI Mobile is a submodule at commit `3352d2c` from <https://github.com/davehorner/gpui-mobile>, carrying our mobile adaptations of the upstream project. `Cargo.lock` pins the dependency graph. The Inter font is distributed with its SIL Open Font License in `assets/Inter-OFL.txt`.
+GPUI is pinned to official `gpui` 0.3.0 with GPUI Kit/Shell 1.0.0; the local mobile backend uses the same GPUI types. The renderer uses wgpu 31.0.1 and nalgebra-glm 0.21. GPUI Mobile is a submodule at commit `eab9997` from <https://github.com/davehorner/gpui-mobile>, carrying our mobile adaptations of the upstream project. `Cargo.lock` pins the dependency graph. The Inter font is distributed with its SIL Open Font License in `assets/Inter-OFL.txt`.
 
 ## Skull segmentation in Rust
 

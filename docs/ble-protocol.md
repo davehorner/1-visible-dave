@@ -1,7 +1,11 @@
-# BLE music protocol v2
+# BLE music protocol v3
 
-BLE transports clock probes and the existing e_midi session JSON. Audio and song
-assets remain on each participant. All integer fields are little endian.
+Both peers must support the Postcard v1 channel. Rebuild the desktop, Android
+and browser clients together. Older hosts reject the new HELLO. There is no
+JSON fallback. The binary session codec ships in e_midi 0.5.3.
+
+BLE carries clock probes and binary session packets. Audio and song assets
+remain on each participant. Frame header integers are little endian.
 
 Service: `770e3200-65ba-44cc-9e24-816dba9222c0`.
 RX (write with response): `770e3201-65ba-44cc-9e24-816dba9222c0`.
@@ -14,16 +18,26 @@ Receivers discard foreign channels before decoding fragments or clock replies.
 
 | Type | Fields after the type byte | Purpose |
 | --- | --- | --- |
-| 7 | channel u32 | HELLO; create a peer and receive session announcements |
+| 13 | channel u32 | HELLO for Postcard v1 |
 | 8 | channel u32 | BYE; remove only this peer |
-| 4 | channel u32, UTF-8 fragment | Newline-terminated session JSON |
+| 14 | channel u32, offset u16, bytes | Nonfinal fragment |
+| 15 | channel u32, offset u16, bytes | Final or only fragment |
 | 5 | channel u32, sequence u16 | Clock probe |
 | 6 | channel u32, sequence u16, receive time f64, processing microseconds u32 | Clock reply |
+
+Each message contains a Postcard-encoded e_midi BlePacket (at most 4096 bytes)
+and a four-byte little-endian CRC32 of that body. No compression is applied.
+Variant order and field order are part of the wire contract. Optional fields
+always have a presence marker. Offset zero starts a fresh message. Other
+offsets must equal the bytes already buffered for that channel. Check the CRC
+and require complete decoding before delivery. At a 20-byte ATT payload,
+13 bytes remain per fragment. Lost notifications can still lose a message.
+There is no session-level retry for individual actions.
 
 Clock replies are 19 bytes and fit the minimum ATT payload. Send timestamps are
 captured at the actual GATT write operation; the receive time uses the host audio
 clock. The reply reconstructs host send time from receive time plus processing
-delay. JSON pongs do not contribute fragmented timing samples.
+delay. Session pongs do not contribute fragmented timing samples.
 
 Each peer has separate bounded input/output queues, identity, clock state, and
 lifetime. Hosts schedule peers fairly and expire channels after ten seconds of
@@ -70,13 +84,17 @@ tab sends BYE only for that channel. The remote clock probes and controls still
 travel over BLE, with the local WebSocket hop included in the measured RTT.
 Without an available desktop link, the browser uses its Web Bluetooth chooser.
 
-Discovery listens on loopback ports 17631–17635. Each link has a random loopback
+Discovery uses /e-midi/ble/v2 on loopback ports 17631–17635. The first line
+is e-midi-ble-bridge-v2 followed by tab-separated ID, name and endpoint rows.
+WebSocket writes prepend a little-endian u32 request ID to a GATT frame.
+Replies use byte zero, the ID and a one-byte success flag. Notifications
+carry the original GATT frame. Each link has a random loopback
 WebSocket port and a random capability token. Both endpoints validate Host and
 Origin. Visible Dave allows only loopback browser origins. Clients
 cannot write to another channel. Queues and frame sizes are bounded; overflow
-disconnects the affected client rather than dropping JSON fragments silently.
+disconnects the affected client rather than dropping binary fragments silently.
 
-Hardware checks on Windows/Chrome and an Android host passed native-first,
+Previous protocol hardware checks on Windows/Chrome and an Android host passed native-first,
 browser-first, last-tab reload, last-tab closure followed by a new page, two
 browser tabs plus native, and native-player disconnect while browser tabs
 continue. Fuego playback showed stereo meters; a browser pause request paused

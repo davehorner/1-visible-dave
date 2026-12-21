@@ -42,8 +42,8 @@ impl WinEventHandler {
 
         return TypedEventHandler::new(
             move |originator: &Option<Radio>, _: &Option<IInspectable>| {
-                let radio = originator.as_ref().unwrap();
-                let is_on = radio.State().unwrap() == RadioState::On;
+                let Some(radio) = originator else { return Ok(()) };
+                let is_on = radio.State()? == RadioState::On;
                 futures::executor::block_on(async {
                     if let Err(err) = sender_tx
                         .send(PeripheralEvent::StateUpdate { is_powered: is_on })
@@ -64,11 +64,10 @@ impl WinEventHandler {
         GattServiceProviderAdvertisementStatusChangedEventArgs,
     > {
         TypedEventHandler::new(move |originator: &Option<GattServiceProvider>, args: &Option<GattServiceProviderAdvertisementStatusChangedEventArgs>| {
-            let service = originator.as_ref().unwrap();
-            let event_args = args.as_ref().unwrap();
+            let (Some(service), Some(event_args)) = (originator, args) else { return Ok(()) };
             let status = event_args.Status()?;
             log::debug!("Advertisement Status: {:?}: Started: {:?}",
-                to_uuid(&service.Service().unwrap().Uuid().unwrap()),
+                to_uuid(&service.Service()?.Uuid()?),
                 status == GattServiceProviderAdvertisementStatus::Started);
             Ok(())
         })
@@ -83,23 +82,23 @@ impl WinEventHandler {
 
         TypedEventHandler::new(
             move |originator: &Option<GattLocalCharacteristic>, _: &Option<IInspectable>| {
-                let characteristic: &GattLocalCharacteristic = originator.as_ref().unwrap();
-                let characteristic_uuid = to_uuid(&characteristic.Uuid().unwrap());
+                let Some(characteristic) = originator else { return Ok(()) };
+                let characteristic_uuid = to_uuid(&characteristic.Uuid()?);
 
                 let subscribed_clients: IVectorView<GattSubscribedClient> =
-                    characteristic.SubscribedClients().unwrap();
+                    characteristic.SubscribedClients()?;
 
                 let new_clients: Vec<String> = subscribed_clients
                     .into_iter()
-                    .map(|client| device_id_from_session(client.Session().unwrap()))
-                    .collect();
+                    .map(|client| client.Session().map(device_id_from_session))
+                    .collect::<windows::core::Result<_>>()?;
 
-                let mut old_clients_store = connected_clients.write().unwrap();
+                let mut old_clients_store = connected_clients.write().unwrap_or_else(|e| e.into_inner());
                 let mut added_clients: Vec<String> = Vec::new();
                 let mut removed_clients: Vec<String> = Vec::new();
 
                 if let Some(old_clients) = old_clients_store
-                    .get_mut(&(service_uuid, to_uuid(&characteristic.Uuid().unwrap())))
+                    .get_mut(&(service_uuid, characteristic_uuid))
                 {
                     for client in &new_clients {
                         if !old_clients.contains(client) {
@@ -119,6 +118,7 @@ impl WinEventHandler {
                     added_clients.extend(new_clients.clone());
                 }
 
+                drop(old_clients_store);
                 // Update Newly added/removed clients
                 futures::executor::block_on(async {
                     for client in added_clients {
@@ -167,50 +167,36 @@ impl WinEventHandler {
         TypedEventHandler::new(
             move |originator: &Option<GattLocalCharacteristic>,
                   args: &Option<GattReadRequestedEventArgs>| {
-                let event_args: &GattReadRequestedEventArgs = args.as_ref().unwrap();
-                let characteristic = originator.as_ref().unwrap();
-
+                // Windows may revoke the session at any point during a role change.
+                // Never unwind through a WinRT callback on a cancelled request.
+                let (Some(characteristic), Some(event_args)) = (originator, args) else {
+                    return Ok(());
+                };
+                if sender_tx.is_closed() {
+                    return Ok(());
+                }
                 futures::executor::block_on(async {
-                    let request = event_args.GetRequestAsync().unwrap().await;
-                    if let Ok(request) = request {
-                        // let mtu = event_args.Session().unwrap().MaxPduSize().unwrap();
-                        let (resp_tx, resp_rx) = oneshot::channel::<ReadRequestResponse>();
-                        if let Err(e) = sender_tx
-                            .send(PeripheralEvent::ReadRequest {
-                                request: PeripheralRequest {
-                                    client: device_id_from_session(event_args.Session().unwrap()),
-                                    service: service_uuid,
-                                    characteristic: to_uuid(&characteristic.Uuid().unwrap()),
-                                },
-                                offset: request.Offset().unwrap() as u64,
-                                responder: resp_tx,
-                            })
-                            .await
-                        {
-                            log::error!("Error sending delegate event: {}", e);
-                            return;
-                        }
-
+                    let request = event_args.GetRequestAsync()?.await?;
+                    let (resp_tx, resp_rx) = oneshot::channel::<ReadRequestResponse>();
+                    let event = PeripheralEvent::ReadRequest {
+                        request: PeripheralRequest {
+                            client: device_id_from_session(event_args.Session()?),
+                            service: service_uuid,
+                            characteristic: to_uuid(&characteristic.Uuid()?),
+                        },
+                        offset: request.Offset()? as u64,
+                        responder: resp_tx,
+                    };
+                    if sender_tx.send(event).await.is_ok() {
                         if let Ok(result) = resp_rx.await {
                             if result.response == RequestResponse::Success {
-                                request
-                                    .RespondWithValue(&vec_to_buffer(result.value))
-                                    .unwrap();
-                                return;
+                                return request.RespondWithValue(&vec_to_buffer(result.value)?);
                             }
-                            request
-                                .RespondWithProtocolError(result.response.to_gatt_protocol_error())
-                                .unwrap();
-                            return;
+                            return request.RespondWithProtocolError(result.response.to_gatt_protocol_error());
                         }
-
-                        request
-                            .RespondWithProtocolError(GattProtocolError::UnlikelyError().unwrap())
-                            .unwrap();
                     }
-                });
-
-                return Ok(());
+                    request.RespondWithProtocolError(GattProtocolError::UnlikelyError()?)
+                })
             },
         )
     }
@@ -224,49 +210,37 @@ impl WinEventHandler {
         TypedEventHandler::new(
             move |originator: &Option<GattLocalCharacteristic>,
                   args: &Option<GattWriteRequestedEventArgs>| {
-                let event_args = args.as_ref().unwrap();
-                let characteristic = originator.as_ref().unwrap();
+                // Windows may revoke the session at any point during a role change.
+                // Never unwind through a WinRT callback on a cancelled request.
+                let (Some(characteristic), Some(event_args)) = (originator, args) else {
+                    return Ok(());
+                };
+                if sender_tx.is_closed() {
+                    return Ok(());
+                }
                 futures::executor::block_on(async {
-                    if let Ok(request) = event_args.GetRequestAsync().unwrap().await {
-                        // let offset = request.Offset().unwrap();
-                        // let mtu = event_args.Session().unwrap().MaxPduSize().unwrap();
-                        let (resp_tx, resp_rx) = oneshot::channel::<WriteRequestResponse>();
-                        let char_uuid = to_uuid(&characteristic.Uuid().unwrap());
-                        if let Err(e) = sender_tx
-                            .send(PeripheralEvent::WriteRequest {
-                                request: PeripheralRequest {
-                                    client: device_id_from_session(event_args.Session().unwrap()),
-                                    service: service_uuid,
-                                    characteristic: char_uuid,
-                                },
-                                value: buffer_to_vec(&request.Value().unwrap()),
-                                offset: request.Offset().unwrap() as u64,
-                                responder: resp_tx,
-                            })
-                            .await
-                        {
-                            log::error!("Error sending delegate event: {}", e);
-                            return;
-                        }
-
+                    let request = event_args.GetRequestAsync()?.await?;
+                    let (resp_tx, resp_rx) = oneshot::channel::<WriteRequestResponse>();
+                    let event = PeripheralEvent::WriteRequest {
+                        request: PeripheralRequest {
+                            client: device_id_from_session(event_args.Session()?),
+                            service: service_uuid,
+                            characteristic: to_uuid(&characteristic.Uuid()?),
+                        },
+                        value: buffer_to_vec(&request.Value()?)?,
+                        offset: request.Offset()? as u64,
+                        responder: resp_tx,
+                    };
+                    if sender_tx.send(event).await.is_ok() {
                         if let Ok(result) = resp_rx.await {
                             if result.response == RequestResponse::Success {
-                                request.Respond().unwrap();
-                                return;
+                                return request.Respond();
                             }
-                            request
-                                .RespondWithProtocolError(result.response.to_gatt_protocol_error())
-                                .unwrap();
-                            return;
+                            return request.RespondWithProtocolError(result.response.to_gatt_protocol_error());
                         }
-
-                        request
-                            .RespondWithProtocolError(GattProtocolError::UnlikelyError().unwrap())
-                            .unwrap();
                     }
-                });
-
-                return Ok(());
+                    request.RespondWithProtocolError(GattProtocolError::UnlikelyError()?)
+                })
             },
         )
     }
@@ -285,5 +259,29 @@ impl RequestResponse {
             return value;
         }
         return 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_callbacks_without_an_active_session_are_noops() {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let mut handler = WinEventHandler::new(tx);
+        let service = Uuid::nil();
+        let read = handler.create_read_handler(service);
+        let write = handler.create_write_handler(service);
+        let subscribe = handler.create_subscribe_handler(service);
+        let advertising = handler.create_advertisement_status_handler();
+        let radio = handler.create_radio_listener();
+        drop(rx);
+        drop(handler);
+        read.Invoke(None, None).unwrap();
+        write.Invoke(None, None).unwrap();
+        subscribe.Invoke(None, None).unwrap();
+        advertising.Invoke(None, None).unwrap();
+        radio.Invoke(None, None).unwrap();
     }
 }

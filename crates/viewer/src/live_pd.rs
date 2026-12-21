@@ -1,6 +1,6 @@
 //! Live documents share the application snapshot budget. Send one small splice
 //! on edit, then cycle complete compressed checkpoints for loss and late joins.
-use base64::{Engine, engine::general_purpose::STANDARD};
+
 use gpui_pd::{SessionDocument, playback::Playback};
 const LIMIT: usize = 65536;
 const CHUNK: usize = 1152;
@@ -36,7 +36,7 @@ impl Live {
         self.raw.clear();
     }
     #[cfg(not(target_family = "wasm"))]
-    pub fn send(&mut self, doc: &SessionDocument, frame: Option<Playback>) -> Option<String> {
+    pub fn send(&mut self, doc: &SessionDocument, frame: Option<Playback>) -> Option<Vec<u8>> {
         let raw = postcard::to_allocvec(doc).ok()?;
         if raw.len() > LIMIT {
             return None;
@@ -82,8 +82,8 @@ impl Live {
         };
         loop {
             let encoded = postcard::to_allocvec(&packet).ok()?;
-            if encoded.len() <= 2247 {
-                return Some(format!("L1{}", STANDARD.encode(encoded)));
+            if encoded.len() <= 2998 {
+                return Some([b"L2".as_slice(), &encoded].concat());
             }
             let f = packet.frame.as_mut()?;
             if !f.events.is_empty() {
@@ -95,12 +95,12 @@ impl Live {
             }
         }
     }
-    pub fn receive(&mut self, data: &str) -> Option<Playback> {
+    pub fn receive(&mut self, data: &[u8]) -> Option<Playback> {
         if data.len() > 3000 {
             return None;
         }
         let p: Packet =
-            postcard::from_bytes(&STANDARD.decode(data.strip_prefix("L1")?).ok()?).ok()?;
+            postcard::from_bytes(data.strip_prefix(b"L2")?).ok()?;
         if p.revision == 0
             || p.revision < self.revision
             || p.bytes.len() > CHUNK

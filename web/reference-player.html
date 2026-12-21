@@ -21,7 +21,7 @@ function emit(message){
 }
 function userStarted(){emit({type:'scan-reference-start',index});}
 window.referencePlaying=()=>ready&&state.running&&!state.suspend&&player.getPlayerState()===1
- &&(!sharedFade?.holding||(!player.getPlaybackRate&&alignedForFade()));
+ &&state.audible&&!state.prime&&!sharedFade?.holding;
 function report(status){emit({type:'scan-reference-status',index,status});}
 let sharedFade=null,warmReturn=false;
 function clearTimers(){sharedFade=null;clearInterval(fade);clearInterval(preview);clearInterval(prepareTimer);fade=preview=prepareTimer=undefined;}
@@ -31,29 +31,32 @@ function restorePosition(){
  if(Math.abs(player.getCurrentTime()-mainPosition)>0.35)player.seekTo(mainPosition,true);
 }
 function replacementReady(){
- if(window.ReferenceBridge)return parent.referencePlaying?.(index^1)!==false;
+ if(window.ReferenceBridge)return parent.referencePlaying?.(index^1)??!state.following;
  // Desktop players have separate WebViews. Use their existing wall-mirror
  // telemetry, ignoring old reports after a WebView has been replaced.
  try{
   const sibling=JSON.parse(localStorage.getItem('visible-dave-reference-sync-'+allowed[index^1]));
-  if(sibling&&Date.now()-sibling.stamp<500)return sibling.mixReady!==false;
+  if(sibling&&Date.now()-sibling.stamp<500)return sibling.mixReady===true;
  }catch(_){}
- return true;
+ return !state.following;
 }
 function sharedHandoff(next){
- if(!next.audible&&player.isMuted?.())return;
+ if(!next.audible&&player.isMuted?.()){
+  // A second switch can supersede a player that never opened its gate.
+  if(sharedFade?.incoming){clearTimers();sessionRate(1);}
+  return;
+ }
  const start=performance.now()-next.fadeMs;
- if(sharedFade&&sharedFade.incoming===next.audible){
+ if(sharedFade&&sharedFade.incoming===next.audible&&sharedFade.turn===(next.mixTurn??next.turn)){
   sharedFade.start=start;
   return;
  }
  clearTimers();preparing=prepared=false;
  const incoming=next.audible;
- const mix=sharedFade={start,incoming,holding:incoming&&Number.isFinite(next.sessionTime),lead:next.fadeLeadMs??1600,duration:next.fadeDurationMs??2000};
+ const mix=sharedFade={start,incoming,turn:next.mixTurn??next.turn,holding:incoming&&(next.following||Number.isFinite(next.sessionTime)),lead:next.fadeLeadMs??1600,duration:next.fadeDurationMs??2000};
  if(incoming){
-  player.setVolume(0);
+  player.mute();player.setVolume(0);
   if(player.getPlayerState()!==1)player.playVideo();
-  player.unMute();
  }
  function step(){
   const elapsed=performance.now()-mix.start;
@@ -62,16 +65,18 @@ function sharedHandoff(next){
   if(!incoming&&!replacementReady())return;
   if(incoming&&player.getPlayerState()!==1){mix.alignedAt=null;return;}
   if(mix.holding){
-   // Use the first part of the fade as extra silent recovery time. Keep
-   // the remaining 40% for the ramp even when the decoder cannot converge.
-   const aligned=alignedForFade();
-   if(!aligned)mix.alignedAt=null;
-   else mix.alignedAt??=performance.now();
-   const stable=aligned&&(!player.getPlaybackRate||performance.now()-mix.alignedAt>=150);
-   if(fraction===0||(!stable&&fraction<.6))return;
+   // Fade progress is not evidence of decoder readiness. Continue muted
+   // correction even if the host has finished its own fade.
+   if(!alignedForFade()){mix.alignedAt=null;return;}
+   mix.alignedAt??=performance.now();
+   if(performance.now()-mix.alignedAt<150||fraction===0)return;
    mix.holding=false;
-   // Never carry a muted 2x catch-up or half-speed slowdown into the mix.
-   if(requestedRate>1.25||requestedRate<.75)sessionRate(1);
+  }
+  if(incoming&&!mix.opened){
+   if(fraction===0)return;
+   mix.opened=true;
+   player.unMute();
+   if(anchor)window.ReferenceBridge?.aligned?.(index,mediaError(anchor.time+(performance.now()-anchor.at)/1000)*1000);
   }
   const target=100*(incoming?fraction:1-fraction);
   const current=player.getVolume();
@@ -118,7 +123,7 @@ let lastMask="",lastCorrection=-Infinity;
 // buffering after a seek. Give a recovered stream time to play before
 // correcting small errors, and retry a stalled stream with the latest clock.
 let stalledAt=null,playingAt=null,retried=false,lastReload=-Infinity;
-let bufferingSince=null,requestedRate=1,rateSince=0,catchUpUntil=0;
+let interrupted=false,bufferingSince=null,requestedRate=1,rateSince=0,catchUpUntil=0;
 function sessionRate(rate){
  if(requestedRate===rate||!player.setPlaybackRate)return;
  player.setPlaybackRate(rate);
@@ -169,12 +174,19 @@ function steadyRate(error,rates){
   if(now<settleUntil)return 1;
   // Take at most one vote per tick, even if the renderer bursts commands.
   // A single noisy sample shouldn't restart the whole observation window.
-  if(!driftSince||now-driftSince.last>240)driftSince={last:-Infinity,samples:[]};
+  if(!driftSince||now-driftSince.last>500)driftSince={last:-Infinity,samples:[]};
   const samples=driftSince.samples;
   if(now-driftSince.last>=65){
    driftSince.last=now;
    samples.push(error);
    if(samples.length>6)samples.shift();
+  }
+  // A consistent large offset deserves a faster response, including
+  // on devices where rendering stretches the nominal 80 ms tick.
+  if(samples.length>=3&&samples.slice(-3).every(x=>x*Math.sign(error)>.14)){
+   driftSince=null;
+   trimUntil=now+Math.min(640,(magnitude-.025)*4000);
+   return rate;
   }
   if(samples.length<6)return 1;
   const sorted=[...samples].sort((a,b)=>a-b);
@@ -196,11 +208,11 @@ function mediaError(t){
  return error;
 }
 function alignedForFade(){
- if(!anchor)return true;
+ if(!anchor)return false;
  const now=performance.now(),age=(now-anchor.at)/1000;
- if(now>=anchor.expires)return true;
+ if(now>=anchor.expires)return false;
  // A decoder racing through the target is not yet ready to unmute.
- if(Math.abs(mediaError(anchor.time+age))>(player.getPlaybackRate ? .035 : .075))return false;
+ if(!(Math.abs(mediaError(anchor.time+age))<=.035))return false;
  if(requestedRate!==1)sessionRate(1);
  return (player.getPlaybackRate?.()??1)===1;
 }
@@ -251,11 +263,11 @@ function followClock(next,old,t){
  else if(jump||start||Number.isFinite(next.fadeMs))catchUpUntil=now+16000;
  if(!running||start||jump){
   sessionRate(1);
-  stalledAt=playingAt=null;retried=false;
+  stalledAt=playingAt=null;interrupted=false;retried=false;
   // Resume the already-buffered segment. The next playing sample can
   // correct modest clock drift without throwing away decoded frames.
   const warm=start&&Number.isFinite(old.sessionTime)&&status===2;
-  if(Math.abs(drift)>(warm?2:0.35)&&(start||jump||old.running||now-lastCorrection>=3000)){
+  if(Math.abs(drift)>(!running ? .045:warm?2:0.35)&&(start||jump||old.running||now-lastCorrection>=3000)){
    player.seekTo(target,true);lastCorrection=now;
    if(jump&&running&&!start)player.playVideo();
   }
@@ -263,6 +275,7 @@ function followClock(next,old,t){
  }
  if(status!==1){
   sessionRate(1);
+  if(stalledAt===null)interrupted=playingAt!==null;
   playingAt=null;
   stalledAt??=now;
   const wait=now-stalledAt;
@@ -270,6 +283,13 @@ function followClock(next,old,t){
    lastReload=lastCorrection=stalledAt=now;
    retried=false;
    player.loadVideoById(videoId,target);
+  }else if(interrupted&&!retried&&status===3&&wait>=2200&&drift>2&&now-lastCorrection>=3000){
+   // A previously playing decoder froze. Resuming the old frame here
+   // would take at least eight seconds of audible catch-up at 1.25x.
+   // Seek once per interruption and keep the original reload deadline.
+   retried=true;lastCorrection=now;
+   player.seekTo(duration>0?(target+.4)%duration:target+.4,true);
+   player.playVideo();
   }else if(!retried&&wait>=(status===3?3000:250)){
    retried=true;
    player.playVideo();
@@ -292,6 +312,12 @@ function followClock(next,old,t){
   return;
  }
  sessionRate(1);
+ // A rate-limited decoder may never close a small gap on its own.
+ if(sharedFade?.holding&&Math.abs(drift)>.035&&now-playingAt>=1200&&
+    now-lastCorrection>=2500&&!rates.some(r=>(r-1)*drift>0)){
+  player.seekTo(target,true);lastCorrection=now;
+  return;
+ }
  if(Math.abs(drift)>5&&now-lastCorrection>=2500){
   player.seekTo(target,true);lastCorrection=now;
   return;
@@ -415,7 +441,9 @@ function runTurn(next){
  }
  if(next.prime){if(!old.prime)player.mute();return;}
  if(fresh||!old.running||!old.owner||old.prime||old.suspend){
-  player.unMute();ramp(100);
+  if(next.following){
+   sharedHandoff({...state,audible:true,fadeMs:0,fadeLeadMs:0,fadeDurationMs:850});
+  }else{player.unMute();ramp(100);}
  }
 }
 window.referenceCommand=function(next){
@@ -470,7 +498,16 @@ window.referenceCommand=function(next){
   }
   return;
  }
+ if(state.following===false&&old.following&&sharedFade?.holding&&!Number.isFinite(state.sessionTime)){
+  clearTimers();
+  if(state.audible){player.unMute();ramp(100);return;}
+ }
  if(Number.isFinite(state.fadeMs)&&!state.prepare){sharedHandoff(state);return;}
+ // A late join or a dropped transition snapshot can skip the entire fade.
+ if(state.following&&state.audible&&(freshMix||!old.audible||old.prime||!old.running||old.suspend)){
+  sharedHandoff({...state,fadeMs:0,fadeLeadMs:0,fadeDurationMs:850});
+  return;
+ }
  if(state.prepare&&!state.audible){if(!preparing&&!prepared)prepareMain();return;}
  if(old.prepare&&!state.prepare&&!state.audible){clearTimers();preparing=prepared=false;}
  else if(!freshMix&&!old.turn&&!old.prime&&old.running&&!old.suspend&&old.audible===state.audible)return;
@@ -497,10 +534,18 @@ function syncMirror(){
  if(!ready||index<2||!state.running||state.suspend)return;
  try{const source=state.source||JSON.parse(localStorage.getItem(syncKey)||'null');if(!source)return;
  const age=(Date.now()-source.stamp)/1000;
- if(age>2||!source.running){player.pauseVideo();return;}
+ if(age>2||!source.running){sessionRate(1);player.pauseVideo();return;}
  const target=source.time+Math.max(0,age);
  const playback=player.getPlayerState();
- if(Math.abs(player.getCurrentTime()-target)>0.75&&playback!==3&&performance.now()-mirrorSeekAt>=2000){player.seekTo(target,true);mirrorSeekAt=performance.now();}
+ const error=mediaError(target);
+ if(playback===3)return;
+ if(Math.abs(error)>.75&&performance.now()-mirrorSeekAt>=2000){
+  sessionRate(1);player.seekTo(target,true);mirrorSeekAt=performance.now();
+ }else if(playback===1){
+  // Mirrors are muted. Trim between seeks using the local source clock.
+  const rate=error>0?1.25:.75;
+  sessionRate(Math.abs(error)>.05&&player.getAvailablePlaybackRates?.().includes(rate)?rate:1);
+ }
  if(playback!==1&&playback!==3)player.playVideo();
  }catch(_){}
 }

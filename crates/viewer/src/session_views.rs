@@ -1,47 +1,46 @@
 //! Stable wire IDs, independent of which tabs were compiled into this build.
 use super::*;
-use base64::{engine::general_purpose::STANDARD, Engine};
+
 use brain_viewer_core::cinema::Checkpoint;
 use e_midi::session::ApplicationCue;
 
-// Standard Base64 never contains a dash. Keep the visual section independently
-// decodable on builds without a Pd editor, and preserve V2 for visual-only hosts.
-fn split_pd(data: &str) -> &str {
-    data.strip_prefix("P1")
-        .and_then(|s| s.split_once('-'))
-        .map_or(data, |(_, v)| v)
+// A section can contain any byte, including NUL and the old dash delimiter.
+// The length lets a viewer skip PD metadata without deserializing it.
+pub(super) fn section(tag: &[u8; 2], bytes: &[u8], body: &[u8]) -> Option<Vec<u8>> {
+    let len = u16::try_from(bytes.len()).ok()?;
+    if bytes.len() + body.len() + 4 > 3000 { return None; }
+    Some([tag.as_slice(), &len.to_le_bytes(), bytes, body].concat())
+}
+
+pub(super) fn parts<'a>(data: &'a [u8], tag: &[u8; 2]) -> Option<(&'a [u8], &'a [u8])> {
+    let payload = data.strip_prefix(tag)?;
+    let length = u16::from_le_bytes(payload.get(..2)?.try_into().ok()?) as usize;
+    payload[2..].split_at_checked(length)
+}
+
+fn split_pd(data: &[u8]) -> &[u8] {
+    parts(data, b"P2").map_or(data, |(_, v)| v)
 }
 
 #[cfg(all(feature = "pd-editor", not(target_family = "wasm")))]
-fn combine_pd(visual: Option<String>, pd: Option<gpui_pd::playback::Playback>) -> Option<String> {
+fn combine_pd(visual: Option<Vec<u8>>, pd: Option<gpui_pd::playback::Playback>) -> Option<Vec<u8>> {
     let Some(frame) = pd.filter(|p| p.valid()) else {
         return visual;
     };
     let Ok(bytes) = postcard::to_allocvec(&frame) else {
         return visual;
     };
-    let mut packet = format!("P1{}-", STANDARD.encode(bytes));
-    if let Some(ref v) = visual {
-        packet.push_str(v);
-    }
-    if packet.len() <= 3000 {
-        Some(packet)
-    } else {
-        visual
-    }
+    section(b"P2", &bytes, visual.as_deref().unwrap_or_default()).or(visual)
 }
 
 #[cfg(feature = "pd-editor")]
-fn decode_pd(data: &str) -> Option<gpui_pd::playback::Playback> {
-    let encoded = if let Some(delta) = data.strip_prefix("D1") {
+fn decode_pd(data: &[u8]) -> Option<gpui_pd::playback::Playback> {
+    let bytes = if let Some(delta) = data.strip_prefix(b"D2") {
         delta
     } else {
-        data.strip_prefix("P1")?.split_once('-')?.0
+        parts(data, b"P2")?.0
     };
-    if encoded.len() > 3000 {
-        return None;
-    }
-    let bytes = STANDARD.decode(encoded).ok()?;
+    if bytes.len() > 3000 { return None; }
     let frame: gpui_pd::playback::Playback = postcard::from_bytes(&bytes).ok()?;
     frame.valid().then_some(frame)
 }
@@ -87,9 +86,9 @@ impl PresentationSync {
 
 #[cfg(feature = "pd-editor")]
 impl PresentationSync {
-    fn receive_pd(&mut self, data: &str) -> Option<gpui_pd::playback::Playback> {
+    fn receive_pd(&mut self, data: &[u8]) -> Option<gpui_pd::playback::Playback> {
         let mut frame = decode_pd(data)?;
-        if data.starts_with("D1") {
+        if data.starts_with(b"D2") {
             // A delta cannot start a different patch or replace the baseline
             // a late joiner needs to establish its playhead.
             let (generation, layout, example) = self.pd_anchor.as_ref()?;
@@ -122,8 +121,8 @@ enum Presentation {
     Scan(crate::scan::ScanSnapshot),
 }
 impl Presentation {
-    fn decode(data: &str) -> Option<Self> {
-        let bytes = STANDARD.decode(data.strip_prefix("V2")?).ok()?;
+    fn decode(data: &[u8]) -> Option<Self> {
+        let bytes = data.strip_prefix(b"V3")?;
         let (mut page, extra) = postcard::take_from_bytes(&bytes).ok()?;
         // Keep the postcard layout stable. Older readers ignore unknown trailers.
         #[cfg(feature = "scan")]
@@ -162,7 +161,7 @@ impl Presentation {
         Some(page)
     }
     #[cfg(not(target_family = "wasm"))]
-    fn encode(&self) -> Option<String> {
+    fn encode(&self) -> Option<Vec<u8>> {
         let mut data = postcard::to_allocvec(self).ok()?;
         #[cfg(feature = "scan")]
         if let Self::Scan(scan) = self {
@@ -171,7 +170,7 @@ impl Presentation {
                 data.push(b'C');
                 data.extend(id.to_le_bytes());
                 data.extend(delay.to_le_bytes());
-                return Some(format!("V2{}", STANDARD.encode(data)));
+                return Some([b"V3".as_slice(), &data].concat());
             }
             if let Some(token) = scan.video.prepare_id {
                 data.push(if scan.video.prime { b'S' } else { b'P' });
@@ -186,7 +185,7 @@ impl Presentation {
                 data.extend(scan.video.turn.to_le_bytes());
             }
         }
-        Some(format!("V2{}", STANDARD.encode(data)))
+        Some([b"V3".as_slice(), &data].concat())
     }
 }
 
@@ -364,7 +363,7 @@ impl Viewer {
                     if status.host {
                         host.control_sender(Some(Box::new(move |frame| {
                             if let Ok(bytes) = postcard::to_allocvec(&frame) {
-                                live.publish(cue.revision, format!("D1{}", STANDARD.encode(bytes)));
+                                live.publish(cue.revision, [b"D2".as_slice(), &bytes].concat());
                             }
                         })));
                     } else {
@@ -373,7 +372,7 @@ impl Viewer {
                             live.listen(
                                 cue.revision,
                                 std::sync::Arc::new(move |data, age| {
-                                    if !data.starts_with("D1") || age > 3000. {
+                                    if !data.starts_with(b"D2") || age > 3000. {
                                         return false;
                                     }
                                     decode_pd(data).is_some_and(|delta| deliver(delta, age))
@@ -442,7 +441,7 @@ impl Viewer {
             return;
         }
         if let Ok(bytes) = postcard::to_allocvec(&delta) {
-            let data = format!("D1{}", STANDARD.encode(bytes));
+            let data = [b"D2".as_slice(), &bytes].concat();
             if self.music.publish_snapshot(revision, self.presentation_sync.play.wrap(data)) {
                 self.presentation_sync.last_control = Some(clock.host_ms);
             }
@@ -584,7 +583,7 @@ impl Viewer {
                     self.presentation_sync.play.unwrap(&mut s.data);
                 }
                 #[cfg(feature="pd-editor")]
-                if s.data.starts_with("L1") && cue.value == Page::Pd as u32 {
+                if s.data.starts_with(b"L2") && cue.value == Page::Pd as u32 {
                     if clock.host_ms - s.at < 3000. {
                         let frame = self.presentation_sync.live.receive(&s.data);
                         if let Some(frame)=frame {
@@ -600,12 +599,12 @@ impl Viewer {
                 let visual = split_pd(&s.data);
                 #[cfg(feature = "pd-editor")]
                 if let Some(frame) = self.presentation_sync.receive_pd(&s.data) {
-                    if frame.example.is_some() && !s.data.starts_with("D1") {
+                    if frame.example.is_some() && !s.data.starts_with(b"D2") {
                         self.presentation_sync.live.status=None;
                         self.presentation_sync.live.pending=None;
                         self.pd_pending=None;
                     }
-                    if s.data.starts_with("D1") && self.pd_pending.is_some() {
+                    if s.data.starts_with(b"D2") && self.pd_pending.is_some() {
                         return;
                     }
                     let age = clock.host_ms - s.at;
@@ -890,6 +889,18 @@ mod tests {
     use super::{Camera, Model, Presentation};
 
     #[test]
+    fn binary_sections_preserve_arbitrary_bytes_and_reject_truncation() {
+        let bytes = [0, 255, b'-', 0x80];
+        let data = super::section(b"P2", &bytes, &bytes).unwrap();
+        assert_eq!(super::parts(&data, b"P2"), Some((&bytes[..], &bytes[..])));
+        for end in 0..8 {
+            assert!(super::parts(&data[..end], b"P2").is_none());
+        }
+        assert!(super::parts(&data, b"A2").is_none());
+        assert!(super::section(b"P2", &[], &[0; 2997]).is_none());
+    }
+
+    #[test]
     fn consumed_cue_survives_clock_gaps_but_not_disconnect() {
         let cue = super::ApplicationCue {
             schema: super::SCHEMA,
@@ -958,28 +969,22 @@ mod tests {
             baseline: (0..32).map(event).collect(),
             events: (32..64).map(event).collect(),
         };
-        let visual = format!("V2{}", "A".repeat(1000));
+        let visual = [b"V3".as_slice(), &[0, 45, 255, 10].repeat(250)].concat();
         for image in [None, Some(visual.clone())] {
             let packet = super::combine_pd(image.clone(), Some(frame.clone())).unwrap();
             assert!(packet.len() <= 3000);
-            assert!(packet
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"+/=_-".contains(&b)));
+
             let restored = super::decode_pd(&packet).unwrap();
             assert_eq!(restored.events[31].seq, 500063);
-            assert_eq!(super::split_pd(&packet), image.as_deref().unwrap_or(""));
+            assert_eq!(super::split_pd(&packet), image.as_deref().unwrap_or_default());
         }
-        use base64::Engine;
         let mut sync = super::PresentationSync::default();
         let mut delta = frame.clone();
         delta.example = None;
         delta.baseline.clear();
         delta.events.drain(..26);
         let encode = |f: &Playback| {
-            format!(
-                "D1{}",
-                super::STANDARD.encode(postcard::to_allocvec(f).unwrap())
-            )
+            [b"D2".as_slice(), &postcard::to_allocvec(f).unwrap()].concat()
         };
         let compact = encode(&delta);
         assert!(compact.len() < 160);
@@ -989,7 +994,7 @@ mod tests {
         assert_eq!(sync.receive_pd(&compact).unwrap().example, frame.example);
         delta.generation += 1;
         assert!(sync.receive_pd(&encode(&delta)).is_none());
-        assert!(super::decode_pd("P1bad-").is_none());
+        assert!(super::decode_pd(b"P2\xff\xffbad-").is_none());
         assert_eq!(super::split_pd(&visual), visual);
     }
     #[test]
@@ -1081,6 +1086,6 @@ mod tests {
         };
         let predicted = player.restore(&m, 1., camera).unwrap();
         assert!(predicted.zoom > camera.zoom && predicted.zoom < 2.);
-        assert!(Presentation::decode("V0invalid").is_none());
+        assert!(Presentation::decode(b"V0invalid").is_none());
     }
 }

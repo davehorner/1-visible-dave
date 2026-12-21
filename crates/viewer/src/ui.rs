@@ -2012,7 +2012,7 @@ impl Viewer {
         #[cfg(all(feature="ble",not(any(target_family="wasm",target_os="android"))))]
         {content=content
             .child(self.button("ble-role-host","Host",false).on_click(cx.listener(|this,_,_,cx|{
-                if !this.music.network_status().host{let mut options=e_midi::network::Options::host();options.advertise=false;this.music.start_network(options);}
+                crate::music::ensure_ble_host(&mut this.music);
                 match this.music.peer_host(){Ok(host)=>crate::ble_native::host(host),Err(e)=>this.music.status=e.to_string()};cx.notify();
             })))
             .child(self.button("ble-role-join","Join",false).on_click(cx.listener(|this,_,_,cx|{crate::ble_native::scan(this.music.join_ble_transport());cx.notify();})))

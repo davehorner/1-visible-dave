@@ -327,8 +327,11 @@ test('shared handoff uses elapsed clock time and holds the old source through bu
  assert.equal(out.player.volume,100);assert.equal(incoming.player.volume,0);
  incoming.player.playState=1;
  fade(out,3300);fade(incoming,3300);
- out.advance(250);incoming.advance(250);
- assert.ok(Math.abs(out.player.volume+incoming.player.volume-100)<1);
+ for(let i=1;i<=12;i++){
+  incoming.player.time=12+i*.05;
+  incoming.advance(50);out.advance(50);
+  assert.ok(Math.abs(out.player.volume+incoming.player.volume-100)<1);
+ }
  assert.ok(incoming.player.volume>55);
  out.advance(1400);incoming.advance(1400);
  assert.equal(out.player.muted,true);assert.equal(incoming.player.volume,100);
@@ -479,18 +482,52 @@ test('incoming follower holds through drift then releases the old source when al
  assert.equal(f.player.rate,2);
  f.player.time=13.2;
  send(f,1300,13.2);send(out,1300,12.2);
- f.advance(100);out.advance(100);
+ for(let i=1;i<=5;i++){
+  f.player.time=13.2+i*.05;
+  f.advance(50);out.advance(50);
+  if(i<4)assert.equal(f.player.muted,true);
+ }
  assert.ok(f.player.volume>0);assert.equal(out.player.volume+f.player.volume,100);
  assert.ok(f.player.rate<=1.25);
 });
 
-test('bounded hold gives way to the fade when rates are unavailable',()=>{
+test('neither the fade deadline nor a stale clock can release the incoming player',()=>{
  const f=androidFollower();
  f.player.playState=1;
- f.context.referenceCommand({running:true,audible:true,sessionTime:11,
-  fadeMs:800,fadeLeadMs:800,fadeDurationMs:2000});
- f.advance(1100);assert.equal(f.player.volume,0);
- f.advance(1000);assert.equal(f.player.volume,100);
+ const run={running:true,following:true,audible:true,mixTurn:12};
+ f.context.referenceCommand({...run,sessionTime:11,fadeMs:800,fadeLeadMs:800,fadeDurationMs:2000});
+ f.advance(3200);
+ assert.equal(f.player.volume,0);
+ assert.equal(f.player.muted,true);
+ assert.equal(f.context.referencePlaying(),false);
+ // No more fade metadata. A fresh sample alone is insufficient.
+ f.context.referenceCommand({...run,sessionTime:14.2});
+ f.advance(500);
+ assert.equal(f.player.volume,0);
+ for(let i=0;i<=6;i++){
+  f.player.time=14.7+i*.05;
+  f.context.referenceCommand({...run,sessionTime:f.player.time});
+  f.player.time+=.05;f.advance(50);
+ }
+ assert.equal(f.player.muted,false);
+ assert.ok(f.player.volume>0);
+});
+
+test('late follower with no clock stays muted, including a wall-only owner',()=>{
+ for(const [index,mode] of [[0,{mixTurn:3}],[3,{turn:4,owner:true}]]){
+  const f=fixture(index);
+  const run={...mode,following:true,running:true,audible:true};
+  f.context.referenceCommand(run);f.advance(3000);
+  assert.equal(f.player.muted,true);
+  assert.equal(f.player.volume,0);
+  for(let i=0;i<7;i++){
+   f.player.time=15+i*.05;
+   f.context.referenceCommand({...run,sessionTime:f.player.time});
+   f.player.time+=.05;f.advance(50);
+  }
+  assert.equal(f.player.muted,false);
+  assert.ok(f.player.volume>0);
+ }
 });
 
 test('local preparation feedback tracks the projected clock and expires without snapshots',()=>{
@@ -651,3 +688,62 @@ for(const mode of [{turn:12},{mixTurn:12,mixLead:2}]){
   assert.deepEqual(f.messages.filter(m=>['scan-reference-ended','scan-reference-start'].includes(m.type)),[]);
  });
 }
+
+test('a sustained 200 ms lead or lag starts trimming within three samples',()=>{
+ for(const sign of [-1,1]){
+  const f=androidFollower(),rates=[];
+  f.player.playState=1;
+  f.player.getAvailablePlaybackRates=()=>[.75,1,1.25];
+  f.player.setPlaybackRate=r=>rates.push(r);
+  f.send(10+.2*sign);
+  for(let i=1;i<=2;i++){f.player.time=10+i*.08;f.advance(80);}
+  assert.deepEqual(rates,[1+.25*sign]);
+  f.send(10.26,false);
+  assert.equal(f.player.time,10.26);
+  assert.equal(rates.at(-1),1);
+ }
+});
+
+test('a wall mirror trims drift without a seek and releases at alignment',()=>{
+ const f=fixture(2),rates=[];
+ f.player.playState=1;
+ f.player.time=10;
+ f.player.getAvailablePlaybackRates=()=>[.75,1,1.25];
+ f.player.setPlaybackRate=r=>rates.push(r);
+ const send=time=>f.context.referenceCommand({running:true,suspend:false,source:{time,stamp:Date.now(),running:true}});
+ send(10.2);
+ assert.equal(f.player.time,10);
+ assert.deepEqual(rates,[1.25]);
+ send(10.01);f.advance(250);
+ assert.deepEqual(rates,[1.25,1]);
+});
+
+test('an interrupted playing stream skips frozen frames once without extending its reload deadline',()=>{
+ const f=androidFollower();
+ f.advance(1000);f.player.playState=1;f.send(10);
+ f.player.playState=3;f.send(10);
+ f.advance(2100);f.send(12.1);
+ assert.equal(f.player.time,10);
+ f.advance(200);f.send(12.3);
+ assert.ok(Math.abs(f.player.time-12.7)<1e-6);
+ f.advance(4000);f.send(16.3);
+ assert.equal(f.retries.length,1);
+ f.advance(1800);f.send(18.1);
+ assert.deepEqual(f.reloads,[['RFglU47Mxyg',18.1]]);
+});
+
+test('a superseded incoming player cannot unmute on a later clock update',()=>{
+ const f=androidFollower();
+ f.player.playState=1;
+ f.player.isMuted=()=>f.player.muted;
+ const run={following:true,running:true,fadeMs:2500,fadeLeadMs:800,fadeDurationMs:2000};
+ f.context.referenceCommand({...run,audible:true,mixTurn:2,sessionTime:11});
+ f.advance(300);
+ for(let i=0;i<12;i++){
+  f.player.time=11.3+i*.05;
+  f.context.referenceCommand({...run,audible:false,mixTurn:3,sessionTime:f.player.time});
+  f.player.time+=.05;f.advance(50);
+ }
+ assert.equal(f.player.muted,true);
+ assert.equal(f.player.volume,0);
+});

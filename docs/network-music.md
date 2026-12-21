@@ -6,6 +6,15 @@ desktop and Join LAN on the phone. Discovery uses the vendored zeroconf 0.18.0
 crate on both platforms; Android's NsdManager backend is inside that crate.
 No manual address, USB tunnel, or firewall change was needed in the live test.
 
+LAN v2 and BLE use the same Postcard session packets. See [Scan video synchronization](scan-video-sync.md) for the playback handoff and timing checks. Update all participants,
+including cached browser builds, before joining. Discovery advertises
+`emidi-sync-v2` and native sessions use the Zenoh topic
+`emidi/sync/v2/visible-dave`. Browser sessions exchange binary WebSocket
+messages. Each message carries one Postcard body of up to 4096 bytes plus
+its little-endian CRC32. Receivers reject bad checksums and trailing bytes.
+LAN transports preserve message boundaries, so they do not use BLE fragment
+headers. JSON configuration and local diagnostic reports are unchanged.
+
 Wait for one ready guest, choose a song on the host, then use:
 
 - Play together: schedule both devices from the beginning of the selected song.
@@ -174,3 +183,18 @@ the clock times out.
 Development builds for this change require the accompanying e_midi relay branch;
 the published 0.3.1 crate does not yet contain it. The local `target/relay-local.toml`
 Cargo override is used for testing without changing release dependency metadata.
+
+## Binary application data
+
+Rebuild all peers together. Application data is a byte vector. Each combined
+P2, A2 or W2 payload starts with its two ASCII tag bytes and a little-endian
+u16 metadata length, then the metadata and remaining body. The complete
+application payload must fit in 3,000 bytes. No Base64 conversion is needed.
+Live Pd edits use L2 packets. Full checkpoints still use DEFLATE on Postcard
+bytes for late joins and recovery. Postcard itself only serializes data.
+
+Desktop audio clients must also update e_midi_shared. The iceoryx2 event bus
+uses `e_midi_events_v011`. Each 4,096-byte sample begins with `EM`, version 1,
+a kind byte (1 for a single event or 2 for a batch), and a little-endian u16
+body length. Only that many bytes after the header belong to the Postcard
+body. Older JSON clients on v010 cannot exchange events with this bus.

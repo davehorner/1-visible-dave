@@ -1,5 +1,5 @@
 use super::*;
-use base64::{Engine, engine::general_purpose::STANDARD};
+use super::session_views::{parts, section};
 use gpui_pd::audience::{self, Input, Mark, Stroke};
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -63,7 +63,7 @@ impl Play {
         self.dirty = true;
     }
     #[cfg(not(target_family = "wasm"))]
-    pub fn checkpoint(&mut self, data: String) -> String {
+    pub fn checkpoint(&mut self, data: Vec<u8>) -> Vec<u8> {
         let body = self.wrap(data);
         let Some(page) = self.pages.front() else {
             return body;
@@ -71,11 +71,10 @@ impl Play {
         let Ok(bytes) = postcard::to_allocvec(page) else {
             return body;
         };
-        let packet = format!("W1{}-{body}", STANDARD.encode(bytes));
-        if packet.len() > 3000 {
+        let Some(packet) = section(b"W2", &bytes, &body) else {
             self.sent = Some(web_time::Instant::now());
             return body;
-        }
+        };
         self.pages.rotate_left(1);
         self.sent = Some(web_time::Instant::now());
         self.dirty = false;
@@ -83,7 +82,7 @@ impl Play {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    pub fn wrap(&self, data: String) -> String {
+    pub fn wrap(&self, data: Vec<u8>) -> Vec<u8> {
         if !self.enabled {
             return data;
         }
@@ -91,35 +90,28 @@ impl Play {
             let Ok(bytes) = postcard::to_allocvec(&self.marks[i..]) else {
                 break;
             };
-            let packet = format!("A1{}-{data}", STANDARD.encode(bytes));
-            if packet.len() <= 3000 {
+            if let Some(packet) = section(b"A2", &bytes, &data) {
                 return packet;
             }
         }
         data
     }
-    pub fn unwrap(&mut self, data: &mut String) {
-        if let Some((meta, body)) = data.strip_prefix("W1").and_then(|v| v.split_once('-')) {
+    pub fn unwrap(&mut self, data: &mut Vec<u8>) {
+        if let Some((meta, body)) = parts(data, b"W2") {
             if meta.len() <= 512 {
-                self.incoming = STANDARD
-                    .decode(meta)
-                    .ok()
-                    .and_then(|bytes| postcard::from_bytes(&bytes).ok());
+                self.incoming = postcard::from_bytes(meta).ok();
             }
             *data = body.to_owned();
         }
-        if let Some((meta, body)) = data.strip_prefix("A1").and_then(|v| v.split_once('-')) {
-            if let Some(marks) = STANDARD
-                .decode(meta)
-                .ok()
-                .and_then(|b| postcard::from_bytes::<Vec<Mark>>(&b).ok())
+        if let Some((meta, body)) = parts(data, b"A2") {
+            if let Some(marks) = postcard::from_bytes::<Vec<Mark>>(meta).ok()
                 .filter(|m| m.len() <= 8)
             {
                 self.enabled = true;
                 self.marks = marks;
                 *data = body.to_owned();
             }
-        } else if data.starts_with("L1") || data.starts_with("P1") {
+        } else if data.starts_with(b"L2") || data.starts_with(b"P2") {
             self.enabled = false;
             self.marks.clear();
         }
@@ -190,7 +182,7 @@ impl Viewer {
                     if let Some(s) = audience::take_stroke() {
                         if let Ok(bytes) = postcard::to_allocvec(&s) {
                             self.music
-                                .send_application_input(format!("W1{}", STANDARD.encode(bytes)));
+                                .send_application_input([b"W2".as_slice(), &bytes].concat());
                         }
                     }
                 }
@@ -216,11 +208,8 @@ impl Viewer {
                 if !active || !ready || !play.enabled {
                     continue;
                 }
-                if let Some(text) = data.strip_prefix("W1") {
-                    if let Some(stroke) = STANDARD
-                        .decode(text)
-                        .ok()
-                        .and_then(|bytes| postcard::from_bytes::<Stroke>(&bytes).ok())
+                if let Some(text) = data.strip_prefix(b"W2") {
+                    if let Some(stroke) = postcard::from_bytes::<Stroke>(text).ok()
                         .filter(|s| s.samples.len() <= audience::INPUT_SAMPLES)
                     {
                         if let Some(page) = apply(&stroke, cx) {
@@ -231,8 +220,7 @@ impl Viewer {
                     continue;
                 }
                 let Some(input) = data
-                    .strip_prefix("I1")
-                    .and_then(|v| STANDARD.decode(v).ok())
+                    .strip_prefix(b"I2")
                     .and_then(|b| postcard::from_bytes::<Input>(&b).ok())
                 else {
                     continue;
@@ -271,7 +259,7 @@ impl Viewer {
                 while let Some(input) = audience::take() {
                     if let Ok(bytes) = postcard::to_allocvec(&input) {
                         self.music
-                            .send_application_input(format!("I1{}", STANDARD.encode(bytes)));
+                            .send_application_input([b"I2".as_slice(), &bytes].concat());
                     }
                 }
             }
@@ -296,14 +284,14 @@ fn play_colors_survive_snapshots() {
         color,
         seq: 1,
     });
-    for payload in ["P1abc-", "L1def", "D1ghi"] {
+    for payload in ["P2abc-", "L2def", "D2ghi"] {
         let mut viewer = Play::default();
         let mut wire = host.wrap(payload.into());
         viewer.unwrap(&mut wire);
-        assert_eq!(wire, payload);
+        assert_eq!(wire, payload.as_bytes());
         assert!(viewer.enabled);
         assert_eq!(viewer.marks[0].color, color);
-        viewer.unwrap(&mut "P1abc-".to_owned());
+        viewer.unwrap(&mut b"P2abc-".to_vec());
         assert!(!viewer.enabled);
     }
 }
@@ -322,8 +310,7 @@ fn waveform_pages_rotate_and_recover_after_loss() {
         samples: vec![0.25; 16],
     };
     assert!(
-        STANDARD
-            .encode(postcard::to_allocvec(&stroke).unwrap())
+        postcard::to_allocvec(&stroke).unwrap()
             .len()
             + 2
             <= 128
@@ -333,13 +320,13 @@ fn waveform_pages_rotate_and_recover_after_loss() {
         stroke.start = start;
         host.remember(stroke.clone(), 0x123456);
     }
-    let _lost = host.checkpoint("P1abc-".into());
+    let _lost = host.checkpoint("P2abc-".into());
     let mut starts = vec![];
     for _ in 0..4 {
-        let mut wire = host.checkpoint("P1abc-".into());
+        let mut wire = host.checkpoint("P2abc-".into());
         assert!(wire.len() <= 3000);
         peer.unwrap(&mut wire);
-        assert_eq!(wire, "P1abc-");
+        assert_eq!(wire, b"P2abc-");
         starts.push(peer.incoming.take().unwrap().stroke.start);
     }
     starts.sort();

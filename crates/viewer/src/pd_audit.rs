@@ -99,6 +99,11 @@ impl Viewer{
             }
             #[cfg(any(debug_assertions,feature="pd-timing"))]
             229..=239=>{if let Err(e)=self.probe_action(action){error=Some(e);}}
+            // Mirror the LAN buttons for scripts/test-pd-roles.py.
+            #[cfg(windows)]
+            246=>self.music.start_network(e_midi::network::Options::host()),
+            #[cfg(windows)]
+            247=>self.music.start_network(e_midi::network::Options::join(None)),
             221=>{if !self.vu_monitor.read(cx).muted{self.mute_vu_source(cx);}}
             222=>{if self.vu_monitor.read(cx).muted{self.mute_vu_source(cx);}}
             223=>self.volume_vu_source(25,cx),
@@ -178,10 +183,8 @@ mod probe {
                 229=>{
                     if !self.music.network_status().host {
                         self.music.pause();
-                        let mut options=e_midi::network::Options::host();
-                        options.advertise=false;
-                        self.music.start_network(options);
                     }
+                    crate::music::ensure_ble_host(&mut self.music);
                     crate::ble_native::host(self.music.peer_host().map_err(|e|e.to_string())?);
                 }
                 230=>{

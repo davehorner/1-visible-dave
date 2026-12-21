@@ -1267,7 +1267,6 @@ dependencies = [
  "android-activity",
  "android_logger",
  "anyhow",
- "base64 0.22.1",
  "ble-peripheral-rust",
  "bluest",
  "brain-viewer-core",
@@ -3132,12 +3131,13 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "e_midi"
-version = "0.5.2"
+version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2dff3f3f30feaff87dc58989301915a2a8a891f261406a2f51ef8d0c8fa274cb"
+checksum = "9950de90e67e649f0fa21ee04cb6ed90047a4fc62a2e4b0219619394efcefb4b"
 dependencies = [
  "anyhow",
  "cpal",
+ "crc32fast",
  "e_midi_shared",
  "getrandom 0.4.4",
  "iceoryx2",
@@ -3145,6 +3145,7 @@ dependencies = [
  "log",
  "midly",
  "pd-runtime",
+ "postcard",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -3157,14 +3158,15 @@ dependencies = [
 
 [[package]]
 name = "e_midi_shared"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a393cd657c430de9e37e07bc5245cbec07ce4561bf523ff9fbcaece13612cbae"
+checksum = "dac14c5e9a5de84f58d8c4123191d15ad4846e07c7fa1018c547afae9cbe9ee5"
 dependencies = [
  "iceoryx2",
  "midly",
  "musicxml",
  "once_cell",
+ "postcard",
  "quick-xml 0.42.0",
  "serde",
  "serde_json",
@@ -5241,9 +5243,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-pd"
-version = "0.1.8"
+version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6bad238fb53e61b46925c018d08313ceeb8827a5bb10819e48f1067fa3c0c9f"
+checksum = "0af583c7a994f30cecb0ace3d0c790d9aeeed56cde89b02aef27df133e26d66d"
 dependencies = [
  "console_error_panic_hook",
  "cpal",
@@ -9549,9 +9551,9 @@ dependencies = [
 
 [[package]]
 name = "pd-runtime"
-version = "0.1.5"
+version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0a6d48551183e3c49f91390fbeb5dfdd735c2c845dbb28d06efd786a7ea8544e"
+checksum = "4bbb7b060d0dce37d459cbad8976212dd315c3604ee3c1d35e6d801153b22761"
 dependencies = [
  "pd-engine-sys",
  "serde",
