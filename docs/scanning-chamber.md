@@ -1,5 +1,33 @@
 # Dave scanning chamber
 
+## Object names and descriptions
+
+Chamber 03 (Atlas) and Chamber 05 (CHARM) show the current object's name above
+the model. A sign spans the wall below both videos. The sentence also appears
+in the viewport so it remains readable when you rotate or zoom past the sign.
+
+During each single-label tour step, the three MRI views and scanner heads
+start inside the selected region, sweep to both limits of its labeled voxels
+on each axis and return to the starting point. Manual slicing takes over
+until you resume the tour. Atlas and CHARM omit MRI crosshairs. Atlas places
+each slice name above or below colored tissue, using the header when space
+is tight. In CHARM, choosing a label starts playback. The three-layer
+comparison stays fixed.
+
+Edit [anatomy-descriptions.json](../assets/anatomy-descriptions.json) and rebuild
+to change the text. Keys match the exact model names, so both catalogs can
+use the same sentence for a shared name. The coverage test checks each catalog
+entry, the Atlas overview and the three-layer CHARM comparison.
+
+The descriptions summarize anatomy for orientation. A region may contribute
+to several functions. References include [Johns Hopkins' brain overview](https://www.hopkinsmedicine.org/health/conditions-and-diseases/anatomy-of-the-brain),
+[the cerebral cortex](https://www.ncbi.nlm.nih.gov/books/NBK575742/),
+[basal ganglia](https://www.ncbi.nlm.nih.gov/books/NBK537141/),
+[cerebellar functional anatomy](https://pubmed.ncbi.nlm.nih.gov/18835452/)
+and [visual pathways](https://pubmed.ncbi.nlm.nih.gov/23733119/).
+
+## Launch
+
 Open **Scan** in the view navigation, or launch:
 
 ```powershell

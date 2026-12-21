@@ -3,12 +3,15 @@
 pub const DAVE:usize=0;
 pub const ATLAS:usize=1;
 pub const ORIGINAL:usize=2;
+pub const CHARM:usize=4;
+pub const CHARM_PHASES:[&str;4]=["Eyes","Skin","Subcutaneous fat","Compare"];
+pub const CHARM_STEP:f32=10.;
 pub const SUPERNOVA:usize=3;
 pub const DURATION:f32=40.;
 pub const PHASE_STARTS:[f32;6]=[0.,4.,10.,16.,22.,32.];
 pub const PHASES:[&str;6]=["Establish","Surface scan","Layer separation","Point-cloud inspection","Hand impact","Floor debris"];
-pub fn next(chamber:usize)->usize {match chamber {DAVE=>ATLAS,ATLAS=>SUPERNOVA,SUPERNOVA=>ORIGINAL,_=>DAVE}}
-pub fn label(chamber:usize)->&'static str {match chamber {DAVE=>"CHAMBER 02 / DAVE",ATLAS=>"CHAMBER 03 / ATLAS",SUPERNOVA=>"CHAMBER 04 / SUPERNOVA",_=>"CHAMBER 01 / ORIGINAL"}}
+pub fn next(chamber:usize)->usize {match chamber {DAVE=>ATLAS,ATLAS=>SUPERNOVA,SUPERNOVA=>CHARM,CHARM=>ORIGINAL,_=>DAVE}}
+pub fn label(chamber:usize)->&'static str {match chamber {DAVE=>"CHAMBER 02 / DAVE",ATLAS=>"CHAMBER 03 / ATLAS",CHARM=>"CHAMBER 05 / CHARM",SUPERNOVA=>"CHAMBER 04 / SUPERNOVA",_=>"CHAMBER 01 / ORIGINAL"}}
 #[derive(Clone,Copy)]
 pub struct Cue {pub time:f32,pub phase:usize,pub scan:f32,pub open:f32,pub cloud:bool}
 pub fn cue(time:f32)->Cue {
@@ -26,7 +29,7 @@ mod tests {
     use super::*;
     #[test]
     fn published_intro_leads_to_a_hand_impact_and_persistent_floor_stage() {
-        assert_eq!(next(ORIGINAL),DAVE);assert_eq!(next(DAVE),ATLAS);assert_eq!(next(ATLAS),SUPERNOVA);assert_eq!(next(SUPERNOVA),ORIGINAL);
+        assert_eq!(next(ORIGINAL),DAVE);assert_eq!(next(DAVE),ATLAS);assert_eq!(next(ATLAS),SUPERNOVA);assert_eq!(next(SUPERNOVA),CHARM);assert_eq!(next(CHARM),ORIGINAL);
         for (i,time) in PHASE_STARTS.into_iter().enumerate() {assert_eq!(cue(time).phase,i);}
         assert_eq!(cue(0.).open,0.);assert_eq!(cue(14.).open,1.);assert!(cue(18.).cloud);assert!(cue(27.99).open<0.001);
         assert_eq!(cue(DURATION).phase,0);assert_eq!(slices(4.).positions[1],0.8);assert!((slices(10.).positions[1]+0.8).abs()<1e-5);

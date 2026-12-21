@@ -26,12 +26,19 @@ struct CachedSkin {
     meshes: Vec<(String, Mesh)>,
     removed: usize,
 }
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum CharmSplit { Halves, Cranium }
+
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
     #[serde(default)]
     pub atlas_regions: Vec<u8>,
     #[serde(default)]
+    pub charm_regions: Vec<u8>,
+    #[serde(default)]
     pub atlas_together: bool,
+    #[serde(default)]
+    pub charm_split: Option<CharmSplit>,
     pub bed: [f32; 3],
     pub wall: f32,
     pub scale: f32,
@@ -51,7 +58,9 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             atlas_regions: Vec::new(),
+            charm_regions: Vec::new(),
             atlas_together: false,
+            charm_split: None,
             bed: [330., 320., 325.],
             wall: 1.8,
             scale: 1.,
@@ -291,22 +300,6 @@ fn glam_point(p: [f32; 3]) -> nalgebra_glm::DVec3 {
     nalgebra_glm::DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)
 }
 
-fn inside(point: [f64; 2], polygon: &[[f64; 2]]) -> bool {
-    let mut hit = false;
-    let mut j = polygon.len() - 1;
-    for i in 0..polygon.len() {
-        let a = polygon[i];
-        let b = polygon[j];
-        if (a[1] > point[1]) != (b[1] > point[1])
-            && point[0] < (b[0] - a[0]) * (point[1] - a[1]) / (b[1] - a[1]) + a[0]
-        {
-            hit = !hit;
-        }
-        j = i;
-    }
-    hit
-}
-/// Clip a closed mesh and tessellate its cross-section, including nested holes.
 pub fn clip(source: &Mesh, axis: usize, limit: f32, sign: f32) -> Mesh {
     // Canonical micrometer coordinates keep shared cut edges identical even
     // when adjacent triangle winding evaluates interpolation in reverse.
@@ -366,7 +359,7 @@ pub fn clip(source: &Mesh, axis: usize, limit: f32, sign: f32) -> Mesh {
     let axes = super::slicing::axes(axis);
     let mut nodes = Vec::new();
     let mut lookup = HashMap::new();
-    let mut adjacency: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut edges = Vec::new();
     for (a, b) in segments {
         let mut ids = [0; 2];
         for (i, p) in [a, b].into_iter().enumerate() {
@@ -379,182 +372,43 @@ pub fn clip(source: &Mesh, axis: usize, limit: f32, sign: f32) -> Mesh {
                 nodes.len() - 1
             });
         }
-        if ids[0] != ids[1] {
-            for (a, b) in [(ids[0], ids[1]), (ids[1], ids[0])] {
-                let neighbors = adjacency.entry(a).or_default();
-                if !neighbors.contains(&b) {
-                    neighbors.push(b);
-                }
-            }
+        if ids[0] != ids[1] { edges.push(ids); }
+    }
+    if edges.is_empty() { return out; }
+    // Constrain every contour edge, including collinear subdivisions. Crossing
+    // a contour toggles solid/void, preserving holes and disconnected shells.
+    use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
+    let points = nodes.iter().map(|p| Point2::new(p[axes[0]] as f64, p[axes[1]] as f64)).collect();
+    let Ok(cdt) = ConstrainedDelaunayTriangulation::<_>::try_bulk_load_cdt(points, edges, |_| {}) else {
+        return out;
+    };
+    let mut neighbors = vec![Vec::new(); cdt.num_all_faces()];
+    for edge in cdt.undirected_edges() {
+        let e = edge.as_directed();
+        let (a, b) = (e.face().index(), e.rev().face().index());
+        neighbors[a].push((b, edge.is_constraint_edge()));
+        neighbors[b].push((a, edge.is_constraint_edge()));
+    }
+    let mut solid = vec![None; neighbors.len()];
+    let mut stack = vec![(cdt.outer_face().index(), false)];
+    while let Some((face, fill)) = stack.pop() {
+        if solid[face].is_some() { continue; }
+        solid[face] = Some(fill);
+        for &(other, boundary) in &neighbors[face] {
+            stack.push((other, fill ^ boundary));
         }
     }
-    // Walk planar half-edges, so contours touching at a vertex form separate
-    // bounded faces instead of abandoning the entire branched component.
-    for (&id, neighbors) in &mut adjacency {
-        neighbors.sort_by(|&a, &b| {
-            let angle = |i: usize| {
-                (nodes[i][axes[1]] - nodes[id][axes[1]])
-                    .atan2(nodes[i][axes[0]] - nodes[id][axes[0]])
-            };
-            angle(a).total_cmp(&angle(b))
-        });
+    let base = out.vertices.len() as u32;
+    for face in cdt.inner_faces() {
+        if solid[face.index()] != Some(true) { continue; }
+        let mut f = face.vertices().map(|v| v.index());
+        let p = f.map(|i| glm::Vec3::from(nodes[i]));
+        if glm::cross(&(p[1] - p[0]), &(p[2] - p[0]))[axis] * sign < 0. {
+            f.swap(1, 2);
+        }
+        out.indices.extend(f.map(|i| i as u32 + base));
     }
-    let mut visited = HashSet::new();
-    let mut loops = Vec::new();
-    for (&start, neighbors) in &adjacency {
-        for &next in neighbors {
-            if visited.contains(&(start, next)) {
-                continue;
-            }
-            let first = (start, next);
-            let mut edge = first;
-            let mut ring = Vec::new();
-            loop {
-                if !visited.insert(edge) {
-                    break;
-                }
-                ring.push(edge.0);
-                let outgoing = &adjacency[&edge.1];
-                let incoming = outgoing.iter().position(|&id| id == edge.0).unwrap();
-                let next = outgoing[(incoming + outgoing.len() - 1) % outgoing.len()];
-                edge = (edge.1, next);
-                if edge == first {
-                    break;
-                }
-            }
-            if ring.len() >= 3 {
-                let area = ring
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &a)| {
-                        let b = ring[(i + 1) % ring.len()];
-                        nodes[a][axes[0]] as f64 * nodes[b][axes[1]] as f64
-                            - nodes[b][axes[0]] as f64 * nodes[a][axes[1]] as f64
-                    })
-                    .sum::<f64>();
-                if area > 1e-8 {
-                    loops.push(ring);
-                }
-            }
-        }
-    }
-    let rings = loops
-        .iter()
-        .map(|ring| {
-            ring.iter()
-                .map(|&i| [nodes[i][axes[0]] as f64, nodes[i][axes[1]] as f64])
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    let probes = rings
-        .iter()
-        .map(|ring| {
-            let a = ring[0];
-            let b = ring[1];
-            let dx = b[0] - a[0];
-            let dy = b[1] - a[1];
-            let length = (dx * dx + dy * dy).sqrt().max(1e-12);
-            [
-                (a[0] + b[0]) * 0.5 - dy / length * 1e-5,
-                (a[1] + b[1]) * 0.5 + dx / length * 1e-5,
-            ]
-        })
-        .collect::<Vec<_>>();
-    let depths = rings
-        .iter()
-        .enumerate()
-        .map(|(i, _ring)| {
-            rings
-                .iter()
-                .enumerate()
-                .filter(|(j, other)| *j != i && inside(probes[i], other))
-                .count()
-        })
-        .collect::<Vec<_>>();
-    for outer in 0..rings.len() {
-        if depths[outer] % 2 != 0 {
-            continue;
-        }
-        let mut coordinates: Vec<f64> = Vec::new();
-        let mut positions = Vec::new();
-        let mut holes = Vec::new();
-        for i in std::iter::once(outer).chain(
-            (0..rings.len())
-                .filter(|&i| depths[i] == depths[outer] + 1 && inside(probes[i], &rings[outer])),
-        ) {
-            if i != outer {
-                holes.push(positions.len());
-            }
-            for (&id, p) in loops[i].iter().zip(&rings[i]) {
-                positions.push(nodes[id]);
-                coordinates.extend(p);
-            }
-        }
-        if let Ok(triangles) = earcutr::earcut(&coordinates, &holes, 2) {
-            // Earcut may omit collinear boundary vertices. Restore those edge
-            // subdivisions so caps share exact edges with the clipped surface.
-            let used = triangles.iter().copied().collect::<HashSet<_>>();
-            let starts = std::iter::once(0)
-                .chain(holes.iter().copied())
-                .chain(std::iter::once(positions.len()))
-                .collect::<Vec<_>>();
-            let mut subdivisions = HashMap::new();
-            for range in starts.windows(2) {
-                let length = range[1] - range[0];
-                for a in range[0]..range[1] {
-                    if !used.contains(&a) {
-                        continue;
-                    }
-                    let mut chain = vec![a];
-                    let mut b = range[0] + (a - range[0] + 1) % length;
-                    while b != a && !used.contains(&b) {
-                        chain.push(b);
-                        b = range[0] + (b - range[0] + 1) % length;
-                    }
-                    if chain.len() > 1 && b != a {
-                        chain.push(b);
-                        subdivisions.insert(if a < b { (a, b) } else { (b, a) }, chain);
-                    }
-                }
-            }
-            let mut refined = Vec::new();
-            let mut pending = triangles
-                .chunks_exact(3)
-                .map(|f| [f[0], f[1], f[2]])
-                .collect::<Vec<_>>();
-            while let Some(face) = pending.pop() {
-                let mut split = false;
-                for i in 0..3 {
-                    let a = face[i];
-                    let b = face[(i + 1) % 3];
-                    let c = face[(i + 2) % 3];
-                    if let Some(chain) = subdivisions.get(&if a < b { (a, b) } else { (b, a) }) {
-                        let mut chain = chain.clone();
-                        if chain[0] != a {
-                            chain.reverse();
-                        }
-                        for edge in chain.windows(2) {
-                            pending.push([edge[0], edge[1], c]);
-                        }
-                        split = true;
-                        break;
-                    }
-                }
-                if !split {
-                    refined.push(face);
-                }
-            }
-            let base = out.vertices.len() as u32;
-            out.vertices.extend(positions.iter().copied());
-            for mut f in refined {
-                let p = f.map(|i| glm::Vec3::from(positions[i]));
-                if glm::cross(&(p[1] - p[0]), &(p[2] - p[0]))[axis] * sign < 0. {
-                    f.swap(1, 2);
-                }
-                out.indices.extend(f.map(|i| i as u32 + base));
-            }
-        }
-    }
+    out.vertices.extend(nodes);
     out
 }
 
@@ -588,7 +442,10 @@ pub struct Plan {
     pub settings: Settings,
     pub seed: u64,
 }
-pub fn prepare(snapshot: &Snapshot, settings: Settings) -> Result<Plan, String> {
+pub fn prepare(snapshot: &Snapshot, mut settings: Settings) -> Result<Plan, String> {
+    if !settings.atlas_together || !settings.atlas_regions.is_empty() || settings.charm_regions.is_empty() {
+        settings.charm_split = None;
+    }
     let scale = settings.scale;
     prepare_scaled(snapshot, settings, scale, 0)
 }
@@ -808,7 +665,7 @@ fn prepare_scaled(
                 }
             }
         }
-        if settings.auto_orient {
+        if settings.auto_orient && !name.starts_with("charm-assembly-") {
             let b = mesh.bounds();
             let size: [f32; 3] = std::array::from_fn(|i| b[1][i] - b[0][i]);
             let axis = (0..3).min_by(|&a, &b| size[a].total_cmp(&size[b])).unwrap();
@@ -1033,7 +890,7 @@ fn write_files(
         write(&format!("plate-{:02}.3mf", i + 1), &three_mf::plate(plan, i)?)?;
     }
     let s = &plan.settings;
-    let manifest = serde_json::json!({"units":"mm","print_heads":9,"head_assignment_format":"3MF part extruder metadata; verify mapping in Bambu Studio","atlas_regions":s.atlas_regions,"atlas_together":s.atlas_together,"fracture_seed":plan.seed,"fracture_pieces":plan.fracture_count,"bed_mm":s.bed,"skin_wall_mm":s.wall,"skin_remesh_pitch_mm":plan.shell_pitch,"removed_sub_nozzle_specks":plan.removed_specks,"skin_validation":"closed oriented manifold with positive volume","scale":s.scale,"requested_scale":plan.requested_scale,"gap_mm":s.gap,"edge_margin_mm":s.margin,"nozzle_mm":s.nozzle,"warnings":plan.warnings,
+    let manifest = serde_json::json!({"units":"mm","print_heads":9,"head_assignment_format":"3MF part extruder metadata; verify mapping in Bambu Studio","atlas_regions":s.atlas_regions,"charm_regions":s.charm_regions,"atlas_together":s.atlas_together,"charm_split":s.charm_split,"fracture_seed":plan.seed,"fracture_pieces":plan.fracture_count,"bed_mm":s.bed,"skin_wall_mm":s.wall,"skin_remesh_pitch_mm":plan.shell_pitch,"removed_sub_nozzle_specks":plan.removed_specks,"skin_validation":"closed oriented manifold with positive volume","scale":s.scale,"requested_scale":plan.requested_scale,"gap_mm":s.gap,"edge_margin_mm":s.margin,"nozzle_mm":s.nozzle,"warnings":plan.warnings,
         "parts":plan.parts.iter().map(|p|serde_json::json!({"name":p.name,"regions":p.regions,"scale":p.scale,"head":p.head,"plate":p.plate+1,"position_mm":p.position,"size_mm":p.size,"open_or_nonmanifold_edges":p.bad_edges})).collect::<Vec<_>>()});
     write(
         "manifest.json",

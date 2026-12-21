@@ -79,6 +79,7 @@ impl Controls {
     fn enter_chamber(&mut self, chamber: usize) {
         if self.chamber == chamber { return; }
         self.chamber = chamber;
+        if chamber == classic::CHARM { self.cloud = false; self.slices = None; }
         self.dicom_time = 0.;
         self.published = None;
         self.seek = None;
@@ -154,11 +155,13 @@ fn natural_loop_finished(previous:f32,next:f32,paused:bool,seek:Option<f32>)->bo
 }
 struct MriUpdate {
     atlas_region:Option<u8>,
+    colored_rows: [Option<[f32; 2]>; 3],
     images: [brain_viewer_core::dicom_view::SliceImage; 3],
     slices: slicing::Slices,
 }
 #[derive(Clone, Copy)]
 struct Presentation {
+    visible_atlas: Option<u8>,
     chamber:usize,
     physical_pieces:usize,
     geometry: slicing::Geometry,
@@ -253,7 +256,7 @@ impl Chamber {
             video})
     }
     pub(crate) fn follow(&mut self,s:ScanSnapshot,age:f32,cx:&mut Context<Self>) {
-        if s.chamber>classic::SUPERNOVA || !s.position.is_finite() || !s.zoom.is_finite()
+        if s.chamber>classic::CHARM || !s.position.is_finite() || !s.zoom.is_finite()
             || !s.yaw.is_finite() || !s.pitch.is_finite()
             || s.slices.is_some_and(|v|v.active>=3 || v.positions.iter().any(|x|!x.is_finite())) {return;}
         if !s.fracture.valid_for(s.chamber) {return;}
@@ -273,7 +276,7 @@ impl Chamber {
 pub struct Chamber {
     sent_floor:std::cell::Cell<Option<(usize,usize)>>,
     page_cursor:std::cell::Cell<usize>,
-    receivers:[fracture_sync::Receiver;4],
+    receivers:[fracture_sync::Receiver;5],
     fracture_count_input: Option<Entity<gpui_kit::component::combobox::ComboboxState<gpui_kit::component::searchable_list::SearchableVec<String>>>>,
     fracture_input_count:usize,
     page_scroll: ScrollHandle,
@@ -296,6 +299,7 @@ pub struct Chamber {
     mri: [Option<Arc<RenderImage>>; 3],
     mri_sizes: [[u32; 2]; 3],
     mri_region:Option<u8>,
+    colored_rows: [Option<[f32; 2]>; 3],
     viewport_bounds: [f32; 4],
     chamber_label_bounds:[f32;4],
     mri_bounds: [[f32; 4]; 3],
@@ -340,25 +344,35 @@ fn requested_slices(c: &Controls) -> slicing::Slices {
     slices.positions=slices.positions.map(|p|(p*256.).round()/256.);
     slices
 }
-#[cfg(test)]
-fn dicom_update(volume:&brain_viewer_core::cutaway::SliceVolume,bounds:[[f32;3];2],slices:slicing::Slices)->MriUpdate {
-    dicom_update_for(classic::DAVE,volume,bounds,slices)
-}
 fn dicom_update_for(chamber:usize,volume:&brain_viewer_core::cutaway::SliceVolume,bounds:[[f32;3];2],slices:slicing::Slices)->MriUpdate {
     let images=std::array::from_fn(|axis| {
         let mut image=brain_viewer_core::dicom_view::reslice_with_lines(volume,bounds,axis,slices.cut(),false);
-        if chamber==classic::ORIGINAL {slicing::mark_crosshair(&mut image,axis,slices);}else{slicing::mark_plane_intersections(&mut image,axis,slices);}
+        match chamber {
+            classic::CHARM | classic::ATLAS => {},
+            classic::ORIGINAL => slicing::mark_crosshair(&mut image, axis, slices),
+            _ => slicing::mark_plane_intersections(&mut image, axis, slices),
+        }
         image
     });
-    MriUpdate{images,slices,atlas_region:None}
+    MriUpdate{images,slices,atlas_region:None,colored_rows:[None;3]}
 }
-fn atlas_dicom_update(volume:&brain_viewer_core::cutaway::SliceVolume,bounds:[[f32;3];2],slices:slicing::Slices,atlas:&brain_viewer_core::atlas::Atlas)->MriUpdate {
-    let region=atlas.label_at_cut_intersection(volume,bounds,slices.cut());
-    let images=std::array::from_fn(|axis| {
-        let mut image=brain_viewer_core::dicom_view::reslice_atlas_with_lines(volume,bounds,axis,slices.cut(),atlas,region,false);
-        slicing::mark_plane_intersections(&mut image,axis,slices);image
+fn atlas_dicom_update(volume:&brain_viewer_core::cutaway::SliceVolume,bounds:[[f32;3];2],slices:slicing::Slices,atlas:&brain_viewer_core::atlas::Atlas,selected:Option<u8>)->MriUpdate {
+    use brain_viewer_core::atlas::{ALL_NO_BROAD_TISSUE, tour_selection_contains};
+    let Some(selection) = selected else {
+        return dicom_update_for(classic::ATLAS, volume, bounds, slices);
+    };
+    let region = if selection == ALL_NO_BROAD_TISSUE {
+        Some(atlas.label_at_cut_intersection(volume, bounds, slices.cut()))
+            .filter(|&id| tour_selection_contains(selection, id))
+    } else {
+        Some(selection)
+    };
+    let images = std::array::from_fn(|axis| {
+        brain_viewer_core::dicom_view::reslice_selected_with_lines(
+            volume, bounds, axis, slices.cut(), atlas, selection, false)
     });
-    MriUpdate{images,slices,atlas_region:Some(region)}
+    let colored_rows = std::array::from_fn(|axis| region.and_then(|_| tour::colored_rows(&images[axis])));
+    MriUpdate { images, slices, atlas_region: region, colored_rows }
 }
 fn publish_dicom(chamber:usize,volume:&brain_viewer_core::cutaway::SliceVolume,bounds:[[f32;3];2],slices:slicing::Slices,mailbox:&Arc<Mutex<Mailbox>>) {
     let update=dicom_update_for(chamber,volume,bounds,slices);
@@ -517,7 +531,10 @@ async fn worker_async(
         }
         let atlas_tour=if chamber.chamber==1 {tour::Tour::load(&volume,bounds)?.slices(time)}else{None};
         let mut slices=c.slices.unwrap_or_else(||atlas_tour.map_or_else(||if chamber.chamber==classic::ORIGINAL {classic::slices(time)}else{slicing::animated_slices(tour::scene_time(chamber.chamber,time))},|(_,s)|s));
-        let precision=if chamber.chamber==1 {4096.}else{256.};
+        if chamber.chamber == classic::CHARM && c.slices.is_none() {
+            slices = tour::Tour::charm_slices(&volume, bounds, time)?;
+        }
+        let precision=if chamber.chamber==1 || chamber.chamber==classic::CHARM {4096.}else{256.};
         slices.positions=slices.positions.map(|p|(p*precision).round()/precision);
         chamber.censored=c.censored;
         chamber.frame_slices=Some(slices);
@@ -527,7 +544,7 @@ async fn worker_async(
         let key = (slices.key(), c.slices.is_some());
         if c.slices.is_some() && mri_key != Some(key) {
             let image=if chamber.chamber==1 {
-                brain_viewer_core::dicom_view::reslice_atlas_with_lines(&volume,bounds,slices.active,slices.cut(),brain_viewer_core::atlas::Atlas::embedded()?,0,false)
+                brain_viewer_core::dicom_view::reslice_selected_with_lines(&volume,bounds,slices.active,slices.cut(),brain_viewer_core::atlas::Atlas::embedded()?,brain_viewer_core::atlas::ALL_NO_BROAD_TISSUE,false)
             }else{brain_viewer_core::dicom_view::reslice_with_lines(&volume,bounds,slices.active,slices.cut(),false)};
             chamber.update_cap(&image,slices);
             mri_key=Some(key);
@@ -552,6 +569,7 @@ async fn worker_async(
             chamber.resize(c.size[0], c.size[1])?;
             chamber.render(time, c.yaw, c.pitch, c.zoom, c.cloud)?;
             let presentation = Presentation {
+                visible_atlas: chamber.visible_atlas,
                 chamber:chamber.chamber,physical_pieces:chamber.physical_piece_count(),
                 geometry: chamber.geometry(
                     slices,
@@ -593,11 +611,25 @@ async fn worker_async(
             {
                 // Publish the reslices with their completed GPU frame, rather
                 // than allowing the MRI clock to run ahead of slow readbacks.
-                let update_key=(presentation.chamber,presentation.slices.key());
+                let charm_phase = (presentation.chamber == classic::CHARM)
+                    .then(|| scene::chamber_cue(classic::CHARM, presentation.time).phase);
+                let update_key=(presentation.chamber,presentation.slices.key(),charm_phase,presentation.visible_atlas);
                 let update=if presented_mri_key!=Some(update_key) {
                     let slices=presentation.slices;
                     presented_mri_key=Some(update_key);
-                    Some(if presentation.chamber==1 {atlas_dicom_update(&volume,bounds,slices,brain_viewer_core::atlas::Atlas::embedded()?)}else{dicom_update_for(presentation.chamber,&volume,bounds,slices)})
+                    Some(if let Some(phase) = charm_phase {
+                        use brain_viewer_core::dicom_view::{reslice_atlas_with_lines, reslice_selected_with_lines};
+                        let atlas = brain_viewer_core::atlas::Atlas::charm_for(if phase == 2 { 2 } else { 0 })?;
+                        let images = std::array::from_fn(|axis| {
+                            if phase == 3 {
+                                reslice_atlas_with_lines(&volume, bounds, axis, slices.cut(), atlas, 0, false)
+                            } else {
+                                let id = if phase < 3 { phase + 1 } else { phase };
+                                reslice_selected_with_lines(&volume, bounds, axis, slices.cut(), atlas, id as u8, false)
+                            }
+                        });
+                        MriUpdate { images, slices, atlas_region: None, colored_rows: [None; 3] }
+                    } else if presentation.chamber==1 {atlas_dicom_update(&volume,bounds,slices,brain_viewer_core::atlas::Atlas::embedded()?,presentation.visible_atlas)}else{dicom_update_for(presentation.chamber,&volume,bounds,slices)})
                 } else {None};
                 let mut out = mailbox.lock().unwrap();
                 let sequence=frame.id.sequence;
@@ -627,6 +659,15 @@ async fn worker_async(
 impl Chamber {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let controls = Arc::new(Mutex::new(Controls::default()));
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+        if std::env::args_os().any(|arg| arg == "--charm") {
+            let mut c = controls.lock().unwrap();
+            c.enter_chamber(classic::CHARM);
+            if std::env::args_os().any(|arg| arg == "--skin") {
+                c.seek = Some(tour::phase_start(classic::CHARM, 1));
+                c.paused = true;
+            }
+        }
         let mailbox = Arc::new(Mutex::new(Mailbox::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let (c, m, s) = (controls.clone(), mailbox.clone(), stop.clone());
@@ -712,6 +753,7 @@ impl Chamber {
                             changed = true;
                             this.slices = update.slices;
                             this.mri_region=update.atlas_region;
+                            this.colored_rows=update.colored_rows;
                             for (axis, image) in update.images.into_iter().enumerate() {
                                 this.mri_sizes[axis] = [image.width, image.height];
                                 if let Some(old) = this.mri[axis].replace(render_image(
@@ -758,6 +800,7 @@ impl Chamber {
             mri: std::array::from_fn(|_| None),
             mri_sizes: [[0; 2]; 3],
             mri_region:None,
+            colored_rows: [None; 3],
             viewport_bounds: [0.; 4],
             chamber_label_bounds:[0.;4],
             mri_bounds: [[0.; 4]; 3],
@@ -832,7 +875,7 @@ mod gpu_tests {
     use super::{CpuFrame, Duration, Instant, scene};
     #[test]
     fn remote_scan_pause_and_boundary_follow_host() {
-        for id in 0..=super::classic::SUPERNOVA {
+        for id in 0..=super::classic::CHARM {
             let duration=super::tour::duration(id);
             assert_eq!(super::follow_position(11.,0.5,true,duration),11.);
             assert_eq!(super::follow_position(11.,0.5,false,duration),11.5);
@@ -840,14 +883,23 @@ mod gpu_tests {
         }
     }
     #[test]
-    fn atlas_dicom_color_and_label_follow_the_shared_point_and_clear_on_dave() {
+    fn atlas_dicom_colors_only_visible_meshes() {
         let (volume,bounds)=brain_viewer_core::reconstruction::dicom_preview().unwrap();
         let tour=super::tour::Tour::load(&volume,bounds).unwrap();let atlas=brain_viewer_core::atlas::Atlas::embedded().unwrap();
         for i in [0,1,21,70,140] {
             let (id,slices)=tour.slices(super::tour::START+i as f32*4.+2.).unwrap();
-            let update=super::atlas_dicom_update(&volume,bounds,slices,atlas);assert_eq!(update.atlas_region,Some(id));
-            let gray=super::dicom_update(&volume,bounds,slices);assert_eq!(gray.atlas_region,None);
-            for (image,plain) in update.images.iter().zip(gray.images.iter()) {
+            let update=super::atlas_dicom_update(&volume,bounds,slices,atlas,Some(id));assert_eq!(update.atlas_region,Some(id));
+            let gray=super::dicom_update_for(super::classic::ATLAS,&volume,bounds,slices);assert_eq!(gray.atlas_region,None);
+            let hidden = super::atlas_dicom_update(&volume,bounds,slices,atlas,None);
+            assert_eq!(hidden.atlas_region, None);
+            for (axis, (image,plain)) in update.images.iter().zip(gray.images.iter()).enumerate() {
+                assert_eq!(hidden.images[axis].rgba, plain.rgba);
+                assert!(plain.rgba.chunks_exact(4).all(|p| p[0]==p[1] && p[1]==p[2]));
+                assert!(update.colored_rows[axis].is_some());
+                let expected = brain_viewer_core::dicom_view::reslice_selected_with_lines(
+                    &volume, bounds, axis, slices.cut(), atlas, id, false);
+                assert!(expected.rgba.chunks_exact(4).any(|p| p[0]!=p[1] || p[1]!=p[2]), "missing region {id} on axis {axis}");
+                assert!(image.rgba == expected.rgba, "unexpected label on axis {axis}");
                 assert!(image.rgba.chunks_exact(4).zip(plain.rgba.chunks_exact(4)).any(|(a,b)|a!=b),"every plane through the selected point must be colored");
             }
         }
@@ -1057,8 +1109,87 @@ mod gpu_tests {
         image::save_buffer(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../inspection/chamber-01-persistent-floor.png"),&image.rgba,image.width,image.height,image::ColorType::Rgba8).unwrap();
     }
     #[test]
-    #[ignore = "requires a GPU adapter; restores the published original and switches all four chambers"]
-    fn scan_four_chambers_include_the_published_original() {
+    fn charm_catalog_matches_native_volume_and_timeline() {
+        use super::{classic, tour};
+        use brain_viewer_core::atlas::{Atlas, charm_labels};
+        let labels = charm_labels();
+        assert_eq!([labels[0].id, labels[1].id, labels[2].id], [Some(506), Some(511), None]);
+        let (volume, bounds) = brain_viewer_core::reconstruction::dicom_preview().unwrap();
+        for (index, item) in labels.iter().enumerate() {
+            let phase = if index < 3 { index } else { index + 1 };
+            let time = tour::phase_start(classic::CHARM, phase);
+            assert_eq!(scene::chamber_cue(classic::CHARM, time).phase, phase);
+            let atlas = Atlas::charm_for(index).unwrap();
+            let slices = tour::Tour::charm_slices(&volume, bounds, time).unwrap();
+            let at = |fraction: f32| tour::Tour::charm_slices(&volume, bounds, time + fraction * classic::CHARM_STEP).unwrap().positions;
+            let (low, high) = (at(0.75), at(0.25));
+            for axis in 0..3 {
+                let anchor = slices.positions[axis];
+                assert!(low[axis] <= anchor && anchor <= high[axis], "{}", item.name);
+                if index == 0 { assert!(high[axis] > low[axis]); }
+            }
+            assert_eq!(atlas.label_at_cut_intersection(&volume, bounds, slices.cut()), (index + 1) as u8, "{}", item.name);
+            assert_eq!(atlas.region((index + 1) as u8).unwrap().name, item.name);
+            assert!(item.voxels > 0);
+        }
+        assert_eq!(scene::chamber_cue(classic::CHARM, tour::duration(classic::CHARM)).phase, 0);
+        let eyes = Atlas::charm_mesh(0).unwrap();
+        let span = eyes.vertices.iter().map(|v| v.position[0].abs()).fold(0_f32, f32::max);
+        assert!(span > 0.25, "both eye globes should be preserved");
+    }
+
+    #[test]
+    #[ignore = "requires a GPU adapter; renders the three shortcuts and two catalog entries"]
+    fn charm_render_layers() {
+        use super::classic;
+        use nightshade_render::components::render_world::{MeshName, Visible};
+        let check_signs = |chamber: &scene::ChamberScene, visible: bool| {
+            for name in ["name-picture-text", "description-back", "description-text"] {
+                assert!(chamber.host.scene.scene_world.query_ref::<(&MeshName, &Visible)>().iter()
+                    .any(|(_, (n, v))| n.0 == name && v.0 == visible), "{name}");
+            }
+        };
+        let mut chamber = scene::ChamberScene::new(960, 640).unwrap();
+        chamber.select_chamber(classic::CHARM).unwrap();
+        for phase in 0..6 {
+            chamber.render(phase as f32 * classic::CHARM_STEP + 2., 0., 0., 1., false).unwrap();
+            let image = frame(&mut chamber);
+            let count = chamber.host.scene.scene_world.query_ref::<(&MeshName, &Visible)>().iter()
+                .filter(|(_, (n, v))| n.0.starts_with("charm-") && v.0).count();
+            assert_eq!(count, if phase == 3 { 3 } else { 1 });
+            check_signs(&chamber, true);
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../target/charm-{phase}.png"));
+            image::save_buffer(path, &image.rgba, image.width, image.height, image::ColorType::Rgba8).unwrap();
+        }
+        chamber.switch_chamber().unwrap();
+        assert_eq!(chamber.chamber, classic::ORIGINAL);
+        chamber.render(2., 0., 0., 1., false).unwrap();
+        let _ = frame(&mut chamber);
+        check_signs(&chamber, false);
+        let (volume, bounds) = brain_viewer_core::reconstruction::dicom_preview().unwrap();
+        let time = super::tour::START + 2.;
+        let (id, slices) = super::tour::Tour::load(&volume, bounds).unwrap().slices(time).unwrap();
+        chamber.set_slice_bounds(bounds);
+        chamber.select_chamber(classic::ATLAS).unwrap();
+        chamber.tour_region = Some(id);
+        chamber.frame_slices = Some(slices);
+        for _ in 0..2 {
+            chamber.render(time, 0., 0., 1., false).unwrap();
+            assert_eq!(chamber.visible_atlas, Some(id));
+            let _ = frame(&mut chamber);
+        }
+        chamber.render(time, 0., 0., 1., false).unwrap();
+        let image = frame(&mut chamber);
+        assert!(image.rgba.chunks_exact(4).any(|p| p[0] > 64), "empty Atlas frame");
+        check_signs(&chamber, true);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/atlas-sign.png");
+        image::save_buffer(path, &image.rgba, image.width, image.height, image::ColorType::Rgba8).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a GPU adapter; restores the published original and switches all five chambers"]
+    fn scan_five_chambers_include_the_published_original() {
         use nightshade_render::components::render_world::{MeshName,Transform,Visible};
         use super::classic;
         let mut chamber=scene::ChamberScene::new(800,600).unwrap();let count=chamber.fracture_count;
@@ -1077,6 +1208,7 @@ mod gpu_tests {
         chamber.switch_chamber().unwrap();assert_eq!(chamber.chamber,classic::DAVE);assert_eq!(super::tour::duration(chamber.chamber),120.);
         chamber.switch_chamber().unwrap();assert_eq!(chamber.chamber,classic::ATLAS);assert!(super::tour::duration(chamber.chamber)>600.);
         chamber.switch_chamber().unwrap();assert_eq!(chamber.chamber,classic::SUPERNOVA);assert_eq!(super::tour::duration(chamber.chamber),72.);
+        chamber.switch_chamber().unwrap();assert_eq!(chamber.chamber,classic::CHARM);
         chamber.switch_chamber().unwrap();assert_eq!(chamber.chamber,classic::ORIGINAL);
     }
     #[test]
@@ -1116,7 +1248,7 @@ mod gpu_tests {
                 image::save_buffer(path.join("atlas-name-picture-back-cloud.png"),&back.rgba,back.width,back.height,image::ColorType::Rgba8).unwrap();
                 assert!(chamber.host.scene.scene_world.query_ref::<(&MeshName,&Visible)>().iter().any(|(_, (n,v))|n.0=="name-picture-text" && v.0));
             }
-            let update=super::atlas_dicom_update(&volume,bounds,slices,atlas);assert_eq!(update.atlas_region,Some(id));
+            let update=super::atlas_dicom_update(&volume,bounds,slices,atlas,Some(id));assert_eq!(update.atlas_region,Some(id));
             for (axis,image) in update.images.iter().enumerate() {image::save_buffer(path.join(format!("atlas-tour-{id}-{axis}.png")),&image.rgba,image.width,image.height,image::ColorType::Rgba8).unwrap();}
         }
     }

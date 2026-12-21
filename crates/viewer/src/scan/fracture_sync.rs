@@ -50,6 +50,7 @@ impl Page {
             return false;
         }
         let valid = |r: Recipe, n: usize| match chamber {
+            super::classic::CHARM => self.completed == 0 && r.pieces == 0,
             super::classic::SUPERNOVA => r.pieces == 10 + 2 * n,
             // Original shares its current fracture count with Dave, whose
             // independent loop count may be higher.

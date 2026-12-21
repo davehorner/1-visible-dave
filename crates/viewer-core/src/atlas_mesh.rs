@@ -2,6 +2,14 @@
 use super::*;
 
 impl Atlas {
+    /// CHARM labels share the native DICOM grid and the atlas LPS transform.
+    pub fn charm_mesh(index: usize) -> Result<Mesh> {
+        let atlas = Self::charm_for(index)?;
+        ensure!(index < charm_labels().len(), "Unknown CHARM label");
+        let id = (index + 1) as u8;
+        atlas.mesh_matching_components(|i| atlas.labels[i] == id, atlas.color(id, 0), true)
+    }
+
     pub fn region_mesh(&self, id: u8) -> Result<Mesh> {
         ensure!(
             id != 0 && self.region(id).is_some(),
@@ -73,6 +81,10 @@ impl Atlas {
         }
     }
     fn mesh_matching(&self, contains: impl Fn(usize) -> bool, color: [f32; 3]) -> Result<Mesh> {
+        self.mesh_matching_components(contains, color, false)
+    }
+
+    fn mesh_matching_components(&self, contains: impl Fn(usize) -> bool, color: [f32; 3], keep_all: bool) -> Result<Mesh> {
         let [nx, ny, nz] = self.meta.dims;
         let mut lo = [usize::MAX; 3];
         let mut hi = [0; 3];
@@ -88,7 +100,7 @@ impl Atlas {
                 }
             }
         }
-        self.mesh_in_bounds(contains,color,lo,hi)
+        self.mesh_in_bounds(contains,color,lo,hi,keep_all)
     }
     /// Extract several registered labels with a single pass for their bounds.
     pub fn region_meshes(&self,ids:&[u8])->Result<Vec<(u8,Mesh)>> {
@@ -100,9 +112,9 @@ impl Atlas {
             let id=self.labels[x+nx*(y+ny*z)] as usize;
             if selected[id] {for (axis,p) in [x,y,z].into_iter().enumerate() {low[id][axis]=low[id][axis].min(p);high[id][axis]=high[id][axis].max(p);}}
         }}}
-        ids.iter().map(|&id|self.mesh_in_bounds(|i|self.labels[i]==id,self.region(id).unwrap().color.map(|c|c as f32/255.),low[id as usize],high[id as usize]).map(|mesh|(id,mesh))).collect()
+        ids.iter().map(|&id|self.mesh_in_bounds(|i|self.labels[i]==id,self.region(id).unwrap().color.map(|c|c as f32/255.),low[id as usize],high[id as usize],false).map(|mesh|(id,mesh))).collect()
     }
-    fn mesh_in_bounds(&self,contains:impl Fn(usize)->bool,color:[f32;3],lo:[usize;3],hi:[usize;3])->Result<Mesh> {
+    fn mesh_in_bounds(&self,contains:impl Fn(usize)->bool,color:[f32;3],lo:[usize;3],hi:[usize;3],keep_all:bool)->Result<Mesh> {
         let [nx,ny,_]=self.meta.dims;
         ensure!(
             lo[0] != usize::MAX,
@@ -151,10 +163,11 @@ impl Atlas {
                 .to_array()
             })
             .collect();
-        // One printable connected structure; isolated registration speckles are omitted.
-        let mut mesh = Mesh::from_geometry(
+        // CHARM masks can contain paired or disconnected structures such as both eyes.
+        let mut mesh = Mesh::from_geometry_components(
             points,
             surface.indices.into_iter().map(|i| i as u32).collect(),
+            keep_all,
         )?;
         for v in &mut mesh.vertices {
             v.color = color;

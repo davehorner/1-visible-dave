@@ -6,6 +6,20 @@ use serde::Deserialize;
 use std::{io::Read, sync::OnceLock};
 #[path="atlas_mesh.rs"]
 mod atlas_mesh;
+
+#[derive(Deserialize)]
+pub struct CharmLabel {
+    pub id: Option<u16>,
+    pub name: String,
+    pub color: [u8; 3],
+    pub voxels: usize,
+}
+
+pub fn charm_labels() -> &'static [CharmLabel] {
+    static LABELS: OnceLock<Vec<CharmLabel>> = OnceLock::new();
+    LABELS.get_or_init(|| serde_json::from_str(include_str!("../../../assets/charm.json"))
+        .expect("embedded CHARM catalog"))
+}
 /// Sentinel for the combined tour/export, distinct from unassigned label zero.
 pub const ALL_TOUR_STRUCTURES:u8=255;
 /// Combined selection excluding the six broad tissue classes; tiny named labels remain.
@@ -64,24 +78,56 @@ impl Atlas {
         include_bytes!("../../../assets/atlas/brain-mask.nii.gz")
     }
     pub fn embedded() -> Result<&'static Self> {
-        ATLAS.get_or_init(|| Self::load().map_err(|e| format!("{e:#}")))
+        ATLAS.get_or_init(|| Self::load(false, false).map_err(|e| format!("{e:#}")))
             .as_ref().map_err(|e| anyhow::anyhow!(e.clone()))
     }
-    fn load() -> Result<Self> {
-        let meta: Metadata = serde_json::from_str(include_str!("../../../assets/atlas/regions.json"))?;
+    pub fn charm() -> Result<&'static Self> {
+        static CHARM: OnceLock<Result<Atlas, String>> = OnceLock::new();
+        CHARM.get_or_init(|| Self::load(true, false).map_err(|e| format!("{e:#}")))
+            .as_ref().map_err(|e| anyhow::anyhow!(e.clone()))
+    }
+    /// Only the superficial estimate needs the split fat codes.
+    pub fn charm_for(index: usize) -> Result<&'static Self> {
+        if index != 2 { return Self::charm(); }
+        static SPLIT: OnceLock<Result<Atlas, String>> = OnceLock::new();
+        SPLIT.get_or_init(|| Self::load(true, true).map_err(|e| format!("{e:#}")))
+            .as_ref().map_err(|e| anyhow::anyhow!(e.clone()))
+    }
+    fn load(charm: bool, split_fat: bool) -> Result<Self> {
+        let mut meta: Metadata = serde_json::from_str(include_str!("../../../assets/atlas/regions.json"))?;
+        let compressed = if charm {
+            meta.regions.truncate(1);
+            for (index, item) in charm_labels().iter().enumerate() {
+                let color = match item.id {
+                    Some(506) => [89, 212, 255],
+                    Some(511) => [209, 107, 71],
+                    Some(525) => [255, 171, 31],
+                    _ => item.color,
+                };
+                meta.regions.push(Region { id: (index + 1) as u8, name: item.name.clone(), color });
+            }
+            include_bytes!("../../../assets/charm.bin.gz").as_slice()
+        } else {
+            include_bytes!("../../../assets/atlas/labels.bin.gz").as_slice()
+        };
         ensure!(meta.dims == [256, 256, 124], "Atlas grid differs from the embedded MRI");
         ensure!(meta.regions.len() <= 256 && meta.regions.iter().enumerate().all(|(i,r)| i == r.id as usize), "Invalid atlas lookup table");
         let count = meta.dims.iter().product::<usize>();
         let mut labels = Vec::with_capacity(count);
-        flate2::read::GzDecoder::new(include_bytes!("../../../assets/atlas/labels.bin.gz").as_slice())
+        flate2::read::GzDecoder::new(compressed)
             .take(count as u64 + 1).read_to_end(&mut labels)?;
         ensure!(labels.len() == count && labels.iter().all(|&id| (id as usize) < meta.regions.len()), "Invalid atlas labels");
+        if charm && !split_fat {
+            for id in &mut labels {
+                if *id == 3 { *id = 4; }
+            }
+        }
         let packed_count=count.div_ceil(8);
         let mut brain_support=Vec::with_capacity(packed_count);
         flate2::read::GzDecoder::new(include_bytes!("../../../assets/atlas/brain-mask.bits.gz").as_slice())
             .take(packed_count as u64+1).read_to_end(&mut brain_support)?;
         ensure!(brain_support.len()==packed_count,"Invalid native brain support mask");
-        ensure!(labels.iter().enumerate().all(|(i,&id)|id==0 || brain_support[i/8]&(1<<(i%8))!=0),"Region outside native brain support");
+        ensure!(charm || labels.iter().enumerate().all(|(i,&id)|id==0 || brain_support[i/8]&(1<<(i%8))!=0),"Region outside native brain support");
         Ok(Self { meta, labels, brain_support })
     }
     pub fn brain_contains(&self,x:usize,y:usize,z:usize)->bool {
@@ -133,6 +179,11 @@ impl Atlas {
     /// Interior anchor for each region, registered to the reslice sampler.
     /// Nearest labeled voxel to the centroid also supports concave/tiny labels.
     pub fn region_slice_points(&self,volume:&SliceVolume,ids:&[u8])->Result<Vec<[f32;3]>> {
+        Ok(self.region_slice_ranges(volume, ids)?.into_iter().map(|range| range[1]).collect())
+    }
+
+    /// World-space minima, interior anchor and maxima of the labeled voxel centers.
+    pub fn region_slice_ranges(&self, volume: &SliceVolume, ids: &[u8]) -> Result<Vec<[[f32; 3]; 3]>> {
         let mut selected=[false;256];for &id in ids {ensure!(id>0 && self.region(id).is_some(),"Unknown atlas region {id}");selected[id as usize]=true;}
         let mut sums=[[0f64;3];256];let mut counts=[0usize;256];
         let [nx,ny,_]=self.meta.dims;
@@ -140,19 +191,28 @@ impl Atlas {
         for (i,&id) in self.labels.iter().enumerate() {if selected[id as usize] {
             let p=voxel(i);counts[id as usize]+=1;for axis in 0..3 {sums[id as usize][axis]+=p[axis] as f64;}
         }}
-        let mut nearest=[[0.;3];256];let mut distances=[f32::INFINITY;256];
-        for (i,&id) in self.labels.iter().enumerate() {if selected[id as usize] {
-            let id=id as usize;let p=voxel(i);
-            let distance=(0..3).map(|axis|(p[axis]- (sums[id][axis]/counts[id] as f64) as f32).powi(2)).sum::<f32>();
-            if distance<distances[id] {distances[id]=distance;nearest[id]=p;}
-        }}
         let r=volume.world_to_texture;
         let inverse=glam::Mat4::from_cols_array_2d(&[r[0],r[1],r[2],[0.,0.,0.,1.]]).transpose().inverse();
         ensure!(inverse.is_finite(),"Invalid registered MRI transform");
+        let world = |p: [f32; 3]| {
+            let uv = std::array::from_fn(|axis| p[axis] / self.meta.dims[axis] as f32 + 0.5 / volume.dims[axis] as f32);
+            inverse.transform_point3(Vec3::from_array(uv))
+        };
+        let mut low = [Vec3::splat(f32::INFINITY); 256];
+        let mut high = [Vec3::splat(f32::NEG_INFINITY); 256];
+        let mut nearest=[[0.;3];256];let mut distances=[f32::INFINITY;256];
+        for (i,&id) in self.labels.iter().enumerate() {if selected[id as usize] {
+            let id=id as usize;let p=voxel(i);
+            let position = world(p);
+            low[id] = low[id].min(position);
+            high[id] = high[id].max(position);
+            let distance=(0..3).map(|axis|(p[axis]- (sums[id][axis]/counts[id] as f64) as f32).powi(2)).sum::<f32>();
+            if distance<distances[id] {distances[id]=distance;nearest[id]=p;}
+        }}
         ids.iter().map(|&id| {
             ensure!(counts[id as usize]>0,"Atlas region {id} is empty");
-            let uv=std::array::from_fn::<_,3,_>(|axis|nearest[id as usize][axis]/self.meta.dims[axis] as f32+0.5/volume.dims[axis] as f32);
-            Ok(inverse.transform_point3(Vec3::from_array(uv)).to_array())
+            let i = id as usize;
+            Ok([low[i].to_array(), world(nearest[i]).to_array(), high[i].to_array()])
         }).collect()
     }
     pub fn slice_labels(&self, dims: [u32;3]) -> Vec<u8> {

@@ -2275,25 +2275,18 @@ impl Viewer {
 
 }
 impl Viewer {
-    fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>, safe: (f32, f32, f32, f32)) -> Div {
         #[cfg(all(feature="pd-editor",not(target_family="wasm")))]
         self.poll_pd_audit(window,cx);
         #[cfg(target_family="wasm")]
         crate::web_recovery::viewer_started();
-        #[cfg(target_os = "android")]
-        let safe = gpui_mobile::android::jni::platform()
-            .and_then(|platform| platform.primary_window())
-            .map(|win| { let s=win.safe_area_insets_logical(); (s.top,s.right,s.bottom,s.left) })
-            .unwrap_or((0.,0.,0.,0.));
-        #[cfg(not(target_os = "android"))]
-        let safe = (0.,0.,0.,0.);
         #[cfg(all(feature="pd-editor",feature="scan"))]
         gpui_pd::set_active(self.pd_mode && self.scan.is_none() && self.atlas_printer.is_none());
         #[cfg(feature="scan")]
         if let Some(printer)=self.atlas_printer.clone() {
             crate::touch::set_scene_input_enabled(false);
             return div().size_full().flex().flex_col().bg(rgb(0x080b0d))
-                .child(self.button("leave-atlas-printer","← Atlas viewer",false).on_click(cx.listener(|this,_,_,cx| {this.atlas_printer=None;cx.notify();})))
+                .child(self.button("leave-atlas-printer","← Anatomy viewer",false).on_click(cx.listener(|this,_,_,cx| {this.atlas_printer=None;cx.notify();})))
                 .child(div().flex_1().min_h_0().child(printer));
         }
         #[cfg(feature="scan")]
@@ -2808,7 +2801,25 @@ impl Render for Viewer {
                 self.follow_pd(frame,clock.host_ms-at);
             }
         }
-        let content=self.render_content(window,cx);
+        #[cfg(target_os = "android")]
+        let safe = gpui_mobile::android::jni::platform()
+            .and_then(|platform| platform.primary_window())
+            .map(|win| { let s=win.safe_area_insets_logical(); (s.top,s.right,s.bottom,s.left) })
+            .unwrap_or_default();
+        #[cfg(target_os = "windows")]
+        let safe = if window.is_maximized() && !window.is_fullscreen() {
+            window.display(cx).map(|display| {
+                let bottom = taskbar_inset(
+                    display.bounds().bottom().into(),
+                    display.visible_bounds().bottom().into(),
+                    window.bounds().bottom().into(),
+                );
+                (0., 0., bottom, 0.)
+            }).unwrap_or_default()
+        } else { Default::default() };
+        #[cfg(not(any(target_os = "windows", target_os = "android")))]
+        let safe = (0., 0., 0., 0.);
+        let content=self.render_content(window,cx,safe);
         let content=div().relative().size_full().child(content).when(self.ble_dialog,|view|view.child(self.ble_dialog(cx)));
         #[cfg(feature="pd-editor")]
         let content=self.with_vu_overlay(content,window,cx);
@@ -2816,18 +2827,36 @@ impl Render for Viewer {
         // Apply system bars to every view, including Music/Pd's early returns.
         // Layout supplies absolute hit-test bounds, so touch coordinates stay in
         // window space and must not have the insets subtracted a second time.
-        #[cfg(target_os="android")]
-        {
-            let safe=gpui_mobile::android::jni::platform()
-                .and_then(|platform|platform.primary_window())
-                .map(|window|window.safe_area_insets_logical())
-                .unwrap_or_default();
+        if safe != (0., 0., 0., 0.) {
             div().size_full().bg(rgb(0x0c1422))
-                .pt(px(safe.top)).pr(px(safe.right)).pb(px(safe.bottom)).pl(px(safe.left))
+                .pt(px(safe.0)).pr(px(safe.1)).pb(px(safe.2)).pl(px(safe.3))
                 .child(content)
-        }
-        #[cfg(not(target_os="android"))]
-        {content}
+        } else { content }
+    }
+}
+
+// GPUI reports logical screen coordinates. An auto-hidden taskbar leaves
+// almost the whole monitor in the work area, then covers the bottom row.
+#[cfg(any(target_os = "windows", test))]
+fn taskbar_inset(screen_bottom: f32, work_bottom: f32, client_bottom: f32) -> f32 {
+    let usable_bottom = if screen_bottom - work_bottom <= 2. {
+        screen_bottom - 48.
+    } else {
+        work_bottom
+    };
+    (client_bottom - usable_bottom).max(0.).ceil()
+}
+
+#[cfg(test)]
+mod taskbar_tests {
+    use super::taskbar_inset;
+
+    #[test]
+    fn maximized_taskbar_clearance() {
+        assert_eq!(taskbar_inset(1080., 1032., 1032.), 0.);
+        assert_eq!(taskbar_inset(1080., 1016., 1080.), 64.);
+        assert_eq!(taskbar_inset(1080., 1078., 1078.), 46.);
+        assert_eq!(taskbar_inset(0., 0., 0.), 48.);
     }
 }
 

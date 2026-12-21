@@ -2,6 +2,12 @@ use super::*;
 use brain_viewer_core::atlas::Atlas;
 impl Viewer {
     #[cfg(feature="scan")]
+    pub(crate) fn open_charm_printer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.atlas_printer = Some(cx.new(|cx| crate::scan::printer::Printer::charm(0, window, cx)));
+        cx.notify();
+    }
+
+    #[cfg(feature="scan")]
     pub(super) fn open_atlas_printer(&mut self, selection: u8, window: &mut Window, cx: &mut Context<Self>) {
         use brain_viewer_core::atlas::{TOUR_REGIONS,tour_selection_contains};
         let ids=TOUR_REGIONS.into_iter().filter(|&id|tour_selection_contains(selection,id)).collect();
