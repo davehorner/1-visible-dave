@@ -46,6 +46,10 @@ Launch with `visible-dave --scan` or `visible-dave '?scan'`. See the
 [chamber guide](docs/scanning-chamber.md) for controls, local dependency
 setup, and renderer inspection. Scan and Printer run on desktop, web, and Android.
 
+[Chamber 05 / CHARM](docs/charm.md) follows Supernova. Explore the eyes, skin
+and subcutaneous fat individually or side by side. **All labels** opens the
+full local segmentation catalog with linked MRI overlays.
+
 The compact scan monitor links transverse, sagittal, and coronal MRI to draggable
 scanner heads. **Printer** prepares the current fractured/split surfaces for a
 custom bed, with skin wall thickness, part rotation, multiple plates, nine-head

@@ -1,5 +1,25 @@
 # Print-bed preparation
 
+Open `?printer` or run `visible-dave --printer` to start with the CHARM eyes on the bed.
+Chamber 05's **Printer** button starts with the current label, or the three primary
+layers when **Compare** is active. The CHARM tab offers all 54 native labels and
+the separate subcutaneous fat estimate. **All native** skips that estimate because
+the complete Fat label includes it. Use **Separate** to print both fat options.
+
+Select labels by name or ID, assign heads, and choose **Apply & arrange**.
+**Together** retains the registered positions. **Separate** packs each label independently.
+
+For a CHARM-only assembly in **Together**, choose one cut or leave both unchecked.
+**Split in half** separates left and right near the midpoint of the eyes.
+**Split at cranium** makes a horizontal cap about 5 mm above the tops of the eyes
+at full scale. Both cuts use the eye landmarks even if Eyes is unselected.
+Choose layers that extend to both sides of the plane. Each side keeps its tissue
+positions and print heads, with the cut face initially on the bed.
+
+**3MF plate** saves the selected plate. **Export set** includes individual part STLs,
+plate STLs, 3MF plates and a manifest. Review thin walls and disconnected islands
+in a slicer before printing. Small MRI labels may be below nozzle resolution.
+
 In the Scan chamber on desktop, web, or Android, choose **Printer** to capture the current fracture
 pattern, skull halves, brain, and any active slice cut. The demo pauses while you
 prepare the print set. Returning to the chamber preserves that inspection state.

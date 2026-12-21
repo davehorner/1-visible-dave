@@ -100,7 +100,14 @@ pub fn open_window(cx: &mut App) {
                     .and_then(|w| w.location().search().ok())
                     .is_some_and(|query| query.is_empty() || query.trim_start_matches('?')
                         .split('&').any(|flag| flag.split('=').next() == Some("demo")));
+                #[cfg(feature = "scan")]
+                let printer = printer_start_requested();
                 let viewer = cx.new(ui::Viewer::new);
+                #[cfg(feature = "scan")]
+                if printer {
+                    viewer.update(cx, |view, cx| view.open_charm_printer(window, cx));
+                    return viewer;
+                }
                 #[cfg(target_family = "wasm")]
                 if auto_demo {
                     viewer.update(cx, |view, cx| view.start_demo(window, cx));
@@ -140,12 +147,35 @@ pub fn open_window(cx: &mut App) {
 
 #[cfg(all(feature="scripting",not(any(target_family="wasm",target_os="android"))))]
 fn desktop_starts_demo(args:&[String])->bool {
-    if crate::scan_requested(args) || args.iter().any(|arg|matches!(arg.as_str(),"--tour"|"--editor"|"--script"|"--music"|"--pd")) {return false;}
+    if crate::printer_requested(args) || crate::scan_requested(args) || args.iter().any(|arg|matches!(arg.as_str(),"--tour"|"--editor"|"--script"|"--music"|"--pd")) {return false;}
     args.iter().any(|arg|arg=="--demo") || !args.iter().any(|arg|matches!(arg.as_str(),
         "--all"|"--scene"|"--brain"|"--skin"|"--skull"|"--mask"|"--experimental-skull"|"--cutaway-view"|"--dicom-view"|"--exploded-view"))
 }
 
-/// Desktop accepts the same query selector as the planned web view, or --scan.
+/// Desktop and web share the standalone printer query selector.
+pub fn printer_requested(args: &[String]) -> bool {
+    args.iter().skip(1).any(|arg| arg == "--printer" ||
+        arg.split('#').next().unwrap_or("").split_once('?').is_some_and(|(_, query)|
+            query.split('&').any(|part| part.split('=').next() == Some("printer"))))
+}
+
+#[cfg(feature = "scan")]
+fn printer_start_requested() -> bool {
+    #[cfg(target_family = "wasm")]
+    { printer_requested(&[String::new(), web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default()]) }
+    #[cfg(not(target_family = "wasm"))]
+    { printer_requested(&std::env::args().collect::<Vec<_>>()) }
+}
+
+#[test]
+fn printer_query_flags() {
+    for (arg, expected) in [("?printer", true), ("--printer", true),
+        ("https://example.test/?x=2&printer=1#view", true),
+        ("?printers", false), ("?view=printer", false), ("#?printer", false)] {
+        assert_eq!(printer_requested(&["app".into(), arg.into()]), expected);
+    }
+}
+
 pub fn scan_requested(args: &[String]) -> bool {
     args.iter().skip(1).any(|arg| arg == "--scan" || arg.split_once('?').is_some_and(|(_, query)|
         query.split('#').next().unwrap_or("").split('&').any(|part| part.split('=').next() == Some("scan"))))

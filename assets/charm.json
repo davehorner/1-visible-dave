@@ -1,0 +1,552 @@
+[
+  {
+    "id": 506,
+    "name": "Eyes",
+    "color": [
+      230,
+      189,
+      66
+    ],
+    "voxels": 11423
+  },
+  {
+    "id": 511,
+    "name": "Skin",
+    "color": [
+      190,
+      156,
+      120
+    ],
+    "voxels": 196643
+  },
+  {
+    "id": null,
+    "name": "Subcutaneous fat estimate",
+    "color": [
+      255,
+      171,
+      31
+    ],
+    "voxels": 345580
+  },
+  {
+    "id": 525,
+    "name": "Fat",
+    "color": [
+      255,
+      235,
+      205
+    ],
+    "voxels": 532626
+  },
+  {
+    "id": 14,
+    "name": "3rd Ventricle",
+    "color": [
+      204,
+      182,
+      142
+    ],
+    "voxels": 988
+  },
+  {
+    "id": 15,
+    "name": "4th Ventricle",
+    "color": [
+      42,
+      204,
+      164
+    ],
+    "voxels": 1798
+  },
+  {
+    "id": 501,
+    "name": "Air Internal",
+    "color": [
+      0,
+      0,
+      0
+    ],
+    "voxels": 99810
+  },
+  {
+    "id": 502,
+    "name": "Artery",
+    "color": [
+      204,
+      0,
+      0
+    ],
+    "voxels": 8436
+  },
+  {
+    "id": 516,
+    "name": "Bone Cancellous",
+    "color": [
+      237,
+      199,
+      154
+    ],
+    "voxels": 113360
+  },
+  {
+    "id": 515,
+    "name": "Bone Cortical",
+    "color": [
+      238,
+      215,
+      150
+    ],
+    "voxels": 569786
+  },
+  {
+    "id": 16,
+    "name": "Brain Stem",
+    "color": [
+      119,
+      159,
+      176
+    ],
+    "voxels": 16611
+  },
+  {
+    "id": 520,
+    "name": "Cortical CSF",
+    "color": [
+      120,
+      133,
+      217
+    ],
+    "voxels": 203479
+  },
+  {
+    "id": 26,
+    "name": "Left Accumbens area",
+    "color": [
+      255,
+      165,
+      0
+    ],
+    "voxels": 617
+  },
+  {
+    "id": 18,
+    "name": "Left Amygdala",
+    "color": [
+      103,
+      255,
+      255
+    ],
+    "voxels": 1446
+  },
+  {
+    "id": 11,
+    "name": "Left Caudate",
+    "color": [
+      122,
+      186,
+      220
+    ],
+    "voxels": 3239
+  },
+  {
+    "id": 8,
+    "name": "Left Cerebellum Cortex",
+    "color": [
+      230,
+      148,
+      34
+    ],
+    "voxels": 43659
+  },
+  {
+    "id": 7,
+    "name": "Left Cerebellum White Matter",
+    "color": [
+      220,
+      248,
+      164
+    ],
+    "voxels": 12710
+  },
+  {
+    "id": 3,
+    "name": "Left Cerebral Cortex",
+    "color": [
+      205,
+      62,
+      78
+    ],
+    "voxels": 238362
+  },
+  {
+    "id": 2,
+    "name": "Left Cerebral White Matter",
+    "color": [
+      245,
+      245,
+      245
+    ],
+    "voxels": 194663
+  },
+  {
+    "id": 17,
+    "name": "Left Hippocampus",
+    "color": [
+      220,
+      216,
+      20
+    ],
+    "voxels": 3824
+  },
+  {
+    "id": 5,
+    "name": "Left Inf Lat Vent",
+    "color": [
+      196,
+      58,
+      250
+    ],
+    "voxels": 256
+  },
+  {
+    "id": 4,
+    "name": "Left Lateral Ventricle",
+    "color": [
+      120,
+      18,
+      134
+    ],
+    "voxels": 5696
+  },
+  {
+    "id": 13,
+    "name": "Left Pallidum",
+    "color": [
+      12,
+      48,
+      255
+    ],
+    "voxels": 1863
+  },
+  {
+    "id": 12,
+    "name": "Left Putamen",
+    "color": [
+      236,
+      13,
+      176
+    ],
+    "voxels": 5044
+  },
+  {
+    "id": 10,
+    "name": "Left Thalamus Proper",
+    "color": [
+      0,
+      118,
+      14
+    ],
+    "voxels": 5157
+  },
+  {
+    "id": 28,
+    "name": "Left VentralDC",
+    "color": [
+      165,
+      42,
+      42
+    ],
+    "voxels": 3377
+  },
+  {
+    "id": 31,
+    "name": "Left choroid plexus",
+    "color": [
+      0,
+      200,
+      200
+    ],
+    "voxels": 152
+  },
+  {
+    "id": 29,
+    "name": "Left undetermined",
+    "color": [
+      135,
+      206,
+      235
+    ],
+    "voxels": 5
+  },
+  {
+    "id": 30,
+    "name": "Left vessel",
+    "color": [
+      160,
+      32,
+      240
+    ],
+    "voxels": 32
+  },
+  {
+    "id": 509,
+    "name": "Mucosa",
+    "color": [
+      255,
+      160,
+      188
+    ],
+    "voxels": 27167
+  },
+  {
+    "id": 85,
+    "name": "Optic Chiasm",
+    "color": [
+      234,
+      169,
+      30
+    ],
+    "voxels": 86
+  },
+  {
+    "id": 530,
+    "name": "Optic Nerve",
+    "color": [
+      0,
+      191,
+      122
+    ],
+    "voxels": 929
+  },
+  {
+    "id": 507,
+    "name": "Other Tissues",
+    "color": [
+      250,
+      250,
+      51
+    ],
+    "voxels": 996555
+  },
+  {
+    "id": 508,
+    "name": "Rectus Muscles",
+    "color": [
+      190,
+      50,
+      73
+    ],
+    "voxels": 3299
+  },
+  {
+    "id": 58,
+    "name": "Right Accumbens area",
+    "color": [
+      255,
+      165,
+      0
+    ],
+    "voxels": 459
+  },
+  {
+    "id": 54,
+    "name": "Right Amygdala",
+    "color": [
+      103,
+      255,
+      255
+    ],
+    "voxels": 1461
+  },
+  {
+    "id": 50,
+    "name": "Right Caudate",
+    "color": [
+      122,
+      186,
+      220
+    ],
+    "voxels": 3425
+  },
+  {
+    "id": 47,
+    "name": "Right Cerebellum Cortex",
+    "color": [
+      230,
+      148,
+      34
+    ],
+    "voxels": 43182
+  },
+  {
+    "id": 46,
+    "name": "Right Cerebellum White Matter",
+    "color": [
+      220,
+      248,
+      164
+    ],
+    "voxels": 12513
+  },
+  {
+    "id": 42,
+    "name": "Right Cerebral Cortex",
+    "color": [
+      205,
+      62,
+      78
+    ],
+    "voxels": 239306
+  },
+  {
+    "id": 41,
+    "name": "Right Cerebral White Matter",
+    "color": [
+      0,
+      225,
+      0
+    ],
+    "voxels": 196754
+  },
+  {
+    "id": 53,
+    "name": "Right Hippocampus",
+    "color": [
+      220,
+      216,
+      20
+    ],
+    "voxels": 3745
+  },
+  {
+    "id": 44,
+    "name": "Right Inf Lat Vent",
+    "color": [
+      196,
+      58,
+      250
+    ],
+    "voxels": 280
+  },
+  {
+    "id": 43,
+    "name": "Right Lateral Ventricle",
+    "color": [
+      120,
+      18,
+      134
+    ],
+    "voxels": 4295
+  },
+  {
+    "id": 52,
+    "name": "Right Pallidum",
+    "color": [
+      13,
+      48,
+      255
+    ],
+    "voxels": 1934
+  },
+  {
+    "id": 51,
+    "name": "Right Putamen",
+    "color": [
+      236,
+      13,
+      176
+    ],
+    "voxels": 4777
+  },
+  {
+    "id": 49,
+    "name": "Right Thalamus Proper",
+    "color": [
+      0,
+      118,
+      14
+    ],
+    "voxels": 5309
+  },
+  {
+    "id": 60,
+    "name": "Right VentralDC",
+    "color": [
+      165,
+      42,
+      42
+    ],
+    "voxels": 3249
+  },
+  {
+    "id": 63,
+    "name": "Right choroid plexus",
+    "color": [
+      0,
+      200,
+      221
+    ],
+    "voxels": 170
+  },
+  {
+    "id": 62,
+    "name": "Right vessel",
+    "color": [
+      160,
+      32,
+      240
+    ],
+    "voxels": 46
+  },
+  {
+    "id": 512,
+    "name": "Spinal Cord",
+    "color": [
+      0,
+      187,
+      169
+    ],
+    "voxels": 4647
+  },
+  {
+    "id": 24,
+    "name": "Sub CSF",
+    "color": [
+      60,
+      60,
+      60
+    ],
+    "voxels": 965
+  },
+  {
+    "id": 514,
+    "name": "Vein",
+    "color": [
+      0,
+      84,
+      255
+    ],
+    "voxels": 33570
+  },
+  {
+    "id": 77,
+    "name": "WM hypointensities",
+    "color": [
+      200,
+      70,
+      255
+    ],
+    "voxels": 621
+  },
+  {
+    "id": 80,
+    "name": "non WM hypointensities",
+    "color": [
+      164,
+      108,
+      226
+    ],
+    "voxels": 10
+  }
+]

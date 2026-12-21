@@ -41,6 +41,12 @@ pub fn cue(time:f32)->Cue {
         fall:((time-78.)/14.).clamp(0.,1.),cutaway:phase==6}
 }
 pub fn chamber_cue(chamber:usize,time:f32)->Cue {
+    if chamber == super::classic::CHARM {
+        let time = time.rem_euclid(super::tour::duration(chamber));
+        return Cue { time, phase: (time / super::classic::CHARM_STEP) as usize,
+            scan: 0., cloud: false, brain: false, skull: false, skin: false,
+            fall: 0., cutaway: false };
+    }
     if chamber==super::classic::SUPERNOVA {
         let time=super::supernova::time(time);let phase=super::supernova::phase(time);
         return Cue{time,phase,scan:(time/12.).clamp(0.,1.),cloud:phase==1,brain:phase>=2,skull:phase>=2,skin:phase>=2,fall:super::supernova::progress(time),cutaway:false};
@@ -98,7 +104,9 @@ struct SupernovaFall {
 }
 pub struct ChamberScene {
     epoch:u64,
-    history:[std::sync::Arc<Vec<Recipe>>;4],
+    charm_loaded: bool,
+    charm_detail: Option<usize>,
+    history:[std::sync::Arc<Vec<Recipe>>;5],
     pub(super) following:bool,
     pub host: SceneHost,
     pub ring: ReadbackRing,
@@ -129,8 +137,9 @@ pub struct ChamberScene {
     pub inspection: Option<super::slicing::Slices>,
     pub frame_slices:Option<super::slicing::Slices>,
     pub tour_region:Option<u8>,
+    pub visible_atlas: Option<u8>,
     pub label_region:Option<u8>,
-    wall_name:Option<u8>,
+    wall_name:Option<(usize, &'static str)>,
     original_fall:Option<OriginalFall>,
     original_brain_material:u32,
     supernova:Option<SupernovaFall>,
@@ -382,10 +391,16 @@ impl ChamberScene {
             insert(&mut scene,&format!("censored-picture-{i}-text"),super::name_picture::censored_mesh(i),censored_white,glm::Mat4::identity());
         }
         let original_brain_material=material(&mut scene,[1.;3],0.,0.025);
-        let name_back=single_sided_material(&mut scene,[0.018,0.03,0.04],0.15,0.15);
+        let name_back=single_sided_material(&mut scene,[0.012,0.026,0.034],0.,0.1);
         let name_ink=single_sided_material(&mut scene,[1.;3],0.,0.9);
         box_mesh(&mut scene,"name-picture-back",name_back,super::name_picture::CENTER,super::name_picture::SIZE);
-        insert(&mut scene,"name-picture-text",super::name_picture::mesh("Atlas tour"),name_ink,glm::Mat4::identity());
+        insert(&mut scene,"name-picture-text",super::name_picture::mesh("Atlas tour", super::classic::ATLAS),name_ink,glm::Mat4::identity());
+        // The wall videos extend from x=-3.8 to x=3.8 and end at y=1.9875.
+        box_mesh(&mut scene, "description-back", name_back,
+            super::name_picture::DESCRIPTION_CENTER, super::name_picture::DESCRIPTION_SIZE);
+        box_mesh(&mut scene, "description-rule", name_ink, [0., 1.89, -3.77], [7.6, 0.025, 0.06]);
+        insert(&mut scene, "description-text", super::name_picture::sentence_mesh(super::name_picture::description("Atlas tour").unwrap()),
+            name_ink, glm::Mat4::identity());
         let [x,y,z]=super::name_picture::CENTER;
         for (name,position,scale) in [
             ("top",[x,y+0.4,z],[3.94,0.06,0.09]),("bottom",[x,y-0.4,z],[3.94,0.06,0.09]),
@@ -730,7 +745,7 @@ impl ChamberScene {
             ring,
             points,
             triangles: anatomy.indices.len() / 3,
-            epoch:seed,history:Default::default(),following:false,
+            charm_loaded:false,charm_detail:None,epoch:seed,history:Default::default(),following:false,
             seed,
             fracture_count: super::fracture::DEFAULT_PIECES,
             chamber:0,censored:false,other_variant:None,atlas_sources:None,atlas_fragments:Vec::new(),atlas_capacity:0,skull_debris_material,atlas_debris_material,
@@ -738,7 +753,7 @@ impl ChamberScene {
             skin_source,skull_source,skull_capacity:skull_fragments.len(),skull_fragments,fall_physics,
             skin_material: skin,
             shell_capacity,skin_generation:0,floor_colliders:Vec::new(),debris_material,hand_material,
-            inspection: None,frame_slices:None,tour_region:None,label_region:None,wall_name:None,original_fall:None,original_brain_material,supernova:None,
+            inspection: None,frame_slices:None,tour_region:None,visible_atlas:None,label_region:None,wall_name:None,original_fall:None,original_brain_material,supernova:None,
             registered_bounds: [[-1.25, low + 2.5, -1.25], [1.25, high + 2.5, 1.25]],
             origin: [
                 anatomy.center_mm[0] / 100.,
@@ -892,10 +907,34 @@ impl ChamberScene {
         macro_rules! swap {($($field:ident),*)=>{$(std::mem::swap(&mut self.$field,&mut other.$field);)*};}
         swap!(seed,fracture_count,fragments,skull_fragments,skull_capacity,atlas_fragments,atlas_capacity,fall_physics,shell_capacity,skin_generation,floor_colliders);
     }
+    fn registered_mesh(&self, source: brain_viewer_core::Mesh) -> Mesh {
+        let center=[source.center_mm[0]/100.,source.center_mm[2]/100.,-source.center_mm[1]/100.];
+        let vertices=source.vertices.into_iter().map(|v| {
+            let position=std::array::from_fn::<_,3,_>(|axis|v.position[axis]+center[axis]-self.origin[axis]);
+            let mut vertex=Vertex::new(glm::Vec3::from(position),glm::Vec3::from(v.normal));
+            vertex.color=[v.color[0],v.color[1],v.color[2],1.];vertex
+        }).collect();
+        compact_mesh(Mesh::new(vertices,source.indices))
+    }
+
+    fn load_charm(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        if !self.charm_loaded {
+            for i in 0..3 {
+                let source = brain_viewer_core::atlas::Atlas::charm_mesh(i)?;
+                let mesh = self.registered_mesh(source);
+                insert(&mut self.host.scene, &format!("charm-{i}"), mesh,
+                    self.slice_materials[4], matrix([0., 2.5, 0.], [1.; 3]));
+            }
+            self.charm_loaded = true;
+        }
+        Ok(())
+    }
+
     pub fn switch_chamber(&mut self)->Result<(),Box<dyn std::error::Error>> {
         self.select_chamber(super::classic::next(self.chamber))
     }
     pub fn select_chamber(&mut self,target:usize)->Result<(),Box<dyn std::error::Error>> {
+        if target==super::classic::CHARM { self.load_charm()?; }
         if target==self.chamber {return Ok(());}
         if !self.following && self.chamber==super::classic::ORIGINAL && self.original_fall.as_ref().is_some_and(|f|f.settled_shown) {self.next_loop();}
         if !self.following && self.chamber==super::classic::SUPERNOVA && self.supernova.as_ref().is_some_and(|f|f.settled_shown) {self.next_loop();}
@@ -908,13 +947,7 @@ impl ChamberScene {
             let atlas=Atlas::embedded()?;
             let ids=TOUR_REGIONS.into_iter().filter(|id|tour_selection_contains(ALL_NO_BROAD_TISSUE,*id)).collect::<Vec<_>>();
             let sources=atlas.region_meshes(&ids)?.into_iter().map(|(_,source)| {
-                let center=[source.center_mm[0]/100.,source.center_mm[2]/100.,-source.center_mm[1]/100.];
-                let vertices=source.vertices.into_iter().map(|v| {
-                    let position=std::array::from_fn::<_,3,_>(|axis|v.position[axis]+center[axis]-self.origin[axis]);
-                    let mut vertex=Vertex::new(glm::Vec3::from(position),glm::Vec3::from(v.normal));
-                    vertex.color=[v.color[0],v.color[1],v.color[2],1.];vertex
-                }).collect();
-                compact_mesh(Mesh::new(vertices,source.indices))
+                self.registered_mesh(source)
             }).collect::<Vec<_>>();
             let mut names=Vec::with_capacity(sources.len());
             for (i,mesh) in sources.into_iter().enumerate() {
@@ -934,11 +967,13 @@ impl ChamberScene {
         Ok(())
     }
     pub fn physical_piece_count(&self)->usize {
+        if self.chamber==super::classic::CHARM {return 0;}
         if self.chamber==super::classic::SUPERNOVA {return self.supernova.as_ref().map_or(0,|f|f.pivots.len());}
         if self.chamber==super::classic::ORIGINAL {return self.original_fall.as_ref().map_or(self.fragments.len()+3,|fall|fall.body_count);}
         self.fragments.len()+if self.chamber==1 {self.skull_fragments.len()+self.atlas_fragments.len()}else{0}
     }
     fn recipe(&self)->Recipe {
+        if self.chamber==super::classic::CHARM {return Recipe{seed:0,pieces:0};}
         if self.chamber==super::classic::SUPERNOVA {
             let fall=self.supernova.as_ref().expect("selected Supernova");
             Recipe{seed:fall.seed,pieces:10+2*fall.generation}
@@ -990,7 +1025,7 @@ impl ChamberScene {
         self.history.iter().any(|h|!h.is_empty()) && (self.epoch!=plan.epoch ||
             !plan.floor.starts_with(&self.history[self.chamber]))
     }
-    pub fn next_loop(&mut self) {self.advance_generation(None);}
+    pub fn next_loop(&mut self) {if self.chamber!=super::classic::CHARM {self.advance_generation(None);}}
     fn advance_generation(&mut self,next:Option<Recipe>) {
         let recipe=self.recipe();
         std::sync::Arc::make_mut(&mut self.history[self.chamber]).push(recipe);
@@ -1050,6 +1085,7 @@ impl ChamberScene {
         self.reroll_variant(next.map_or_else(super::fracture::fresh_seed,|r|r.seed));
     }
     pub fn reroll(&mut self) {
+        if self.chamber==super::classic::CHARM {return;}
         if self.chamber==super::classic::SUPERNOVA {self.next_loop();return;}
         if self.chamber==super::classic::ORIGINAL && self.original_fall.as_ref().is_some_and(|f|f.settled_shown) {self.next_loop();}
         let chamber=self.chamber;
@@ -1217,6 +1253,7 @@ impl ChamberScene {
         zoom: f32,
         cloud_override: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let charm = self.chamber == super::classic::CHARM;
         let nova=self.chamber==super::classic::SUPERNOVA;
         if !self.following && nova && super::supernova::time(time)<32. && self.supernova.as_ref().is_some_and(|f|f.settled_shown) {self.next_loop();}
         if nova && super::supernova::progress(time)>=1. && self.inspection.is_none() {
@@ -1231,13 +1268,18 @@ impl ChamberScene {
         }
         let open=legacy.map_or(0.,|c|if self.inspection.is_some(){0.}else{c.open});
         let mut c = chamber_cue(self.chamber,time);
-        if self.chamber==1 {
-            let id=self.tour_region.or(self.label_region).unwrap_or(0);
-            if self.wall_name!=Some(id) {
-                let atlas=brain_viewer_core::atlas::Atlas::embedded()?;
-                let name=if id==0 {"Atlas tour"}else{atlas.region(id).map_or("Atlas tour",|r|r.name.as_str())};
-                nightshade_render::commands::mesh_cache::mesh_cache_insert(&mut self.host.scene.mesh_cache,"name-picture-text".into(),super::name_picture::mesh(name));
-                self.wall_name=Some(id);
+        let object = super::name_picture::object_name(
+            self.chamber, c.phase, self.tour_region.or(self.label_region));
+        if let Some(name) = object {
+            let key = (self.chamber, name);
+            if self.wall_name != Some(key) {
+                use nightshade_render::commands::mesh_cache::mesh_cache_insert;
+                let cache = &mut self.host.scene.mesh_cache;
+                mesh_cache_insert(cache, "name-picture-text".into(),
+                    super::name_picture::mesh(name, self.chamber));
+                mesh_cache_insert(cache, "description-text".into(),
+                    super::name_picture::sentence_mesh(super::name_picture::description(name).unwrap_or("")));
+                self.wall_name = Some(key);
             }
         }
         if self.inspection.is_some() {
@@ -1251,6 +1293,29 @@ impl ChamberScene {
         self.host.pitch=0.12+pitch;
         self.host.distance=if c.phase>=5 {10.*zoom}else{7.5*zoom};
         self.host.target=glm::vec3(0.,if c.phase>=5 {1.7}else{2.35},0.);
+        if charm {
+            // One reusable mesh slot bounds memory while browsing the full catalog.
+            if c.phase > 3 && self.charm_detail != Some(c.phase) {
+                let mesh = self.registered_mesh(brain_viewer_core::atlas::Atlas::charm_mesh(c.phase - 1)?);
+                if self.charm_detail.is_none() {
+                    insert(&mut self.host.scene, "charm-3", mesh,
+                        self.slice_materials[4], matrix([0., 2.5, 0.], [1.; 3]));
+                } else {
+                    nightshade_render::commands::mesh_cache::mesh_cache_insert(
+                        &mut self.host.scene.mesh_cache, "charm-3".into(), mesh);
+                }
+                self.charm_detail = Some(c.phase);
+            }
+            // Keep the name plate above the eyes in the close view.
+            self.host.yaw = 0.08 + 0.08 * (c.time / DURATION * TAU).sin() + yaw;
+            self.host.pitch = if c.phase == 0 { pitch } else { pitch - 0.12 };
+            self.host.distance = match c.phase { 0 => 3.25, 3 => 9., _ => 7.2 } * zoom;
+            self.host.target = if c.phase == 0 {
+                glm::vec3(0., 2.88, 0.7)
+            } else {
+                glm::vec3(0., 2.5, 0.)
+            };
+        }
         if let Some(original)=legacy {
             self.host.yaw=0.3+0.22*(original.time/super::classic::DURATION*TAU).sin()+yaw+if original.cloud {0.65*((original.time-16.)/6.*std::f32::consts::PI).sin()}else{0.};
             let push_in=(original.time/4.).min(1.)*(1.-((original.time-24.)/4.).clamp(0.,1.));
@@ -1294,7 +1359,7 @@ impl ChamberScene {
                 material.reveal_seam_width = 0.008;
                 material.reveal_seam_color = [0.06, 0.25, 0.2];
                 material.reveal_seam_strength = 0.4;
-            } else if legacy.is_none() && matches!((layer,c.phase),(2,2)|(4,2)|(0,4)) {
+            } else if !charm && legacy.is_none() && matches!((layer,c.phase),(2,2)|(4,2)|(0,4)) {
                 let reveal=((c.time-PHASE_STARTS[c.phase])/6.).clamp(0.,1.);
                 let reveal=reveal*reveal*(3.-2.*reveal);
                 material.reveal_normal=[0.,1.,0.];
@@ -1315,10 +1380,16 @@ impl ChamberScene {
             .iter()
             .map(|(e, (n,skin,debris,hand))| (e, n.0.clone(),skin.is_some(),debris.copied(),hand.copied()))
             .collect::<Vec<_>>();
+        self.visible_atlas = None;
         for (entity, name,cutaway_skin,debris,hand) in entities {
             let mut visible = if legacy.is_some() {!cloud}else{!monitor};
             let mut transform = None;
-            if name.starts_with("supernova-") && debris.is_none() {
+            if let Some(i) = name.strip_prefix("charm-").and_then(|s| s.parse::<usize>().ok()) {
+                let compare = c.phase == 3 && self.inspection.is_none();
+                visible = charm && !monitor && if i == 3 { c.phase > 3 } else { i == c.phase || c.phase == 3 };
+                let x = if compare && i < 3 { (i as f32 - 1.) * 2.15 } else { 0. };
+                transform = Some(matrix([x, 2.5, 0.], [1.; 3]));
+            } else if name.starts_with("supernova-") && debris.is_none() {
                 visible=false;
                 if nova && !monitor {
                     if let Some(i)=name.strip_prefix("supernova-ring-").and_then(|s|s.parse::<usize>().ok()) {
@@ -1347,8 +1418,8 @@ impl ChamberScene {
                 }
             } else if name.starts_with("censored-picture-") {
                 visible=self.censored;
-            } else if name.starts_with("name-picture-") {
-                visible=self.chamber==1;
+            } else if name.starts_with("name-picture-") || name.starts_with("description-") {
+                visible = object.is_some();
             } else if let Some(hand)=hand {
                 visible=!monitor && self.inspection.is_none() && c.phase>=5 && hand.chamber==self.chamber && hand.generation==self.skin_generation;
                 if hand.chamber==super::classic::ORIGINAL {
@@ -1381,8 +1452,12 @@ impl ChamberScene {
                 let prefix=format!("atlas-{}-{}-",self.chamber,self.skin_generation);
                 if let Some((i,fragment))=name.strip_prefix(&prefix).and_then(|i|i.parse::<usize>().ok()).and_then(|i|self.atlas_fragments.get(i).map(|f|(i,f))) {
                     visible=!monitor && self.chamber==1 && if cutaway_skin {c.cutaway}else{c.brain};
-                    if let Some(id)=self.tour_region {
-                        if self.inspection.is_none() && c.phase==2 {visible &= super::tour::ids().nth(i)==Some(id);}
+                    let solo = self.tour_region.filter(|_| self.inspection.is_none() && c.phase == 2);
+                    if let Some(id) = solo {
+                        visible &= super::tour::ids().nth(i) == Some(id);
+                    }
+                    if visible {
+                        self.visible_atlas = Some(solo.unwrap_or(brain_viewer_core::atlas::ALL_NO_BROAD_TISSUE));
                     }
                     let falling=c.phase>=5 && self.inspection.is_none();
                     transform=Some(if falling && !cutaway_skin {self.fall_physics.transform(self.fragments.len()+self.skull_fragments.len()+i,c.fall)}else if self.tour_region.is_some() && self.inspection.is_none() && c.phase==2 {super::tour::turntable(fragment.pivot,time)}else{fragment.transform(0.)});
@@ -1408,14 +1483,14 @@ impl ChamberScene {
                 };
                 transform = Some(matrix(shift, [1.; 3]));
             } else if name == "scan-bar" {
-                visible = c.phase == 1 && !monitor && self.inspection.is_none();
+                visible = !charm && c.phase == 1 && !monitor && self.inspection.is_none();
                 let mut center=[0.,2.5,0.];
                 let mut size=[3.15,3.2,2.8];
                 center[slices.active]=p[slices.active];
                 size[slices.active]=0.018;
                 transform = Some(matrix(center,size));
             } else if name == "scan-emitter" {
-                visible = c.phase == 1 && !monitor && self.inspection.is_none();
+                visible = !charm && c.phase == 1 && !monitor && self.inspection.is_none();
                 let (position,size)=match slices.active {
                     0 => ([p[0],4.18,0.65],[0.2,0.025,0.25]),
                     2 => ([-1.4,2.6,p[2]],[0.025,0.25,0.2]),
@@ -1437,12 +1512,21 @@ impl ChamberScene {
             } else if name == "scanner-c-emitter" {
                 transform = Some(matrix([-1.4, 2.6, p[2]], [0.025, 0.25, 0.2]));
             }
-            if nova {
+            // Clear the sightline to the caption while an anatomy label is on display.
+            if (charm || self.tour_region.is_some()) && !section
+                && (name.starts_with("rail-") || name.starts_with("pedestal")
+                    || matches!(name.as_str(), "scanner-base" | "scanner-column")) {
+                visible = false;
+            }
+            if charm && c.phase == 3 && !section && name.starts_with("scanner-") {
+                visible = false;
+            }
+            if nova || charm {
                 // Dedicated bodies replace the other chambers' anatomy. Keep the
                 // chamber, scanner heads, DICOM cap, and wall pictures interactive.
                 if name.starts_with("shell-") || name.starts_with("skull-piece-") || name.starts_with("classic-skull-")
                     || name.starts_with("original-body-") || name=="brain" || name.starts_with("atlas-") || hand.is_some() {visible=false;}
-                if c.phase==0 && self.inspection.is_none() {visible=false;}
+                if nova && c.phase==0 && self.inspection.is_none() {visible=false;}
             }
             self.host.scene.scene_world.set(entity, Visible(visible));
             if let Some(t) = transform {

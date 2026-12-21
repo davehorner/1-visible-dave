@@ -224,17 +224,24 @@ impl Chamber {
         let weak = cx.entity().downgrade();
         let active = self.controls.lock().unwrap().slices.is_some() && self.slices.active == axis;
         let video = self.reference.read(cx).at(axis, cx);
-        let atlas_label=self.mri_region.and_then(|id| {
-            if panel_bounds[2]<=0. || panel_bounds[3]<=0. {return None;}
-            let atlas=brain_viewer_core::atlas::Atlas::embedded().ok()?;
-            let rect=slicing::image_rect(panel_bounds,self.mri_sizes[axis]);
-            let anchor=tour::label_anchor(axis,self.slices,rect);
-            let width=(rect[2]-16.).clamp(32.,240.);
-            let left=(anchor[0]-panel_bounds[0]).clamp(0.,(panel_bounds[2]-width).max(0.));
-            let top=(anchor[1]-panel_bounds[1]-18.).clamp(0.,(panel_bounds[3]-40.).max(0.));
-            Some(div().absolute().left(px(left)).top(px(top)).w(px(width)).px_1().rounded_sm()
-                .text_size(px(11.)).text_color(rgb(slicing::COLORS[1]))
-                .child(if id==0 {"Outside atlas".to_owned()}else{atlas.region(id)?.name.clone()}))
+        let chamber = self.presentation.map_or_else(|| self.controls.lock().unwrap().chamber, |p| p.chamber);
+        let name = self.mri_region.and_then(|id| {
+            self.colored_rows[axis]?;
+            Some(brain_viewer_core::atlas::Atlas::embedded().ok()?.region(id)?.name.clone())
+        });
+        let height = panel_bounds[3];
+        let space = self.colored_rows[axis].and_then(|rows| {
+            let rect = slicing::image_rect([0., 0., panel_bounds[2], height], self.mri_sizes[axis]);
+            tour::label_space(rows, rect, height)
+        });
+        let atlas_label = name.clone().zip(space).map(|(text, (above, available))| {
+            let offset = px(height - available);
+            div().absolute().left_1().right_1()
+                .when(above, |label| label.bottom(offset))
+                .when(!above, |label| label.top(offset))
+                .max_h(px(available)).overflow_hidden().px_1().rounded_sm()
+                .bg(rgba(0x080d12de)).text_size(px(11.)).text_color(rgb(slicing::COLORS[1]))
+                .child(text)
         });
         div()
             .flex()
@@ -265,6 +272,10 @@ impl Chamber {
                                 cx.notify();
                             }))
                     }))
+                    .when_some(name.filter(|_| space.is_none()), |row, text| {
+                        row.child(div().min_w_0().truncate().text_size(px(11.))
+                            .text_color(rgb(slicing::COLORS[1])).child(text))
+                    })
                     .child(div().flex_1())
                     .child(
                         Button::new(ElementId::Name(format!("scan-slice-minus-{axis}").into()))
@@ -295,7 +306,8 @@ impl Chamber {
                     .w_full()
                     .bg(rgb(0x000000))
                     .overflow_hidden()
-                    .cursor_crosshair()
+                    .when(!matches!(chamber, classic::ATLAS | classic::CHARM),
+                        |pane| pane.cursor_crosshair())
                     .child(
                         canvas(
                             |_, _, _| (),
@@ -315,10 +327,10 @@ impl Chamber {
                                 .object_fit(ObjectFit::Contain),
                         )
                     })
-                    .when_some(atlas_label,|view,label|view.child(label))
                     .when_some(video, |view, video| {
                         view.child(div().absolute().size_full().child(video))
                     })
+                    .when_some(atlas_label, |view, label| view.child(label))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -531,7 +543,19 @@ impl Render for Chamber {
                 }
             }
         }
-        let tour_caption=if presented_chamber==1 {tour::step(self.time).and_then(|(index,_)| {
+        let atlas_id = if presented_chamber == classic::ATLAS && c.slices.is_none() {
+            tour::step(self.time).and_then(|(i, _)| tour::ids().nth(i))
+        } else { None };
+        let object = name_picture::object_name(presented_chamber, cue.phase, atlas_id.or(self.mri_region));
+        let tour_caption=if presented_chamber == classic::CHARM {
+            if cue.phase == 3 {
+                Some("Eyes  /  Skin  /  Subcutaneous fat".to_string())
+            } else {
+                let index = if cue.phase < 3 { cue.phase } else { cue.phase - 1 };
+                brain_viewer_core::atlas::charm_labels().get(index)
+                    .map(|item| format!("{} · {} · {} voxels", item.name, item.id.map_or_else(|| "within 6 mm of skin".into(), |id| format!("CHARM {id}")), item.voxels))
+            }
+        } else if presented_chamber==1 {tour::step(self.time).and_then(|(index,_)| {
             let id=tour::ids().nth(index)?;let region=brain_viewer_core::atlas::Atlas::embedded().ok()?.region(id)?;
             Some(format!("{} / {} · {}",index+1,tour::COUNT,region.name))
         })}else{None};
@@ -556,7 +580,11 @@ impl Render for Chamber {
                     .top_2()
                     .right_2()
                     .text_color(rgb(0xaac2cf))
-                    .child(format!("{:06.2} / {:.0} · {} pieces", self.time,tour::duration(presented_chamber),self.presentation.map_or(self.fragments,|p|p.physical_pieces))),
+                    .child(if presented_chamber == classic::CHARM {
+                        format!("{:06.2} / {:.0} · {} labels", self.time, tour::duration(presented_chamber), brain_viewer_core::atlas::charm_labels().len())
+                    } else {
+                        format!("{:06.2} / {:.0} · {} pieces", self.time,tour::duration(presented_chamber),self.presentation.map_or(self.fragments,|p|p.physical_pieces))
+                    }),
             )
             .child(
                 div()
@@ -564,7 +592,12 @@ impl Render for Chamber {
                     .bottom_2()
                     .left_2()
                     .text_color(rgb(0x91a4ae))
-                    .child(tour_caption.unwrap_or_else(||"Regions: C / T / S · Drag: slices · Lines: heads".into())),
+                    .right_2()
+                    .when_some(object.and_then(name_picture::description), |view, text| {
+                        view.child(div().text_size(px(13.)).text_color(rgb(0xe8f3ef))
+                            .child(text)).bg(rgba(0x080d12dc)).px_2().py_1()
+                    })
+                    .child(tour_caption.unwrap_or_else(|| if presented_chamber == classic::ATLAS {"Drag to explore MRI slices".into()} else {"Regions: C / T / S · Drag: slices · Lines: heads".into()})),
             );
         let picture = std::array::from_fn(|i| self.presentation.and_then(|p| p.geometry.wall_picture(i)));
         self.reference.update(cx, |r,cx| r.wall_picture(picture,self.image_size,self.presentation.map(|p|p.geometry.occlusion_svg()).unwrap_or_default(),cx));
@@ -616,7 +649,7 @@ impl Render for Chamber {
         let layout=(two_columns,split_ct);
         let video_target=if inspecting {None}else{self.reference.read(cx).slice_video_target(cx)};
         reveal_layout_video(&mut self.last_slice_layout,layout,video_target,&mut self.shared_axis,&mut self.ct_axis);
-        if self.controls.lock().unwrap().slices.is_none() && (cue.phase == 1 || cue.cutaway || (presented_chamber==1 && tour::step(self.time).is_some())) {
+        if self.controls.lock().unwrap().slices.is_none() && ((presented_chamber != classic::CHARM && cue.phase == 1) || cue.cutaway || (presented_chamber==1 && tour::step(self.time).is_some())) {
             select_axis(self.slices.active,&mut self.shared_axis,&mut self.ct_axis);
         }
         let visible = if !two_columns {
@@ -692,7 +725,7 @@ impl Render for Chamber {
                     .items_center()
                     .h(px(24.))
                     .flex_shrink_0()
-                    .child(div().text_size(px(14.)).child(if presented_chamber==classic::SUPERNOVA {"SUPERNOVA / CONTAINMENT CHAMBER"}else if presented_chamber==1 {"ATLAS / SCANNING CHAMBER"}else{"DAVE / SCANNING CHAMBER"}))
+                    .child(div().text_size(px(14.)).min_w_0().truncate().child(if presented_chamber==classic::CHARM {object.unwrap_or("CHARM / TISSUE LAYERS")}else if presented_chamber==classic::SUPERNOVA {"SUPERNOVA / CONTAINMENT CHAMBER"}else if presented_chamber==1 {"ATLAS / SCANNING CHAMBER"}else{"DAVE / SCANNING CHAMBER"}))
                     .child(div().text_color(accent).child(if self.error.is_some() {
                         "RENDER ERROR"
                     } else if !self.ready {
@@ -748,7 +781,30 @@ impl Render for Chamber {
                             },
                         )),
                     )
-                    .child(
+                    .when(presented_chamber == classic::CHARM, |view| {
+                        let owner = fracture_chamber.clone();
+                        let labels = brain_viewer_core::atlas::charm_labels();
+                        view.child(Popover::new("charm-labels")
+                            .trigger(button("charm-menu", format!("All labels ({}) ▾", labels.len())))
+                            .content(move |_, _, cx| {
+                                div().id("charm-scroll").w(px(340.)).max_h(px(320.)).overflow_y_scroll()
+                                    .children(labels.iter().enumerate().map(|(i, item)| {
+                                        let owner = owner.clone();
+                                        div().id(("charm-label", i)).cursor_pointer().px_2().py_1()
+                                            .hover(|v| v.bg(rgb(0x33434e)))
+                                            .child(format!("{}  {} · {} vox", item.id.map_or_else(|| "~".into(), |id| id.to_string()), item.name, item.voxels))
+                                            .on_click(cx.listener(move |menu, _, window, cx| {
+                                                let _ = owner.update(cx, |this, cx| {
+                                                    let phase = if i < 3 { i } else { i + 1 };
+                                                    this.seek(tour::phase_start(classic::CHARM, phase), cx);
+                                                    this.controls.lock().unwrap().paused = false;
+                                                });
+                                                menu.dismiss(window, cx);
+                                            }))
+                                    }))
+                            }))
+                    })
+                    .when(presented_chamber != classic::CHARM, |view| view.child(
                         Popover::new("scan-fracture-menu")
                             .trigger(button("scan-new-fracture", "New fracture ▾"))
                             .content(move |_, _, cx| {
@@ -772,8 +828,8 @@ impl Render for Chamber {
                                         menu.dismiss(window, cx);
                                     })))
                             }),
-                    )
-                    .child(
+                    ))
+                    .when(presented_chamber != classic::CHARM, |view| view.child(
                         button(
                             "scan-cloud",
                             if c.cloud { "Solid view" } else { "Point cloud" },
@@ -787,9 +843,18 @@ impl Render for Chamber {
                             }
                             cx.notify();
                         })),
-                    )
+                    ))
+                    .when(presented_chamber == classic::CHARM, |view| {
+                        let phase = cue.phase;
+                        view.child(button("charm-printer", "Printer").disabled(!self.ready)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.controls.lock().unwrap().paused = true;
+                                this.printer = Some(cx.new(|cx| super::printer::Printer::charm(phase, window, cx)));
+                                cx.notify();
+                            })))
+                    })
                     .when(
-                        true,
+                        presented_chamber != classic::CHARM,
                         |view| {
                             view.child(
                                 button(
@@ -831,7 +896,7 @@ impl Render for Chamber {
                     .flex()
                     .gap_1()
                     .flex_shrink_0()
-                    .children((if presented_chamber==classic::SUPERNOVA {supernova::PHASES.as_slice()}else if presented_chamber==classic::ORIGINAL {classic::PHASES.as_slice()}else{scene::PHASES.as_slice()}).iter().enumerate().map(|(i, name)| {
+                    .children((if presented_chamber==classic::CHARM {classic::CHARM_PHASES.as_slice()}else if presented_chamber==classic::SUPERNOVA {supernova::PHASES.as_slice()}else if presented_chamber==classic::ORIGINAL {classic::PHASES.as_slice()}else{scene::PHASES.as_slice()}).iter().enumerate().map(|(i, name)| {
                         div()
                             .id(ElementId::Name(format!("scan-phase-{i}").into()))
                             .flex_1()

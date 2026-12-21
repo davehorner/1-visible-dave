@@ -42,6 +42,7 @@ pub struct Printer {
     show_settings: bool,
     atlas_search: Entity<InputState>,
     show_atlas: bool,
+    charm_tab: bool,
     atlas_dirty: bool,
     snapshot: Arc<printing::Snapshot>,
     settings: printing::Settings,
@@ -119,9 +120,20 @@ impl Printer {
         Self::with_settings(snapshot, printing::Settings::default(), window, cx)
     }
     pub fn atlas(ids: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::regions(ids, vec![], window, cx)
+    }
+    pub fn charm(phase: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let ids = match phase {
+            0..=2 => vec![phase as u8 + 1],
+            3 => vec![1, 2, 3],
+            _ => vec![phase as u8],
+        };
+        Self::regions(vec![], ids, window, cx)
+    }
+    fn regions(ids: Vec<u8>, charm_regions: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let empty = || nightshade_render::data::geometry::Mesh::new(Vec::new(), Vec::new());
         let source = printing::Snapshot { fracture_count: super::fracture::DEFAULT_PIECES, skin_cache: Default::default(), center_mm: None, seed: 0, clip: None, skin: empty(), skull: empty(), brain: empty() };
-        let mut settings = printing::Settings { atlas_regions: ids, skin: false, skull: false, brain: false, atlas_together: true, auto_orient: false, ..Default::default() };
+        let mut settings = printing::Settings { atlas_regions: ids, charm_regions, skin: false, skull: false, brain: false, atlas_together: true, auto_orient: false, ..Default::default() };
         settings.h3c();
         Self::with_settings(source, settings, window, cx)
     }
@@ -132,8 +144,9 @@ impl Printer {
             bounds_3d: [0.; 4],
             contacts: Default::default(),
             show_settings: false,
-            atlas_search: cx.new(|cx| InputState::new(window, cx).placeholder("Find atlas region…")),
-            show_atlas: !settings.atlas_regions.is_empty(),
+            atlas_search: cx.new(|cx| InputState::new(window, cx).placeholder("Find label by name or ID…")),
+            charm_tab: settings.atlas_regions.is_empty(),
+            show_atlas: !settings.atlas_regions.is_empty() || !settings.charm_regions.is_empty(),
             atlas_dirty: false,
             snapshot: Arc::new(snapshot),
             settings,
@@ -592,6 +605,23 @@ impl Render for Printer {
                     .child(format!("PLATE {} PARTS / select to rotate", self.plate + 1)),
             );
         settings = settings.child(self.atlas_controls(cx));
+        if self.settings.atlas_together && self.settings.atlas_regions.is_empty()
+            && !self.settings.charm_regions.is_empty()
+        {
+            use printing::CharmSplit;
+            settings = settings.child(div().flex().flex_wrap().gap_1().children([
+                ("charm-halves", "Split in half", CharmSplit::Halves),
+                ("charm-cap", "Split at cranium", CharmSplit::Cranium),
+            ].map(|(id, label, mode)| {
+                let checked = self.settings.charm_split == Some(mode);
+                button(id, format!("{} {label}", if checked { "✓" } else { "○" }))
+                    .disabled(self.busy)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.settings.charm_split = (!checked).then_some(mode);
+                        this.apply(cx);
+                    }))
+            })));
+        }
         let mut list = div()
             .id("printer-parts")
             .h(px(140.))
@@ -658,8 +688,9 @@ impl Render for Printer {
                             .disabled(self.selected.is_none() || self.busy)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(name) = this.selected.clone() {
-                                    if name == "atlas-assembly" {
+                                    if name == "atlas-assembly" || name.starts_with("charm-assembly") {
                                         this.settings.heads.remove(&name);
+                                        for &id in &this.settings.charm_regions {this.settings.heads.insert(format!("charm-{id:03}"),head);}
                                         for &id in &this.settings.atlas_regions {this.settings.heads.insert(format!("atlas-{id:03}"),head);}
                                     } else {this.settings.heads.insert(name, head);}
                                     this.arrange(cx);

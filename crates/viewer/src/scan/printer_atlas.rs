@@ -3,40 +3,63 @@ use super::*;
 impl Printer {
     pub(super) fn atlas_controls(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut panel = div().flex().flex_col().gap_1().child(
-            button("printer-atlas", format!("Atlas regions ({}) {}", self.settings.atlas_regions.len(), if self.show_atlas {"▾"} else {"▸"}))
+            button("printer-atlas", format!("CHARM + Atlas ({}) {}", self.settings.atlas_regions.len()+self.settings.charm_regions.len(), if self.show_atlas {"▾"} else {"▸"}))
                 .on_click(cx.listener(|this,_,_,cx| { this.show_atlas = !this.show_atlas; cx.notify(); }))
         );
         if self.show_atlas {
-            panel = panel.child(Input::new(&self.atlas_search).small())
+            let catalog = brain_viewer_core::atlas::charm_labels();
+            panel = panel.child(div().flex().flex_wrap().gap_1()
+                .children([(true, "CHARM", catalog.len()), (false, "Atlas", brain_viewer_core::atlas::TOUR_REGIONS.len())]
+                    .map(|(charm, title, count)| {
+                        button(if charm { "charm-tab" } else { "atlas-tab" },
+                            format!("{} {title} ({count})", if self.charm_tab == charm { "✓" } else { "○" }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.charm_tab = charm;
+                                cx.notify();
+                            }))
+                    }))
+                .when(self.charm_tab, |view| view.child(button("all-charm", "All native")
+                    .disabled(self.busy).on_click(cx.listener(|this, _, _, cx| {
+                        // The derived estimate is a subset of Fat. Avoid duplicate solids.
+                        this.settings.charm_regions = brain_viewer_core::atlas::charm_labels().iter()
+                            .enumerate().filter_map(|(i, item)| item.id.map(|_| i as u8 + 1)).collect();
+                        this.atlas_dirty = true;
+                        cx.notify();
+                    })))))
+                .child(Input::new(&self.atlas_search).small())
                 .child(div().flex().flex_wrap().gap_1()
                     .children([(true,"Together"),(false,"Separate")].map(|(together,label)| {
                         button(if together {"atlas-together"} else {"atlas-separate"}, format!("{} {label}", if self.settings.atlas_together == together {"✓"} else {"○"}))
                             .disabled(self.busy).on_click(cx.listener(move |this,_,_,cx| {this.settings.atlas_together=together; this.apply(cx);} ))
                     }))
-                    .child(button("atlas-only", "Atlas only").disabled(self.busy).on_click(cx.listener(|this,_,_,cx| {
+                    .child(button("atlas-only", "Labels only").disabled(self.busy).on_click(cx.listener(|this,_,_,cx| {
                         this.settings.skin=false; this.settings.skull=false; this.settings.brain=false; this.apply(cx);
                     })))
                     .child(button("atlas-clear", "Clear").disabled(self.busy).on_click(cx.listener(|this,_,_,cx| {
-                        this.settings.atlas_regions.clear(); this.atlas_dirty=true; cx.notify();
+                        this.settings.atlas_regions.clear(); this.settings.charm_regions.clear(); this.atlas_dirty=true; cx.notify();
                     }))))
                 .child(div().text_color(rgb(0x9cb0ba)).child("Select regions, then Apply & arrange. H1–H9 sets the requested tool; click to cycle."));
             let query = self.atlas_search.read(cx).value().to_lowercase();
             let mut list = div().id("atlas-region-list").h(px(150.)).flex_shrink_0().overflow_y_scroll();
             if let Ok(atlas) = brain_viewer_core::atlas::Atlas::embedded() {
-                for &id in &brain_viewer_core::atlas::TOUR_REGIONS {
-                    let Some(region) = atlas.region(id) else {continue};
-                    if !region.name.to_lowercase().contains(&query) {continue;}
-                    let active = self.settings.atlas_regions.contains(&id);
-                    let key = format!("atlas-{id:03}");
+                let charm = brain_viewer_core::atlas::charm_labels().iter().enumerate()
+                    .map(|(i, item)| (true, i as u8 + 1, format!("{} {}", item.id.map_or_else(|| "~".into(), |id| id.to_string()), item.name)));
+                let regions = brain_viewer_core::atlas::TOUR_REGIONS.iter().filter_map(|&id|
+                    atlas.region(id).map(|r| (false, id, format!("{id} {}", r.name))));
+                for (is_charm, id, label) in charm.chain(regions) {
+                    if is_charm != self.charm_tab || !label.to_lowercase().contains(&query) {continue;}
+                    let selected = if is_charm { &self.settings.charm_regions } else { &self.settings.atlas_regions };
+                    let active = selected.contains(&id);
+                    let key = if is_charm { format!("charm-{id:03}") } else { format!("atlas-{id:03}") };
                     let head = self.settings.heads.get(&key).copied().unwrap_or((id-1)%9+1);
-                    list = list.child(div().flex().gap_1().items_center()
-                        .child(Button::new(ElementId::Name(format!("atlas-select-{id}").into())).label(format!("{} {}",if active {"✓"} else {"○"},region.name)).small().ghost().disabled(self.busy)
+                    list = list.child(div().flex().flex_wrap().gap_1().items_center()
+                        .child(Button::new(ElementId::Name(format!("select-{key}").into())).label(format!("{} {}",if active {"✓"} else {"○"},label)).small().ghost().disabled(self.busy)
                             .on_click(cx.listener(move |this,_,_,cx| {
-                                if this.settings.atlas_regions.contains(&id) {this.settings.atlas_regions.retain(|v| *v!=id);}
-                                else {this.settings.atlas_regions.push(id);}
+                                let ids = if is_charm { &mut this.settings.charm_regions } else { &mut this.settings.atlas_regions };
+                                if ids.contains(&id) { ids.retain(|v| *v != id); } else { ids.push(id); }
                                 this.atlas_dirty=true; cx.notify();
                             })))
-                        .child(Button::new(ElementId::Name(format!("atlas-head-{id}").into())).label(format!("H{head}")).small().disabled(self.busy)
+                        .child(Button::new(ElementId::Name(format!("head-{key}").into())).label(format!("H{head}")).small().disabled(self.busy)
                             .on_click(cx.listener(move |this,_,_,cx| {this.settings.heads.insert(key.clone(),head%9+1);this.atlas_dirty=true;cx.notify();})))
                     );
                 }

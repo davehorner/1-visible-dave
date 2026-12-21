@@ -13,6 +13,7 @@ const PAGE: &str = include_str!("../../../web/reference-player.html");
 // Local to this viewer process. Survives Scan page recreation, never serialized.
 static SPEAKER_OFFSET_MS: std::sync::atomic::AtomicI16 = std::sync::atomic::AtomicI16::new(0);
 fn speaker_offset() -> i16 { SPEAKER_OFFSET_MS.load(Ordering::Relaxed) }
+#[cfg(feature="pd-timing")]
 fn set_speaker_offset(ms:i16) { SPEAKER_OFFSET_MS.store(ms.clamp(-200,200),Ordering::Relaxed); }
 fn follower_position(seconds:f64, advancing:bool, offset:i16)->f64 {
     if advancing { (seconds+f64::from(offset)/1000.).max(0.) } else { seconds }
@@ -661,30 +662,7 @@ impl Render for ReferenceVideo {
                                 this.toggle_playback(cx);
                             })),
                     )
-                    .child(
-                        Button::new("reference-dicom")
-                            .label("DICOM")
-                            .small()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.enabled = false;
-                                this.running = false;
-                                this.pending=None;this.priming=false;this.waiting=None;
-                                this.configure(cx);
-                                this.hide(cx);
-                                cx.notify();
-                            })),
-                    )
                     .child(shuffle_menu)
-                    .child(Button::new("speaker-minus-five").label("−5 ms").small()
-                        .on_click(cx.listener(|_,_,_,cx|{set_speaker_offset(speaker_offset()-5);cx.notify();})))
-                    .child(Button::new("speaker-minus-one").label("−1").small()
-                        .on_click(cx.listener(|_,_,_,cx|{set_speaker_offset(speaker_offset()-1);cx.notify();})))
-                    .child(Button::new("speaker-reset").label(format!("Follower {:+} ms · Reset",speaker_offset())).small()
-                        .on_click(cx.listener(|_,_,_,cx|{set_speaker_offset(0);cx.notify();})))
-                    .child(Button::new("speaker-plus-one").label("+1").small()
-                        .on_click(cx.listener(|_,_,_,cx|{set_speaker_offset(speaker_offset()+1);cx.notify();})))
-                    .child(Button::new("speaker-plus-five").label("+5 ms").small()
-                        .on_click(cx.listener(|_,_,_,cx|{set_speaker_offset(speaker_offset()+5);cx.notify();})))
                     .child(
                         Button::new("reference-next")
                             .label(if self.following {"Host selects track"} else {"Next track"})
